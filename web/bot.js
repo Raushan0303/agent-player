@@ -3,7 +3,7 @@
 // squash on touchdown → back-eased settle. Hops queue up; when the agent is
 // faster than the animation, the bot speeds up to catch up instead of lagging.
 
-import { A, INK, NS, clamp01, ease, lerp } from './iso.js';
+import { A, INK, NS, clamp01, ease, esc, lerp, textW } from './iso.js';
 
 export const HOP = {
   fps: 0, // 0 = display refresh. Set 12/24/30 to step the motion like a frame-by-frame reel.
@@ -22,6 +22,7 @@ const MOODS = {
   wait: { eye: '#ffd98a', bulb: '#efb041' },
   error: { eye: '#ff9a8f', bulb: '#e5534b' },
   done: { eye: '#9fe3a0', bulb: '#7fc278' },
+  sleep: { eye: '#9fe3a0', bulb: '#cfc5b8' },
 };
 
 export class Bot {
@@ -43,7 +44,8 @@ export class Bot {
         <g class="bot-eyes"><circle cx="-3.2" cy="-17.8" r="1.8"/><circle cx="3.2" cy="-17.8" r="1.8"/></g>
         <g class="bot-x" opacity="0" stroke="#ff9a8f" stroke-width="1.5" stroke-linecap="round"><path d="M-5,-20 l3,3 m0,-3 l-3,3 M2,-20 l3,3 m0,-3 l-3,3"/></g>
       </g></g>
-      <g class="bot-bubble" opacity="0"></g>`;
+      <g class="bot-bubble" opacity="0"></g>
+      <g class="bot-say" opacity="0"></g>`;
     (layer || stage.L.bots).appendChild(this.g);
     this.flip = this.g.querySelector('.bot-flip');
     this.bodyEl = this.g.querySelector('.bot-body');
@@ -52,6 +54,7 @@ export class Bot {
     this.xEyes = this.g.querySelector('.bot-x');
     this.bulb = this.g.querySelector('.bot-bulb');
     this.bubble = this.g.querySelector('.bot-bubble');
+    this.sayEl = this.g.querySelector('.bot-say');
     this.pos = null;
     this.queue = [];
     this.hop = null;
@@ -68,13 +71,29 @@ export class Bot {
   place(p) { this.pos = [...p]; this.queue = []; this.hop = null; this.draw(this.pos, 0, 1, 1); }
 
   // target: [x,y] or () => [x,y] (resolved every frame, so moving tiles are tracked)
-  hopTo(target, { onLand, landMood } = {}) {
+  hopTo(target, { onLand, landMood, arc, speed } = {}) {
     if (!this.pos) { const p = typeof target === 'function' ? target() : target; if (p) this.place(p); onLand?.(); return; }
-    this.queue.push({ target, onLand, landMood });
+    this.queue.push({ target, onLand, landMood, arc, speed });
   }
 
   // hop in place — "something happened here"
   bounce(onLand) { this.hopTo(() => this.pos, { onLand }); }
+
+  // tiny hop in place: one tool call inside the current move
+  nudge() { if (this.queue.length < 2) this.hopTo(() => this.pos, { arc: 7, speed: 1.8 }); }
+
+  // speech bubble with the agent's own words about what it is doing
+  say(text) {
+    if (!text) { this.sayEl.setAttribute('opacity', 0); this.said = null; return; }
+    const t = String(text).replace(/\s+/g, ' ').trim();
+    const line = t.length > 44 ? t.slice(0, 43) + '…' : t;
+    if (line === this.said) return;
+    this.said = line;
+    // to the right of the head, so it never sits where status pills stack above a platform
+    const w = textW(line, 10.5) + 20, x = 15, y = -44;
+    this.sayEl.innerHTML = `<g class="say-in" transform="translate(${x} ${y})"><rect x="0" y="2" width="${A(w)}" height="23" rx="11.5" fill="#1c1a17"/><rect x="0" y="0" width="${A(w)}" height="23" rx="11.5" fill="#fffdf8" stroke="${INK}" stroke-width="1.3"/><path d="M7,16 L-4,25 L14,20" fill="#fffdf8" stroke="${INK}" stroke-width="1.3" stroke-linejoin="round"/><rect x="5" y="14" width="10" height="6" fill="#fffdf8"/><text x="${A(w / 2)}" y="15.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="${INK}">${esc(line)}</text></g>`;
+    this.sayEl.setAttribute('opacity', 1);
+  }
 
   setMood(m) {
     this.mood = m;
@@ -83,7 +102,9 @@ export class Bot {
     this.bulb.setAttribute('fill', c.bulb);
     this.xEyes.setAttribute('opacity', m === 'error' ? 1 : 0);
     this.eyes.setAttribute('opacity', m === 'error' ? 0 : 1);
-    this.bubble.setAttribute('opacity', m === 'wait' ? 1 : 0);
+    this.bubble.setAttribute('opacity', ['wait', 'sleep', 'done'].includes(m) ? 1 : 0);
+    if (m === 'sleep') this.bubble.innerHTML = `<g transform="translate(13 -42)"><text font-size="11" font-weight="800" fill="#8b847a">z</text><text x="7" y="-8" font-size="9" font-weight="800" fill="#b0a698">z</text></g>`;
+    if (m === 'done') this.bubble.innerHTML = `<g transform="translate(13 -44)"><rect x="-9" y="-10" width="18" height="17" rx="7" fill="#dcefd2" stroke="${INK}" stroke-width="1.3"/><path d="M-4 -1.5l3 3 5-5.5" fill="none" stroke="#24521c" stroke-width="2" stroke-linecap="round"/></g>`;
     if (m === 'wait') {
       this.bubble.innerHTML = `<g transform="translate(13 -44)"><rect x="-9" y="-10" width="18" height="17" rx="7" fill="#fbf6ef" stroke="${INK}" stroke-width="1.3"/><text x="0" y="3.5" text-anchor="middle" font-size="11" font-weight="800" fill="${INK}">?</text></g>`;
     }
@@ -94,7 +115,7 @@ export class Bot {
     if (!this.pos) return;
     if (!this.hop && this.queue.length) {
       const q = this.queue.shift();
-      const speed = Math.max(1, (this.queue.length + 1) / HOP.catchUp);
+      const speed = Math.max(q.speed || 1, (this.queue.length + 1) / HOP.catchUp);
       this.hop = { ...q, from: [...this.pos], start: t, speed };
     }
     if (this.hop) {
@@ -110,7 +131,7 @@ export class Bot {
         const u = (el - c) / a;
         const base = [lerp(h.from[0], to[0], u), lerp(h.from[1], to[1], u)];
         const rise = Math.max(0, h.from[1] - to[1]); // climbing → jump higher
-        lift = 4 * (HOP.arc + rise * 0.6) * u * (1 - u);
+        lift = 4 * ((h.arc ?? HOP.arc) + rise * 0.6) * u * (1 - u);
         p = base;
         sy = u < 0.5 ? lerp(HOP.stretch, 1, u * 2) : lerp(1, 1.05, (u - 0.5) * 2); sx = 1 / Math.sqrt(sy);
       } else if (el < total) {
@@ -130,7 +151,7 @@ export class Bot {
     // idle: breathe, follow a moving anchor, blink
     const breathe = this.mood === 'work' ? Math.sin(now / 140) * 0.8 : Math.sin(now / 520) * 1.1;
     if (now > this.nextBlink) { this.blinkUntil = now + 120; this.nextBlink = now + 2500 + Math.random() * 3000; }
-    this.eyes.setAttribute('transform', now < (this.blinkUntil || 0) ? 'translate(0 -17.8) scale(1 .15) translate(0 17.8)' : '');
+    this.eyes.setAttribute('transform', this.mood === 'sleep' || now < (this.blinkUntil || 0) ? 'translate(0 -17.8) scale(1 .15) translate(0 17.8)' : '');
     if (this.mood === 'error') {
       const shake = Math.sin(now / 40) * Math.max(0, 1 - (now - (this.errAt || now)) / 500) * 2.5;
       this.draw(this.pos, 0, 1, 1, shake);
@@ -149,5 +170,6 @@ export class Bot {
     this.shadow.setAttribute('ry', A(3.6 * s));
     this.shadow.setAttribute('opacity', A(0.22 * s));
     this.bubble.setAttribute('transform', `translate(0 ${A(-lift / k)})`);
+    this.sayEl.setAttribute('transform', `translate(0 ${A(-lift / k)})`);
   }
 }

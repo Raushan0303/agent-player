@@ -20,8 +20,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .broker import Broker
+from .missions import MissionManager
 from .runner import MODES, Runner
-from .sessions import SessionStore
+from .sessions import SUMMARY_HOOKS, SessionStore
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -39,7 +40,7 @@ DEFAULT_PLAYBOOK = """You are working as a single principal engineer who owns th
 
 store = SessionStore(PROJECTS)
 broker = Broker()
-runner = Runner(broker)
+runner = Runner(broker, DATA)
 
 
 def _load(name: str, default):
@@ -131,7 +132,7 @@ async def guard(request: Request, call_next):
 @app.get("/api/sessions")
 def list_sessions():
     goals = _load("goals.json", {})
-    return dict(items=store.list(), goals=goals, runs=[r.view() for r in runner.runs.values()])
+    return dict(items=store.list(), goals=goals, runs=[r.view() for r in runner.runs.values()], missions=missions.list())
 
 
 @app.get("/api/sessions/{sid}")
@@ -223,11 +224,11 @@ async def stop(rid: str):
 # ---- goals & playbook ----------------------------------------------------
 class Goal(BaseModel):
     text: str = Field(default="", max_length=2000)
-    budget: int = Field(default=0, ge=0)  # tokens; 0 = none
+    budget: float = Field(default=0, ge=0)  # USD; 0 = none
 
 
 @app.put("/api/goals/{sid}")
-def put_goal(sid: str, goal: Goal):
+async def put_goal(sid: str, goal: Goal):
     goals = _load("goals.json", {})
     goals[sid] = goal.model_dump()
     _save("goals.json", goals)
@@ -248,6 +249,122 @@ def get_settings():
 def put_settings(body: Settings):
     _save("settings.json", body.model_dump())
     return body.model_dump()
+
+
+# ---- missions ------------------------------------------------------------
+missions = MissionManager(broker, runner, store, DATA, lambda: _load("settings.json", {}).get("playbook", DEFAULT_PLAYBOOK))
+
+
+def _overlay(sm: dict) -> None:
+    """Sessions this app launched headlessly never wait on you: when their run ends, they're done.
+    Mission-owned sessions are marked so the floor can fold them into their mission."""
+    info = runner.launched.get(sm["id"])
+    owner = info.get("tag") if info else None
+    if not info:  # launched before the ledger existed: recognise our own prompts
+        s = store.get(sm["id"])
+        fp = (s.first_prompt or "") if s else ""
+        if fp.startswith(("Plan this mission.", "You are executing ONE milestone")):
+            info = dict(active=False)
+    if not owner:
+        for m in missions.missions.values():
+            if any(a.get("sessionId") == sm["id"] for x in m["milestones"] for a in x["attempts"]) or m.get("planSession") == sm["id"]:
+                owner, info = dict(mission=m["id"]), info or dict(active=False)
+                break
+    if info:
+        sm["headless"] = True
+        sm["owner"] = owner
+        if not info.get("active") and sm["status"] in ("waiting", "stalled", "running"):
+            sm["status"] = "idle"
+
+
+SUMMARY_HOOKS.append(_overlay)
+
+
+class NewMission(BaseModel):
+    goal: str = Field(min_length=3, max_length=5000)
+    done: list[str] = []
+    cwd: str
+    mode: str = "auto"
+    budget: float = Field(default=0, ge=0)
+
+
+@app.get("/api/missions")
+def list_missions():
+    return dict(items=missions.list())
+
+
+@app.post("/api/missions")
+async def create_mission(body: NewMission):
+    if body.cwd not in _known_cwds() or not Path(body.cwd).is_dir():
+        raise HTTPException(400, "unknown project")
+    if body.mode not in ("auto", "build"):
+        raise HTTPException(400, "bad mode")
+    return await missions.create(goal=body.goal, done=body.done, cwd=body.cwd, mode=body.mode, budget=body.budget)
+
+
+def _mission(mid: str):
+    if mid not in missions.missions:
+        raise HTTPException(404, "unknown mission")
+
+
+@app.put("/api/missions/{mid}")
+async def update_mission(mid: str, patch: dict):
+    _mission(mid)
+    try:
+        return missions.update(mid, patch)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+class Resume(BaseModel):
+    hint: str | None = Field(default=None, max_length=4000)
+
+
+@app.post("/api/missions/{mid}/start")
+async def start_mission(mid: str, body: Resume):
+    _mission(mid)
+    try:
+        return missions.start(mid, body.hint)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
+class Pause(BaseModel):
+    hard: bool = False
+
+
+@app.post("/api/missions/{mid}/pause")
+async def pause_mission(mid: str, body: Pause):
+    _mission(mid)
+    return missions.pause(mid, body.hard)
+
+
+@app.delete("/api/missions/{mid}")
+async def delete_mission(mid: str):
+    _mission(mid)
+    missions.delete(mid)
+    return dict(deleted=mid)
+
+
+# ---- lessons: "teach it" writes to the project's CLAUDE.md, which every session loads
+class Lesson(BaseModel):
+    cwd: str
+    text: str = Field(min_length=3, max_length=1000)
+
+
+@app.post("/api/lessons")
+def add_lesson(body: Lesson):
+    if body.cwd not in _known_cwds():
+        raise HTTPException(400, "unknown project")
+    f = Path(body.cwd) / "CLAUDE.md"
+    head = "## Lessons (from Agent Player)"
+    text = f.read_text() if f.exists() else ""
+    line = "- " + " ".join(body.text.split())
+    if head not in text:
+        text = text.rstrip() + ("\n\n" if text.strip() else "") + head + "\n"
+    text = text.rstrip() + "\n" + line + "\n"
+    f.write_text(text)
+    return dict(file=str(f), line=line)
 
 
 # ---- static UI -----------------------------------------------------------

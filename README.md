@@ -1,32 +1,50 @@
 # Agent Player
 
-One control room for every Claude Code session on this machine: see what each agent is doing, what it costs, where it went wrong, and talk to it from one place.
+One control room for every Claude Code session on this machine. You can see what each agent is doing, whether it's on track, what it costs, and what went wrong. You can also give it goals that take hours, and they get finished.
 
 ```
 ./run.sh            # → http://127.0.0.1:7777
 ```
 
-## What you see
+## Three levels
 
-- **Floor**: each project is a slab and each session is a block on it. Block height shows tokens spent; colour shows state (green working, yellow needs you, orange stalled, blue idle). Live sessions carry a bot that hops whenever the agent takes a step.
-- **Session**: the session's steps form a climbing staircase. The bot hops tile to tile as the agent works. Yellow tiles are your prompts, red tiles are failed steps. Click a tile to see the full command, its output, or the diff.
-- **Panel**: goal and $ budget, context fill and what each new turn costs to re-read, a token breakdown, coach tips (each one backed by a number), tool mix, and files touched.
-- **Dock**: *Discuss* (plan mode, read-only) or *Build* (accepts edits). Sessions that are open in your editor get forked, so the original stays untouched.
-- **Playbook**: a system prompt added to every new session started from here.
+**Floor**: all projects and sessions. Each block's colour is its state; its height is tokens spent. The right side shows:
+- **Needs you**, ranked: blocked missions, then plans to approve, then sessions whose cache is running out.
+- **Missions**: progress bar, ETA, and what the agent is saying right now.
+
+**Mission** (`Mission` in the dock): a goal broken into milestones.
+- **Map:** milestones are platforms on a path to a 🏁. The bot walks the path. Each failed attempt adds a red pebble beside its milestone. When blocked, the bot waits with a **?**.
+- **Harness:** every milestone runs in a **fresh session**, starting from the mission plus the handoff notes written by earlier milestones.
+  - It's verified by its shell done-check (`exit 0`).
+  - On failure, it's retried with the error, up to 2 more times; after that it's blocked and lands in your inbox. Add a hint and resume.
+  - Budgets ($ per milestone, $ per mission) and time limits are enforced while it runs.
+- **Why this lasts 4–5 hours:** no single context window ever has to hold the whole job. The handoff note *is* the compaction, written on purpose. Each milestone starts small and cheap.
+- The mission is mirrored to `<repo>/.agent-player/MISSION-<id>.md`, so you and the agent can read it.
+
+**Session**: the agent's *moves* (one narrated intent plus its tool calls) form a staircase. That's 68 moves instead of 272 raw steps.
+- The bot hops move to move and says, in the agent's own words, what it's doing.
+- **↺ amber** = failed, then fixed (with what the detour cost). **✕ red** = still failing.
+- **Failure stories:** what it tried, what it got, what fixed it, and what it cost. **teach it** writes the lesson to the project's `CLAUDE.md`, so every future session knows. **why?** asks the agent in a read-only fork.
+- **Coach:** context weight, cache health, re-reads, failing tools, exploring in the main thread. Every tip is backed by a number.
+
+## Talking to agents
+
+The dock has three modes:
+- **Discuss**: plan mode, read-only.
+- **Build**: accepts edits.
+- **Mission**: goal → plan → you approve → it runs.
+
+Sessions that are open in your editor are forked, so your editor's copy is never touched. The **Playbook** is a system prompt added to every new session started from here.
 
 ## How it works
 
-| Piece | Choice | Why |
-|---|---|---|
-| Data | Tails `~/.claude/projects/**/*.jsonl` | Zero setup; includes all history and subagents |
-| Backend | Python, FastAPI | REST for commands, SSE for live updates |
-| Commands | `claude -p --output-format stream-json` | Same transcript format, streamed live |
-| UI | Vanilla JS + SVG iso engine | Motion copied from the reference: 680ms back-eased drop, 820ms moves |
+| Piece | Choice |
+|---|---|
+| Data | Tails `~/.claude/projects/**/*.jsonl` (byte offsets; noise skipped without parsing; full step detail read back on demand) |
+| Backend | Python, FastAPI. REST for commands, SSE for live updates |
+| Agents | `claude -p --output-format stream-json` (missions use `--permission-mode auto`) |
+| UI | Vanilla JS + SVG iso engine. Motion copied from designed-to-scale: 680ms back-eased drop, 820ms moves |
 
-- Parsing is incremental (a byte offset per file). Noise records are skipped without being parsed. Full step input and output is read back from disk on demand, using offsets.
-- `data/cache.pkl` makes restarts instant. Delete it to force a full re-read.
-- Security: binds to 127.0.0.1 only. Mutating routes require an `X-Agent-Player` header and a same-origin request.
-
-## Tuning the bot
-
-`web/bot.js` → `HOP`: crouch, air and land times, arc height, squash and stretch. Set `fps: 24` for frame-by-frame motion.
+- `data/`: cache, missions, goals, settings. Delete `data/cache.pkl` to force a full re-read.
+- Security: binds to 127.0.0.1 only. Mutating routes need an `X-Agent-Player` header and a same-origin request. Done-checks run only after you approve the plan.
+- Tuning the bot: `web/bot.js` → `HOP` (crouch, air and land times, arc, squash and stretch). Set `fps: 24` for frame-by-frame motion.

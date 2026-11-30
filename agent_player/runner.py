@@ -14,11 +14,12 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .broker import Broker
 from .sessions import clip, kind_of, tool_label
 
-MODES = {"discuss": "plan", "build": "acceptEdits", "auto": "auto"}
+MODES = {"discuss": "plan", "build": "acceptEdits", "auto": "auto"}  # auto: classifier-approved tools, for unattended runs
 
 
 @dataclass
@@ -34,22 +35,43 @@ class Run:
     status: str = "starting"  # starting|running|done|failed|stopped
     events: list = field(default_factory=list)
     cost: float | None = None
+    result_text: str = ""
+    result_ok: bool = False
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+    tag: dict | None = None  # e.g. {"mission": id, "milestone": id}
+    resume: str | None = None
 
     def view(self) -> dict:
-        return dict(id=self.id, cwd=self.cwd, prompt=self.prompt, mode=self.mode, sessionId=self.session_id,
-                    forked=self.forked, started=self.started, status=self.status, cost=self.cost, events=self.events[-200:])
+        return dict(id=self.id, cwd=self.cwd, prompt=clip(self.prompt, 400), mode=self.mode, sessionId=self.session_id,
+                    forked=self.forked, tag=self.tag, started=self.started, status=self.status, cost=self.cost, events=self.events[-200:])
 
 
 class Runner:
-    def __init__(self, broker: Broker):
+    def __init__(self, broker: Broker, data: Path | None = None):
         self.broker = broker
         self.runs: dict[str, Run] = {}
         self.claude = shutil.which("claude")
+        # sessions this app created (new or forked): {sid: {"tag":…, "active": bool}}
+        self.ledger = (data / "launched.json") if data else None
+        try:
+            self.launched: dict[str, dict] = json.loads(self.ledger.read_text()) if self.ledger else {}
+        except (OSError, ValueError):
+            self.launched = {}
+        for v in self.launched.values():
+            v["active"] = False  # nothing survives a restart
 
-    async def start(self, *, cwd: str, prompt: str, mode: str, resume: str | None, fork: bool, playbook: str | None) -> Run:
+    def _remember(self, run: "Run", active: bool) -> None:
+        if not run.session_id or (run.session_id == run.resume and not run.forked):
+            return  # resuming someone else's session doesn't make it ours
+        self.launched[run.session_id] = dict(tag=run.tag, active=active, runId=run.id)
+        if self.ledger:
+            self.ledger.parent.mkdir(exist_ok=True)
+            self.ledger.write_text(json.dumps(self.launched))
+
+    async def start(self, *, cwd: str, prompt: str, mode: str, resume: str | None, fork: bool, playbook: str | None, tag: dict | None = None) -> Run:
         if not self.claude:
             raise RuntimeError("claude CLI not found on PATH")
-        run = Run(id=uuid.uuid4().hex[:10], cwd=cwd, prompt=prompt, mode=mode, session_id=resume, forked=bool(resume and fork))
+        run = Run(id=uuid.uuid4().hex[:10], cwd=cwd, prompt=prompt, mode=mode, session_id=resume, forked=bool(resume and fork), tag=tag, resume=resume)
         self.runs[run.id] = run
         args = [self.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--permission-mode", MODES.get(mode, "plan")]
@@ -103,11 +125,14 @@ class Runner:
         if run.status == "running":
             run.status = "done" if code == 0 else "failed"
         self._emit(run, dict(kind="exit", code=code))
+        self._remember(run, False)
+        run.done.set()
 
     def _reduce(self, run: Run, o: dict) -> None:
         typ = o.get("type")
         if typ == "system" and o.get("subtype") == "init":
             run.session_id = o.get("session_id") or run.session_id
+            self._remember(run, True)
             self._emit(run, dict(kind="init", sessionId=run.session_id, model=o.get("model")))
         elif typ == "assistant":
             for c in (o.get("message") or {}).get("content") or []:
@@ -122,5 +147,7 @@ class Runner:
                     self._emit(run, dict(kind="tool_result", id=c.get("tool_use_id"), ok=not c.get("is_error")))
         elif typ == "result":
             run.cost = o.get("total_cost_usd")
+            run.result_text = o.get("result") or ""
+            run.result_ok = not o.get("is_error")
             self._emit(run, dict(kind="result", ok=not o.get("is_error"), cost=run.cost,
                                  text=clip(o.get("result"), 2000), turns=o.get("num_turns")))

@@ -142,6 +142,10 @@ export const GLYPH = {
   other: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="${INK}" stroke-width="1.9"><circle r="6"/><circle r="1.6" fill="${INK}"/></g>`,
   compact: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="${INK}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M-8 -6l4 4-4 4M8 -6l-4 4 4 4"/></g>`,
   interrupt: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="#8f2a22" stroke-width="2.2" stroke-linecap="round"><rect x="-6" y="-6" width="4" height="12" rx="1"/><rect x="2" y="-6" width="4" height="12" rx="1"/></g>`,
+  flag: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" stroke="${INK}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M-6 10V-11" fill="none"/><path d="M-6 -11h13l-3 5 3 5h-13z" fill="#e5534b"/></g>`,
+  check: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="#24521c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M-7 0l4.5 4.5L8 -5"/></g>`,
+  blocked: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="#8f2a22" stroke-width="2.4" stroke-linecap="round"><circle r="7"/><path d="M-5 5L5 -5"/></g>`,
+  pending: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="#8b847a" stroke-width="1.9" stroke-linecap="round"><circle r="6.5"/><path d="M0 -3.5V0l2.5 2"/></g>`,
   session: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="${INK}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="-11" y="-8" width="22" height="16" rx="3"/><path d="M-6 -2.5l3.5 2.5-3.5 2.5M0.5 3h5"/></g>`,
 };
 
@@ -192,7 +196,15 @@ export function renderSlab(e) {
   return { body, over, poly: null };
 }
 
-export const RENDER = { box: renderBox, slab: renderSlab };
+// Route line between world points, drawn with the reference's rounded corners.
+export function renderPath(e) {
+  const pts = e.pts.map(([x, y, z]) => P(x, y, z || 0));
+  const dash = e.style === 'dashed' ? 'stroke-dasharray="6 6"' : '';
+  const col = e.color || INK;
+  return { body: `<path d="${smoothLine(pts, 12)}" fill="none" stroke="${col}" stroke-width="${e.width || 2}" stroke-linecap="round" stroke-linejoin="round" ${dash} opacity="${A((e.opacity ?? 1) * (e.alpha ?? 1))}"/>`, over: '', poly: null };
+}
+
+export const RENDER = { box: renderBox, slab: renderSlab, path: renderPath };
 
 export function defs() {
   let g = '';
@@ -300,7 +312,7 @@ export class Stage {
   }
 
   sortDepth() {
-    const depth = (c) => (c.type === 'slab' ? -1e4 : (c.x ?? 0) - (c.y ?? 0) + (c.z || 0) * 0.001);
+    const depth = (c) => (c.type === 'slab' ? -1e4 : c.type === 'path' ? -5e3 : (c.x ?? 0) - (c.y ?? 0) + (c.z || 0) * 0.001);
     const list = [...this.ents.values()].sort((a, b) => depth(a.cur) - depth(b.cur));
     for (const e of list) this.L.ents.appendChild(e.el);
   }

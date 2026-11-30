@@ -19,6 +19,7 @@ import orjson
 from .coach import coach
 
 loads = orjson.loads
+SUMMARY_HOOKS: list = []  # callables(summary) -> None, for facts the transcript cannot know
 
 # $ per 1M tokens. `write` is the 1h-TTL cache write rate Claude Code uses (2x input).
 PRICES = {
@@ -145,7 +146,7 @@ REJECTED = re.compile(r"interrupted by user|user (rejected|denied)|doesn't want 
 # Record types we never need. They make up ~1 GB of a typical ~/.claude, so we
 # drop them on a byte-prefix check instead of paying for a JSON parse.
 _SKIP_PREFIX = (b'{"type":"api-request', b'{"type":"file-history', b'{"type":"data-flow', b'{"type":"queue-op', b'{"type":"atis')
-CHUNK = 64 * 1024 * 1024  # cap per read so a multi-GB first scan streams instead of loading at once
+CHUNK = 8 * 1024 * 1024  # cap per read so a multi-GB first scan streams instead of loading at once
 
 
 def _wanted(line: bytes) -> bool:
@@ -164,15 +165,15 @@ class Tail:
     partial: bytes = b""
     mtime: float = 0
 
-    def read_new(self) -> list[tuple[int, dict]]:
+    def read_new(self):
+        """Generator: records stream out as they're parsed, so a multi-GB file never sits in memory."""
         try:
             st = self.path.stat()
         except OSError:
-            return []
+            return
         self.mtime = st.st_mtime * 1000
         if st.st_size < self.offset:  # truncated / rewritten
             self.offset, self.partial = 0, b""
-        out: list[tuple[int, dict]] = []
         with open(self.path, "rb") as f:
             while self.offset < st.st_size:
                 f.seek(self.offset)
@@ -185,11 +186,12 @@ class Tail:
                 for line in lines:
                     if line and _wanted(line):
                         try:
-                            out.append((pos, loads(line)))
+                            rec = loads(line)
                         except ValueError:
-                            pass
+                            rec = None
+                        if rec is not None:
+                            yield pos, rec
                     pos += len(line) + 1
-        return out
 
     def line_at(self, offset: int) -> dict | None:
         try:
@@ -237,6 +239,7 @@ class Session:
     # ---- folding ---------------------------------------------------------
     def add_step(self, **step) -> dict:
         step["i"] = len(self.steps)
+        step["c"] = round(self.cost, 4)
         self.steps.append(step)
         return step
 
@@ -262,12 +265,14 @@ class Session:
             self.ctx_peak = max(self.ctx_peak, self.ctx)
         return inp + rd + wr + out
 
-    def apply(self, o: dict) -> None:
+    def apply(self, o: dict, off: int = 0) -> None:
         ts = parse_ts(o.get("timestamp"))
         if ts:
             self.started_at = self.started_at or ts
             self.updated_at = max(self.updated_at, ts)
-        for k, attr in (("cwd", "cwd"), ("gitBranch", "branch"), ("entrypoint", "entrypoint"), ("permissionMode", "permission_mode")):
+        if o.get("cwd") and not self.cwd:  # a session belongs to where it started, not where its shell wandered
+            self.cwd = o["cwd"]
+        for k, attr in (("gitBranch", "branch"), ("entrypoint", "entrypoint"), ("permissionMode", "permission_mode")):
             if o.get(k):
                 setattr(self, attr, o[k])
 
@@ -281,11 +286,11 @@ class Session:
             self.lines["added"] = max(self.lines["added"], o.get("totalLinesAdded") or 0)
             self.lines["removed"] = max(self.lines["removed"], o.get("totalLinesRemoved") or 0)
         elif typ == "assistant" and not o.get("isSidechain"):
-            self._assistant(o, ts)
+            self._assistant(o, ts, off)
         elif typ == "user" and not o.get("isSidechain"):
-            self._user(o, ts)
+            self._user(o, ts, off)
 
-    def _assistant(self, o: dict, ts) -> None:
+    def _assistant(self, o: dict, ts, off: int) -> None:
         m = o.get("message") or {}
         if m.get("model") and m["model"] != "<synthetic>":
             self.model = m["model"]
@@ -303,16 +308,16 @@ class Session:
                         f["e"] += 1
                 step = self.add_step(
                     t=ts, kind=kind_of(tool), tool=tool, label=clip(tool_label(tool, inp), 80),
-                    detail=tool_detail(tool, inp), ok=None, id=c.get("id"), file=fp,
+                    detail=clip(tool_detail(tool, inp), 240), ok=None, id=c.get("id"), file=fp, src=off,
                 )
                 self.pending[c.get("id")] = step
                 self.last = "tool"
             elif c.get("type") == "text" and (c.get("text") or "").strip():
                 txt = c["text"].strip()
-                self.add_step(t=ts, kind="say", tool=None, label=clip(txt.split("\n")[0], 80), detail=clip(txt, 1500), ok=True)
+                self.add_step(t=ts, kind="say", tool=None, label=clip(txt.split("\n")[0], 80), detail=clip(txt, 400), ok=True, src=off)
                 self.last = "say"
 
-    def _user(self, o: dict, ts) -> None:
+    def _user(self, o: dict, ts, off: int) -> None:
         m = o.get("message") or {}
         raw = m.get("content")
         if o.get("isCompactSummary"):
@@ -330,7 +335,8 @@ class Session:
                 if step is not None:
                     err = bool(c.get("is_error"))
                     step["ok"] = not err
-                    step["result"] = clip(txt, 1500)
+                    step["result"] = clip(txt, 240)
+                    step["rsrc"] = off
                     step["ms"] = (ts - step["t"]) if ts and step.get("t") else None
                     if err:
                         self.errors += 1
@@ -357,7 +363,7 @@ class Session:
         self.prompts += 1
         self.first_prompt = self.first_prompt or clip(clean, 200)
         self.last_prompt = clip(clean, 200)
-        self.add_step(t=ts, kind="prompt", tool=None, label=clip(clean.split("\n")[0], 80), detail=clip(clean, 2000), ok=True)
+        self.add_step(t=ts, kind="prompt", tool=None, label=clip(clean.split("\n")[0], 80), detail=clip(clean, 600), ok=True, src=off)
         self.last = "prompt"
 
     def apply_sub(self, agent_id: str, o: dict) -> None:
@@ -380,6 +386,30 @@ class Session:
             if isinstance(raw, list):
                 sub["errors"] += sum(1 for c in raw if c.get("type") == "tool_result" and c.get("is_error"))
 
+    def full_step(self, i: int) -> dict | None:
+        """Untrimmed input/output for one step, read back from the transcript."""
+        if not 0 <= i < len(self.steps):
+            return None
+        st = dict(self.steps[i])
+        rec = self.tail.line_at(st["src"]) if "src" in st else None
+        if rec and st.get("id"):
+            for c in (rec.get("message") or {}).get("content") or []:
+                if c.get("type") == "tool_use" and c.get("id") == st["id"]:
+                    inp = c.get("input") or {}
+                    st["detail"] = clip(tool_detail(st["tool"], inp) if st["tool"] in ("Bash", "Edit", "Write", "Agent", "Task") else json.dumps(inp, indent=1), 20_000)
+                    if st["tool"] == "Edit":
+                        st["diff"] = dict(file=inp.get("file_path"), old=clip(inp.get("old_string"), 8000), new=clip(inp.get("new_string"), 8000))
+        elif rec:
+            m = (rec.get("message") or {}).get("content")
+            txt = m if isinstance(m, str) else "\n".join(c.get("text", "") for c in m or [] if c.get("type") == "text")
+            st["detail"] = clip(strip_tags(txt), 20_000)
+        res = self.tail.line_at(st["rsrc"]) if "rsrc" in st else None
+        if res:
+            for c in (res.get("message") or {}).get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id") == st.get("id"):
+                    st["result"] = clip(result_text(c.get("content")), 20_000)
+        return st
+
     # ---- views -----------------------------------------------------------
     def status(self, now: float) -> str:
         age = now - max(self.updated_at, self.tail.mtime)
@@ -395,7 +425,7 @@ class Session:
         now = now or time.time() * 1000
         last_tool = next((s for s in reversed(self.steps) if s.get("tool")), None)
         t = self.tokens
-        return dict(
+        out = dict(
             id=self.id, cwd=self.cwd, project=self.cwd or self.project_dir,
             projectName=base(self.cwd) or self.project_dir,
             title=self.title or clip(self.first_prompt, 60) or "untitled",
@@ -403,10 +433,14 @@ class Session:
             status=self.status(now), startedAt=self.started_at, updatedAt=max(self.updated_at, self.tail.mtime),
             tokens=t, total=t["input"] + t["output"] + t["cacheRead"] + t["cacheWrite"],
             cost=max(self.cost, self.cost_reported), ctx=self.ctx, ctxWindow=window_for(self.model),
+            turnCost=self.ctx * price_for(self.model)["read"] / 1e6,
             steps=len(self.steps), prompts=self.prompts, errors=self.errors, interrupts=self.interrupts,
             subagents=len(self.subagents), lines=self.lines,
             lastStep=dict(tool=last_tool["tool"], label=last_tool["label"], ok=last_tool["ok"]) if last_tool else None,
         )
+        for hook in SUMMARY_HOOKS:
+            hook(out)
+        return out
 
     def detail(self, since: int = 0) -> dict:
         s = self.summary()
@@ -420,8 +454,83 @@ class Session:
             "toolCounts": self.tool_counts, "files": files, "compactions": self.compactions, "ctxPeak": self.ctx_peak,
             "subagentList": list(self.subagents.values()),
             "stepsFrom": since, "stepList": self.steps[since:],
+            "moves": moves(self.steps), "failures": failure_stories(self.steps),
+            "narration": next((st["label"] for st in reversed(self.steps) if st["kind"] == "say"), None),
             "coach": coach(self, s),
         }
+
+
+def moves(steps: list[dict]) -> list[dict]:
+    """Group raw steps into moves: one narrated intent + the tool calls that follow it.
+    This is the unit a person reasons about ("checking the ffmpeg path"), not individual greps."""
+    out: list[dict] = []
+    cur = None
+    for st in steps:
+        starts = st["kind"] in ("prompt", "say", "compact", "interrupt") or cur is None
+        if starts:
+            cur = dict(i=len(out), start=st["i"], end=st["i"], kind=st["kind"] if st["kind"] != "say" else "move",
+                       intent=st["label"], tools=0, mix={}, fails=0, running=False, t0=st.get("t"), t1=st.get("t"),
+                       c0=st.get("c", 0), c1=st.get("c", 0), command=bool(st.get("command")))
+            if st.get("tool"):  # session began with tools before any narration
+                cur["kind"] = "move"
+            out.append(cur)
+        cur["end"] = st["i"]
+        cur["t1"] = st.get("t") or cur["t1"]
+        if st.get("tool"):
+            cur["tools"] += 1
+            cur["mix"][st["kind"]] = cur["mix"].get(st["kind"], 0) + 1
+            if st.get("ok") is False:
+                cur["fails"] += 1
+            if st.get("ok") is None:
+                cur["running"] = True
+    for a, b in zip(out, out[1:]):
+        a["c1"] = b["c0"]
+    if out:
+        out[-1]["c1"] = steps[-1].get("c", out[-1]["c0"])
+    for m in out:
+        m["cost"] = round(max(0.0, m.pop("c1") - m.pop("c0")), 4)
+        m["main"] = max(m["mix"], key=m["mix"].get) if m["mix"] else ("prompt" if m["kind"] == "prompt" else "say")
+    return out
+
+
+def _first_lines(txt: str | None, n: int = 3, width: int = 240) -> str:
+    lines = [l.strip() for l in (txt or "").splitlines() if l.strip() and not l.strip().startswith(("<", "Exit code 0"))]
+    return clip("\n".join(lines[:n]), width)
+
+
+def failure_stories(steps: list[dict], look: int = 14) -> list[dict]:
+    """For every failed step: what it tried, what it got, what it did next, and what the detour cost."""
+    out = []
+    handled = set()
+    for f in steps:
+        if f.get("ok") is not False or f["i"] in handled:
+            continue
+        tries, fix, then = 1, None, None
+        for st in steps[f["i"] + 1 : f["i"] + 1 + look]:
+            if st["kind"] == "say" and then is None:
+                then = st["label"]
+            if st.get("tool") == f.get("tool"):
+                if st.get("ok") is False:
+                    tries += 1
+                    handled.add(st["i"])
+                elif st.get("ok"):
+                    fix = st
+                    break
+            if st["kind"] == "prompt":
+                break
+        end = fix or f
+        out.append(dict(
+            i=f["i"], tool=f.get("tool"), kind=f["kind"], tried=f["label"], cmd=clip(f.get("detail"), 240),
+            got=_first_lines(f.get("result")) or ("you rejected it" if f.get("rejected") else "error"),
+            then=then, recovered=fix is not None, fixI=fix["i"] if fix else None, fix=fix["label"] if fix else None,
+            tries=tries, cost=round(max(0.0, end.get("c", 0) - f.get("c", 0)), 4),
+            ms=(end["t"] - f["t"]) if fix and fix.get("t") and f.get("t") else None,
+            rejected=bool(f.get("rejected")),
+        ))
+    return out
+
+
+CACHE_VERSION = 5
 
 
 class SessionStore:
@@ -429,45 +538,98 @@ class SessionStore:
         self.root = root
         self.sessions: dict[str, Session] = {}
         self.sub_tails: dict[Path, tuple[str, str, Tail]] = {}
+        self.ready = False  # first full pass finished
 
-    def scan(self) -> set[str]:
-        """Read whatever was appended since the last scan. Returns changed session ids."""
-        changed: set[str] = set()
+    # ---- discovery & ingest ------------------------------------------------
+    def files(self) -> list[tuple[float, Path, str]]:
+        """Every transcript, newest first: (mtime, path, kind) with kind 'main' | 'sub'."""
+        out = []
         try:
             projects = [d for d in self.root.iterdir() if d.is_dir()]
         except OSError:
-            return changed
+            return out
         for pdir in projects:
             try:
                 entries = list(pdir.iterdir())
             except OSError:
                 continue
             for e in entries:
-                if e.suffix == ".jsonl" and e.is_file():
-                    sid = e.stem
-                    s = self.sessions.get(sid)
-                    if s is None:
-                        s = self.sessions[sid] = Session(id=sid, tail=Tail(e), project_dir=pdir.name)
-                    recs = s.tail.read_new()
-                    for o in recs:
-                        s.apply(o)
-                    if recs:
-                        changed.add(sid)
-            for e in entries:  # subagents live in <session-id>/subagents/agent-*.jsonl
-                subdir = e / "subagents"
-                if e.is_dir() and e.name in self.sessions and subdir.is_dir():
-                    s = self.sessions[e.name]
-                    for f in subdir.glob("*.jsonl"):
-                        entry = self.sub_tails.get(f)
-                        if entry is None:
-                            entry = self.sub_tails[f] = (e.name, f.stem.removeprefix("agent-"), Tail(f))
-                        recs = entry[2].read_new()
-                        for o in recs:
-                            s.apply_sub(entry[1], o)
-                        if recs:
-                            changed.add(e.name)
+                try:
+                    if e.suffix == ".jsonl":
+                        out.append((e.stat().st_mtime, e, "main"))
+                    elif e.is_dir() and (e / "subagents").is_dir():
+                        for f in (e / "subagents").glob("*.jsonl"):
+                            out.append((f.stat().st_mtime, f, "sub"))
+                except OSError:
+                    continue
+        out.sort(key=lambda x: (x[2] == "sub", -x[0]))  # parents before their subagents
+        return out
+
+    def ingest(self, path: Path, kind: str) -> str | None:
+        """Read what's new in one file. Returns the changed session id, if any."""
+        if kind == "main":
+            sid = path.stem
+            s = self.sessions.get(sid)
+            if s is None:
+                s = self.sessions[sid] = Session(id=sid, tail=Tail(path), project_dir=path.parent.name)
+            if path.stat().st_size == s.tail.offset:
+                return None
+            n = 0
+            for off, o in s.tail.read_new():
+                s.apply(o, off)
+                n += 1
+            return sid if n else None
+        sid = path.parent.parent.name
+        s = self.sessions.get(sid)
+        if s is None:
+            return None
+        entry = self.sub_tails.get(path)
+        if entry is None:
+            entry = self.sub_tails[path] = (sid, path.stem.removeprefix("agent-"), Tail(path))
+        if path.stat().st_size == entry[2].offset:
+            return None
+        n = 0
+        for _, o in entry[2].read_new():
+            s.apply_sub(entry[1], o)
+            n += 1
+        return sid if n else None
+
+    def scan(self) -> set[str]:
+        changed = set()
+        for _, path, kind in self.files():
+            try:
+                sid = self.ingest(path, kind)
+            except OSError:
+                continue
+            if sid:
+                changed.add(sid)
+        self.ready = True
         return changed
 
+    # ---- persistence: restart = parse only new bytes -------------------------
+    def save(self, path: Path) -> None:
+        import pickle
+
+        path.parent.mkdir(exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "wb") as f:
+            pickle.dump((CACHE_VERSION, str(self.root), self.sessions, self.sub_tails), f, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp.replace(path)
+
+    def load(self, path: Path) -> bool:
+        import pickle
+
+        try:
+            with open(path, "rb") as f:
+                ver, root, sessions, subs = pickle.load(f)
+        except Exception:
+            return False
+        if ver != CACHE_VERSION or root != str(self.root):
+            return False
+        self.sessions, self.sub_tails = sessions, subs
+        return True
+
+    # ---- views ------------------------------------------------------------
     def list(self) -> list[dict]:
         now = time.time() * 1000
         return [s.summary(now) for s in self.sessions.values() if s.steps]
