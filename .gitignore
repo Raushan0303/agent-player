@@ -1,0 +1,34 @@
+# Secrets
+.env
+.env.*
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+voice/client/dist/
+
+# Runtime state (cache, private briefs, Agent Player missions)
+/data/
+/.agent-player/
+
+# Mac builds
+mac/*/.build/
+mac/Vesper/build/
+.swiftpm/
+*.app
+
+# OS and logs
+.DS_Store
+*.log
+
+# Audio recordings
+*.wav
+*.mp3
+*.m4a
+*.caf
+*.aiff
