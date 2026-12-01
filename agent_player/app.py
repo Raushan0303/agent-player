@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from .broker import Broker
 from .missions import MissionManager
+from .repomap import RepoMaps
 from .runner import MODES, Runner
 from .sessions import SUMMARY_HOOKS, SessionStore
 
@@ -42,6 +43,7 @@ DEFAULT_PLAYBOOK = """You are working as a single principal engineer who owns th
 store = SessionStore(PROJECTS)
 broker = Broker()
 runner = Runner(broker, DATA)
+repomaps = RepoMaps(runner, broker, DATA)
 
 
 def _load(name: str, default):
@@ -298,7 +300,7 @@ def _overlay(sm: dict) -> None:
     if not info:  # launched before the ledger existed: recognise our own prompts
         s = store.get(sm["id"])
         fp = (s.first_prompt or "") if s else ""
-        if fp.startswith(("Plan this mission.", "You are executing ONE milestone")):
+        if fp.startswith(("Plan this mission.", "You are executing ONE milestone", "Map how this codebase serves requests.")):
             info = dict(active=False)
     if not owner:
         for m in missions.missions.values():
@@ -404,6 +406,50 @@ def add_lesson(body: Lesson):
 
 # ---- static UI -----------------------------------------------------------
 app.mount("/static", StaticFiles(directory=WEB), name="static")
+
+
+# ---- repo map --------------------------------------------------------------
+class RepoReq(BaseModel):
+    cwd: str
+
+
+def _repo_cwd(cwd: str) -> str:
+    if cwd not in _known_cwds() or not Path(cwd).is_dir():
+        raise HTTPException(404, "unknown project")
+    return cwd
+
+
+@app.get("/api/repo")
+async def get_repo(cwd: str, fresh: bool = False):
+    return await asyncio.to_thread(repomaps.view, _repo_cwd(cwd), fresh)
+
+
+@app.get("/api/repo/file")
+def get_repo_file(cwd: str, path: str, line: int = 1, around: int = 40):
+    """A window of a source file, for the endpoint inspector (read-only, inside the repo only)."""
+    root = Path(_repo_cwd(cwd)).resolve()
+    p = (root / path).resolve()
+    try:
+        p.relative_to(root)
+        lines = p.read_text(errors="replace").splitlines()
+    except (ValueError, OSError):
+        raise HTTPException(404, "no such file")
+    a = max(1, line - around // 4)
+    b = min(len(lines), a + around)
+    return dict(path=path, start=a, lines=lines[a - 1 : b], total=len(lines), abs=str(p))
+
+
+@app.post("/api/repo/trace")
+async def trace_repo(body: RepoReq):
+    try:
+        return await repomaps.start(_repo_cwd(body.cwd))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/repo/trace/stop")
+async def stop_trace(body: RepoReq):
+    return dict(stopped=await repomaps.stop(_repo_cwd(body.cwd)))
 
 
 @app.get("/")

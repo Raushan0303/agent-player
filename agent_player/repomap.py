@@ -81,15 +81,32 @@ MANIFESTS = ("package.json", "requirements.txt", "requirements-dev.txt", "pyproj
 COMPOSE = re.compile(r"(^|/)(docker-)?compose[\w.-]*\.ya?ml$")
 
 # ---------------------------------------------------------------- handler body → data path
-SIGNALS = [
-    ("cache-read", re.compile(r"\b(redis|cache|rdb|kv)\w*\.(get|hget|hgetall|mget|exists|smembers|zrange\w*)\(|getOrSet|cache\.get\(|unstable_cache|@cache\b|@cached\b|lru_cache|cached\(|\bremember\(", re.I)),
-    ("cache-write", re.compile(r"\b(redis|cache|rdb|kv)\w*\.(set|setex|hset|incr\w*|expire|del|delete|lpush|rpush|zadd|sadd|publish)\(|cache\.set\(|revalidate(Tag|Path)?\(", re.I)),
-    ("db-write", re.compile(r"\.(create|createMany|insert\w*|update\w*|upsert|save|bulk_create|add|delete\w*|destroy|remove)\(|\bINSERT\s+INTO\b|\bUPDATE\s+\w+\s+SET\b|\bDELETE\s+FROM\b|session\.(add|commit|merge|delete)\(|\.commit\(\)")),
-    ("db-read", re.compile(r"prisma\.\w+\.(find\w*|count|aggregate|groupBy)\(|\.(find|findOne|findMany|findFirst|findUnique|findById|findAll|aggregate|countDocuments|get_or_404|filter_by|filter|scalars|fetch\w*|first|all)\(|session\.(query|execute|get|scalar\w*)\(|\.objects\.|\bSELECT\b.+\bFROM\b|supabase\.from\(|\b(db|pool|conn|client|knex|sql)\.(query|execute|select|one|many|any)\(|\bselect\(\w")),
-    ("external", re.compile(r"\bfetch\(|axios\.|\brequests\.(get|post|put|delete)|httpx\.|aiohttp|\.messages\.create|chat\.completions|openai\.|anthropic\.|stripe\.|razorpay|twilio|s3\.|boto3|sendMail|send_mail|\.send_email|\bgot\(")),
-    ("queue", re.compile(r"\.delay\(|\.apply_async\(|enqueue\w*\(|\bqueue\.add\(|\.send_task\(|producer\.send|sqs\.|\bpublish\w*\(")),
-    ("auth", re.compile(r"Depends\(\s*(get_current_\w*|auth\w*|require_\w*|verify\w*)|@login_required|requireAuth|isAuthenticated|authMiddleware|verifyToken|\bprotect\b|\bauthenticate\b|\bauthorize\b|jwt\.verify|@UseGuards|@PreAuthorize|current_user")),
+SIGNALS = [  # order matters only for display; each function contributes at most one step per kind
+    ("cache-read", re.compile(r"\b(redis|cache|rdb|kv|valkey|upstash)\w*\.(get|hget|hgetall|mget|exists|smembers|zrange\w*|getex|json\.get)\(|getOrSet|unstable_cache|@cache\b|@cached\b|lru_cache|\bcached\(|\bremember\(|max-age=\d|s-maxage|\brevalidate\s*[:=]\s*\d", re.I)),
+    ("cache-write", re.compile(r"\b(redis|cache|rdb|kv|valkey|upstash)\w*\.(set|setex|hset|incr\w*|expire|del|delete|lpush|rpush|zadd|sadd|json\.set)\(|revalidate(Tag|Path)\(", re.I)),
+    ("db-write", re.compile(r"prisma\.\w+\.(create\w*|update\w*|upsert|delete\w*)\(|\b[A-Z]\w*\.(create|insertMany|updateOne|updateMany|findByIdAndUpdate|findOneAndUpdate|findByIdAndDelete|findOneAndDelete|deleteOne|deleteMany|bulkCreate|bulkWrite|destroy|upsert|bulk_create|replaceOne)\(|\b(session|db|database|repo\w*|repository|conn|cursor|tx|trx)\w*\.(add|add_all|commit|merge|delete|insert\w*|update\w*|save|upsert)\(|\.save\(\s*\)|\bINSERT\s+INTO\b|\bUPDATE\s+\w+\s+SET\b|\bDELETE\s+FROM\b|\.from\([^)]*\)\s*\.(insert|update|upsert|delete)\(|\binsert\(\s*[A-Z]\w*\)|\bupdate\(\s*[A-Z]\w*\)")),
+    ("db-read", re.compile(r"prisma\.\w+\.(find\w*|count|aggregate|groupBy)\(|\b[A-Z]\w*\.(find|findOne|findById|findAll|findMany|findFirst|findUnique|findAndCountAll|countDocuments|aggregate|count|get_or_none|objects)\b|\b(session|db|database|conn|cursor|pool|knex|sql|repo\w*|repository|supabase|client\.db)\w*\.(query|execute|get|scalar\w*|select|from|fetch\w*|find\w*|one|many|any)\(|\bselect\(\s*[A-Z]|\bSELECT\b.{0,80}\bFROM\b|\.populate\(|\.lean\(\)|\.objects\.")),
+    ("external", re.compile(r"\bfetch\(\s*[`'\"h\w]|axios(\.\w+)?\(|\brequests\.(get|post|put|delete|request)\(|httpx\.|aiohttp\.|\.messages\.create\(|chat\.completions|\bopenai\.|\banthropic\.|\bstripe\.|razorpay\.|twilio\.|\bs3\.|boto3\.client|sendMail\(|send_mail\(|\.send_email\(|\bgot\(")),
+    ("file-write", re.compile(r"\.write_(text|bytes)\(|open\([^)]*['\"][wa]b?['\"]|json\.dump\(|shutil\.(copy|move)|fs\.(writeFile|appendFile|promises\.writeFile)|\.to_csv\(|os\.replace\(|\.unlink\(")),
+    ("file-read", re.compile(r"\.read_(text|bytes)\(|\bopen\(|json\.load\(|\.glob\(|\.iterdir\(|os\.listdir|os\.scandir|fs\.(readFile|readdir|existsSync|promises\.readFile)|FileResponse\(|send_file\(|\.exists\(\)")),
+    ("queue", re.compile(r"\.delay\(|\.apply_async\(|\benqueue\w*\(|\b\w*[qQ]ueue\w*\.add\(|\.send_task\(|producer\.send|\bsqs\.|\.add_task\(|\.add_job\(")),
 ]
+AUTH = re.compile(r"Depends\(\s*(get_current_\w*|auth\w*|require_\w*|verify\w*)|@login_required|@UseGuards|@PreAuthorize|\bcurrent_user\b|jwt\.verify|requireAuth|isAuthenticated")
+AUTH_NAME = re.compile(r"auth|token|admin|guard|protect|login|jwt|role|permission|verify|session|require", re.I)
+NOT_CALLEE = set("""get set post put patch delete head json send status push map filter reduce forEach find includes join split log error warn info debug
+then catch finally toString parse stringify keys values entries assign len str int float bool dict list tuple print isinstance range min max append
+extend format strip lower upper replace startswith endswith items update pop sort sorted Depends HTTPException Query Path Body File Form Header next res
+req require Error Promise resolve reject setTimeout Number String Boolean Date Math Array Object JSON console parseInt parseFloat router app use route
+async await return if for while switch catch function const let var new typeof super this self cls getattr setattr hasattr enumerate zip open any all
+sum abs round isArray from of slice splice concat indexOf trim toLowerCase toUpperCase match test exec now Response JSONResponse jsonify redirect
+render abort make_response NextResponse Request URL URLSearchParams Headers Map Set Symbol BigInt Buffer describe it expect fail success ok
+model_dump dict json_response to_dict as_dict model_validate validate getattr""".split())
+GENERIC = {"get", "list", "update", "delete", "find", "create", "save", "add", "remove", "all", "one", "first", "filter", "count", "exists", "set"}
+DATA_OBJ = re.compile(r"repo|service|crud|store|dao|model|manager|client|db|cache|redis|svc|api|gateway|provider|adapter|[A-Z]", 0)
+DEF_PY = re.compile(r"^\s*(?:async\s+)?def\s+(\w+)\s*\(", re.M)
+DEF_JS = re.compile(r"(?:^|\n)\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*(\w+)\s*\(|(?:^|\n)\s*(?:export\s+)?(?:const|let|var)\s+(\w+)\s*(?::[^=\n]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=\n]+)?=>|\w+\s*=>)|(?:^|\n)[ \t]+(?:public\s+|private\s+|protected\s+|static\s+|async\s+|override\s+)*(\w+)\s*\([^)\n]*\)\s*(?::\s*[^{\n]+)?\{")
+DEF_GO = re.compile(r"^func\s+(?:\([^)]*\)\s*)?(\w+)\s*\(", re.M)
+JS_KEYWORDS = {"if", "for", "while", "switch", "catch", "return", "function", "constructor", "else", "do", "try", "with"}
 
 # ---------------------------------------------------------------- route patterns
 METHODS = "get|post|put|patch|delete|head|options|all"
@@ -324,7 +341,11 @@ class Scanner:
 
     def _py(self, f: str, text: str, mounts: dict) -> list[dict]:
         out = []
-        local = {m.group(1): (PY_PREFIX.search(m.group(2)).group(1) if PY_PREFIX.search(m.group(2)) else "") for m in PY_ROUTER.finditer(text)}
+        local = {}
+        for m in PY_ROUTER.finditer(text):
+            call = text[m.start(2): m.start(2) + 400].split("\n)", 1)[0]
+            pm = PY_PREFIX.search(call)
+            local[m.group(1)] = pm.group(1) if pm else ""
         fw = "Flask" if "Blueprint" in text or "Flask(" in text else "FastAPI"
         for m in PY_DECOR.finditer(text):
             var, kind, path, rest = m.groups()
@@ -410,49 +431,151 @@ class Scanner:
                 out.append(self._ep(meth.upper(), _join(prefix, e.group(2)), f, text, e.start(), "Express"))
         return out
 
-    # -- one endpoint + a static read of its handler body
+    # -- function index (name → definitions) for following calls
+    def defs(self) -> dict[str, list[tuple[str, int]]]:
+        if hasattr(self, "_defs"):
+            return self._defs
+        idx: dict[str, list[tuple[str, int]]] = {}
+        for f in self.files:
+            ext = os.path.splitext(f)[1].lower()
+            if ext not in SRC_EXT or re.search(r"(^|/)(tests?|__tests__)/|\.(test|spec)\.\w+$", f):
+                continue
+            text = self.src(f)
+            if not text:
+                continue
+            rx = DEF_PY if ext == ".py" else DEF_GO if ext == ".go" else DEF_JS
+            for m in rx.finditer(text):
+                name = next((g for g in m.groups() if g), None)
+                if not name or name in JS_KEYWORDS or (name in NOT_CALLEE and name not in GENERIC):
+                    continue
+                pos = m.start() + (1 if text[m.start()] == "\n" else 0)
+                idx.setdefault(name, []).append((f, text.count("\n", 0, pos) + 1))
+        self._defs = idx
+        return idx
+
+    def fn_body(self, f: str, line: int) -> list[str]:
+        """Lines of the function starting at `line` (1-based): indentation for Python, braces elsewhere."""
+        lines = self.src(f).splitlines()
+        i = line - 1
+        if i >= len(lines):
+            return []
+        if f.endswith(".py"):
+            while i < len(lines) and lines[i].lstrip().startswith("@"):
+                i += 1  # decorators → the def
+            if i < len(lines) and not re.match(r"\s*(async\s+)?def ", lines[i]):
+                for k in range(i, min(len(lines), i + 12)):
+                    if re.match(r"\s*(async\s+)?def ", lines[k]):
+                        i = k
+                        break
+            if i >= len(lines):
+                return []
+            ind = len(lines[i]) - len(lines[i].lstrip())
+            out = [lines[i]]
+            for l in lines[i + 1 : i + 200]:
+                if l.strip() and len(l) - len(l.lstrip()) <= ind and not l.lstrip().startswith((")", "]", "}")):
+                    break
+                out.append(l)
+            return out
+        depth, seen, out = 0, False, []
+        for l in lines[i : i + 220]:
+            out.append(l)
+            code = re.sub(r"(['\"`])(?:\\.|(?!\1).)*\1", "", l)
+            depth += code.count("{") - code.count("}")
+            seen = seen or "{" in code
+            if seen and depth <= 0:
+                break
+            if not seen and len(out) >= 4:
+                break
+        return out
+
+    def _resolve_callee(self, name: str, obj: str | None, near: str) -> tuple[str, int] | None:
+        cands = self.defs().get(name)
+        if not cands:
+            return None
+        if len(cands) == 1:
+            return cands[0]
+        low = (obj or "").lower()
+        role = next((r for r in ("controller", "service", "repository", "repo", "handler", "model", "client") if low.endswith(r)), "")
+        key = re.sub(r"(controller|service|repository|repo|router|handler|model|client)$", "", low).rstrip("s_")
+        same_dir = os.path.dirname(near)
+        return max(cands, key=lambda c: (bool(key and key in c[0].lower()) * 3) + (bool(role and role[:4] in os.path.basename(c[0]).lower()) * 2)
+                   + (os.path.dirname(c[0]) == same_dir) * 1 - c[0].count("/") * 0.01)
+
+    def _callees(self, lines: list[str], skip: str | None) -> list[tuple[str, str | None]]:
+        out, seen = [], set()
+        for l in lines:
+            if l.lstrip().startswith(("#", "//", "*", "import ", "from ")):
+                continue
+            for m in re.finditer(r"(?:\b(\w+)(?:\([^()]*\))?\s*\.\s*)?\b(\w+)\s*\(", l):
+                obj, name = m.group(1), m.group(2)
+                if obj and name in GENERIC and DATA_OBJ.search(obj) and name not in seen:
+                    seen.add(name)
+                    out.append((name, obj))
+                    continue
+                if name in NOT_CALLEE or name in JS_KEYWORDS or name == skip or name in seen or name[0].isupper() and not obj:
+                    continue
+                seen.add(name)
+                out.append((name, obj))
+        return out
+
+    # -- one endpoint + a static read of its handler path (handler → callees, 2 levels)
     def _ep(self, method: str, path: str, f: str, text: str, pos: int, fw: str) -> dict:
         line = text.count("\n", 0, pos) + 1
-        lines = text.splitlines()
-        body, end = self._body(lines, line - 1)
-        flow, auth = [], False
-        for kind, rx in SIGNALS:
-            for k, l in enumerate(body):
-                if rx.search(l):
-                    if kind == "auth":
-                        auth = True
-                        break
-                    flow.append(dict(kind=kind, what=l.strip()[:120], where=f"{f}:{line + k}"))
-                    break
-        flow.sort(key=lambda s: int(s["where"].rsplit(":", 1)[1]))
+        route_line = text.splitlines()[line - 1] if line - 1 < len(text.splitlines()) else ""
+        body = self.fn_body(f, line)
         name = None
-        for l in body[:6]:
-            nm = re.search(r"(?:async\s+)?(?:def|function)\s+(\w+)|const\s+(\w+)\s*=", l)
-            if nm:
-                name = nm.group(1) or nm.group(2)
+        for l in body[:8]:
+            nm = re.search(r"(?:async\s+)?(?:def|function)\s+(\w+)|(?:const|let)\s+(\w+)\s*=|(?:public|private)?\s*(?:async\s+)?(\w+)\s*\([^)]*\)\s*(?::[^{]+)?\{", l)
+            if nm and not route_line.strip().startswith(("router.", "app.")):
+                name = next(g for g in nm.groups() if g)
                 break
-        return dict(method=method, path=path, file=f, line=line, end=end, handler=name, framework=fw, auth=auth,
-                    flow=flow, strategy=strategy_of(flow), source="static")
-
-    @staticmethod
-    def _body(lines: list[str], i: int) -> tuple[list[str], int]:
-        """Handler body: from the route line until the next route/def at the same or lower indent (≤ 80 lines)."""
-        start_ind = len(lines[i]) - len(lines[i].lstrip()) if i < len(lines) else 0
-        out = [lines[i]] if i < len(lines) else []
-        seen_def = False
-        for j in range(i + 1, min(len(lines), i + 80)):
-            l = lines[j]
-            s = l.strip()
-            ind = len(l) - len(l.lstrip())
-            if s and ind <= start_ind and j > i + 1:
-                if re.match(r"(@\w|def |async def |class |router\.|app\.|export |func |\w+\.(get|post|put|patch|delete)\()", s) and seen_def:
-                    return out, j
-                if re.match(r"(@\w)", s) and not seen_def:
-                    pass
-            if re.match(r"\s*(async\s+)?def |\s*(export\s+)?(async\s+)?function|=>", l):
-                seen_def = True
-            out.append(l)
-        return out, min(len(lines), i + 80)
+        auth = any(AUTH.search(l) for l in body)
+        # route args: router.get('/x', authenticateToken, requireAdmin, getUsers)
+        handler_ref = None
+        am = re.search(r"\(\s*[`\"'][^`\"']*[`\"']\s*,(.*)", route_line)
+        if am:
+            idents = re.findall(r"(?:^|,)\s*([\w.]+)\s*(?=,|\)|$)", am.group(1))
+            if idents:
+                *mw, last = idents
+                handler_ref = last.split(".")
+                name = name or handler_ref[-1]
+                auth = auth or any(AUTH_NAME.search(x) for x in mw)
+        flow: list[dict] = []
+        seen_fn = {(f, line)}
+        frontier = [(f, line, body, None)]
+        if handler_ref:
+            hit = self._resolve_callee(handler_ref[-1], handler_ref[0] if len(handler_ref) > 1 else None, f)
+            if hit and hit not in seen_fn:
+                seen_fn.add(hit)
+                frontier.append((hit[0], hit[1], self.fn_body(*hit), handler_ref[-1]))
+        for depth in range(3):
+            nxt = []
+            for ff, ll, lines, via in frontier:
+                got = set()
+                for k, l in enumerate(lines):
+                    for kind, rx in SIGNALS:
+                        if kind not in got and rx.search(l):
+                            got.add(kind)
+                            flow.append(dict(kind=kind, what=l.strip()[:120], where=f"{ff}:{ll + k}", via=via, depth=depth))
+                if depth < 2:
+                    for cname, obj in self._callees(lines[1:] if lines is body and not handler_ref else lines, skip=via)[:10]:
+                        hit = self._resolve_callee(cname, obj, ff)
+                        if hit and hit not in seen_fn:
+                            seen_fn.add(hit)
+                            nxt.append((hit[0], hit[1], self.fn_body(*hit), cname))
+            frontier = nxt[:14]
+            if not frontier:
+                break
+        order = {"cache-read": 0, "db-read": 1, "external": 2, "db-write": 3, "cache-write": 4, "queue": 5}
+        flow.sort(key=lambda s: (order.get(s["kind"], 9), s["depth"]))
+        dedup, kinds = [], set()
+        for s_ in flow:
+            if s_["kind"] in kinds:
+                continue
+            kinds.add(s_["kind"])
+            dedup.append(s_)
+        return dict(method=method, path=path, file=f, line=line, handler=name, framework=fw, auth=auth,
+                    flow=dedup, strategy=strategy_of(dedup), source="static")
 
 
 def strategy_of(flow: list[dict]) -> str:
@@ -471,7 +594,38 @@ def strategy_of(flow: list[dict]) -> str:
         return "external"
     if "queue" in kinds:
         return "queue"
+    if "file-write" in kinds:
+        return "disk-write"
+    if "file-read" in kinds:
+        return "disk-every-time"
     return "compute"
+
+
+DB_IMPORT = {
+    "mongo": re.compile(r"mongoose|from ['\"]mongodb['\"]|pymongo|motor\.|MongoClient|beanie"),
+    "postgres": re.compile(r"sqlalchemy|sqlmodel|asyncpg|psycopg|from ['\"]pg['\"]|require\(['\"]pg['\"]\)|@prisma/client|drizzle-orm/(pg|node-postgres|postgres)|typeorm|sequelize|knex|pgx|lib/pq"),
+    "mysql": re.compile(r"mysql2?|pymysql|aiomysql"),
+    "sqlite": re.compile(r"sqlite3|better-sqlite3|aiosqlite"),
+    "supabase": re.compile(r"@supabase/supabase-js|from supabase|createClient\(.*supabase", re.I),
+    "dynamodb": re.compile(r"client-dynamodb|DynamoDB|pynamodb"),
+    "firebase": re.compile(r"firebase-admin|firestore"),
+}
+
+
+def db_rank(s: "Scanner") -> tuple[list[str], dict[str, str]]:
+    """Databases ordered by how many source files import them, and file → db for files that import exactly one."""
+    count: dict[str, int] = {}
+    per_file: dict[str, str] = {}
+    for f in s.files:
+        if os.path.splitext(f)[1].lower() not in SRC_EXT:
+            continue
+        text = s.src(f)[:6000]
+        hits = [k for k, rx in DB_IMPORT.items() if rx.search(text)]
+        for k in hits:
+            count[k] = count.get(k, 0) + 1
+        if len(hits) == 1:
+            per_file[f] = hits[0]
+    return sorted(count, key=lambda k: -count[k]), per_file
 
 
 def _service_of(files: list[str], f: str) -> str:
@@ -490,10 +644,19 @@ def scan(cwd: str) -> dict:
     tree, langs, total = s.tree()
     stack = s.stack()
     eps = s.endpoints()
+    rank, per_file = db_rank(s)
+    for e in eps:
+        for st in e["flow"]:
+            if st["kind"].startswith("db"):
+                st["db"] = per_file.get(st["where"].rpartition(":")[0])
     fileset = s.fileset
     for e in eps:
         e["service"] = _service_of(fileset, e["file"])
-    return dict(cwd=cwd, name=os.path.basename(cwd.rstrip("/")), tree=tree, langs=langs, lines=total, stack=stack,
+    for sid in rank:  # a DB the code imports is real even if no manifest named it
+        meta = next((x for x in STACK if x[0] == sid), None)
+        if meta and not any(x["id"] == sid for x in stack):
+            stack.append(dict(id=sid, kind=meta[1], label=meta[2], evidence="imported in source"))
+    return dict(cwd=cwd, name=os.path.basename(cwd.rstrip("/")), tree=tree, langs=langs, lines=total, stack=stack, dbRank=rank,
                 endpoints=eps, scannedIn=round(time.time() - t0, 2), **git_info(cwd))
 
 
@@ -586,7 +749,7 @@ def merge(sc: dict, traced: dict | None) -> dict:
             # attach to the traced service whose root contains this file, else keep the folder name
             match = next((s for s in services.values() if s["root"] not in ("", ".") and e["file"].startswith(s["root"].rstrip("/") + "/")), None)
             svc = match["id"] if match else (next(iter(services)) if len(services) == 1 else svc)
-        flow = [dict(kind=s["kind"], store=_store_for(s["kind"], stack), what=s["what"], where=s["where"], when="always", ok=True) for s in e["flow"]]
+        flow = [dict(kind=s["kind"], store=s.get("db") or _store_for(s["kind"], stack, sc.get("dbRank")), what=s["what"], where=s["where"], when="always", ok=True) for s in e["flow"]]
         endpoints.append(dict(method=e["method"], path=e["path"], service=svc, handler=f"{e['file']}:{e['line']}", ok=True, summary="",
                               auth="yes" if e["auth"] else "", strategy=e["strategy"], cache=None, flow=flow, risks=[], source="static", framework=e["framework"]))
     for e in endpoints:
@@ -611,19 +774,127 @@ def merge(sc: dict, traced: dict | None) -> dict:
 
 
 def _kind_of(step_kind: str) -> str:
-    return "cache" if step_kind.startswith("cache") else "db" if step_kind.startswith("db") else "external" if step_kind == "external" else "queue" if step_kind == "queue" else "memory"
+    return "file" if step_kind.startswith("file") else "cache" if step_kind.startswith("cache") else "db" if step_kind.startswith("db") else "external" if step_kind == "external" else "queue" if step_kind == "queue" else "memory"
 
 
-def _store_for(step_kind: str, stack: dict) -> str | None:
+def _store_for(step_kind: str, stack: dict, rank: list | None = None) -> str | None:
     if step_kind.startswith("cache"):
         return "redis" if "redis" in stack else "memcached" if "memcached" in stack else "memory-cache"
     if step_kind.startswith("db"):
+        if rank:
+            return rank[0]
         for sid in ("postgres", "mysql", "mongo", "supabase", "sqlite", "dynamodb", "firebase"):
             if sid in stack:
                 return sid
         return "database"
     if step_kind == "external":
         return "external"
+    if step_kind.startswith("file"):
+        return "disk"
     if step_kind == "queue":
         return next((sid for sid in ("bull", "celery", "sqs", "kafka", "rabbit") if sid in stack), "queue")
     return None
+
+
+# ---------------------------------------------------------------- trace manager
+class RepoMaps:
+    """Static scans (cached briefly) + Claude traces (persisted per repo)."""
+
+    SCAN_TTL = 20.0
+
+    def __init__(self, runner, broker, data: Path):
+        self.runner, self.broker = runner, broker
+        self.dir = data / "repomaps"
+        self.scans: dict[str, tuple[float, dict]] = {}
+        self.runs: dict[str, object] = {}
+
+    def _file(self, cwd: str) -> Path:
+        import hashlib
+        return self.dir / (hashlib.sha1(cwd.encode()).hexdigest()[:16] + ".json")
+
+    def load(self, cwd: str) -> dict | None:
+        try:
+            return json.loads(self._file(cwd).read_text())
+        except (OSError, ValueError):
+            return None
+
+    def _save(self, cwd: str, rec: dict) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        tmp = self._file(cwd).with_suffix(".tmp")
+        tmp.write_text(json.dumps(rec))
+        tmp.replace(self._file(cwd))
+
+    def scan(self, cwd: str, fresh: bool = False) -> dict:
+        hit = self.scans.get(cwd)
+        if hit and not fresh and time.time() - hit[0] < self.SCAN_TTL:
+            return hit[1]
+        sc = scan(cwd)
+        self.scans[cwd] = (time.time(), sc)
+        return sc
+
+    @staticmethod
+    def meta(rec: dict | None) -> dict | None:
+        if not rec:
+            return None
+        return {k: rec.get(k) for k in ("status", "startedAt", "endedAt", "head", "cost", "sessionId", "runId", "error")}
+
+    def view(self, cwd: str, fresh: bool = False) -> dict:
+        sc = self.scan(cwd, fresh)
+        rec = self.load(cwd)
+        if rec and rec.get("status") == "tracing" and cwd not in self.runs:
+            rec.update(status="failed", error="Interrupted (Agent Player restarted)")
+        traced = rec.get("map") if rec else None
+        changed = changed_since(cwd, rec.get("head")) if rec and rec.get("head") and traced else []
+        m = merge(sc, traced)
+        ch = set(changed)
+        for e in m["endpoints"]:
+            files = {(e.get("handler") or "").rpartition(":")[0]} | {(s.get("where") or "").rpartition(":")[0] for s in e["flow"]}
+            e["changed"] = bool(ch & files)
+        out = {k: v for k, v in sc.items() if k != "endpoints"}
+        out.update(map=m, trace=self.meta(rec), changed=changed[:200])
+        return out
+
+    async def start(self, cwd: str) -> dict:
+        import asyncio
+        if cwd in self.runs:
+            raise RuntimeError("a trace is already running for this repo")
+        sc = await asyncio.to_thread(self.scan, cwd, True)
+        rec = self.load(cwd) or {}
+        rec.update(cwd=cwd, status="tracing", startedAt=time.time() * 1000, endedAt=None, error=None, head=sc.get("head"))
+        self._save(cwd, rec)
+        self.runs[cwd] = True
+        self._publish(cwd, rec)
+        asyncio.create_task(self._trace(cwd, sc, rec))
+        return self.meta(rec)
+
+    async def _trace(self, cwd: str, sc: dict, rec: dict) -> None:
+        from .missions import _extract_json
+        try:
+            run = await self.runner.start(cwd=cwd, prompt=trace_prompt(sc), mode="discuss", resume=None, fork=False, playbook=None,
+                                          tag=dict(repomap=cwd, role="trace"))
+            self.runs[cwd] = run
+            rec.update(runId=run.id)
+            self._save(cwd, rec)
+            self._publish(cwd, rec)
+            await run.done.wait()
+            rec.update(cost=run.cost or 0, sessionId=run.session_id)
+            got = _extract_json(run.result_text)
+            if got and isinstance(got.get("endpoints"), list):
+                rec.update(map=got, status="done")
+            else:
+                rec.update(status="failed", error="Stopped" if run.status == "stopped" else "The trace did not return a usable map" + (f": {run.result_text[:200]}" if run.result_text else ""))
+        except Exception as e:  # surface, never crash the server
+            rec.update(status="failed", error=str(e))
+        rec["endedAt"] = time.time() * 1000
+        self.runs.pop(cwd, None)
+        self._save(cwd, rec)
+        self._publish(cwd, rec)
+
+    async def stop(self, cwd: str) -> bool:
+        run = self.runs.get(cwd)
+        if run is None or run is True:
+            return False
+        return await self.runner.stop(run.id)
+
+    def _publish(self, cwd: str, rec: dict) -> None:
+        self.broker.publish(dict(type="repomap", cwd=cwd, trace=self.meta(rec)))

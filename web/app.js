@@ -92,8 +92,8 @@ const clearBots = () => { for (const b of bots.values()) b.destroy(); bots.clear
 // ---------------------------------------------------------------- router
 function route() {
   const parts = location.hash.replace(/^#\/?/, '').split('/');
-  const next = parts[0] === 's' && parts[1] ? 'session' : parts[0] === 'm' && parts[1] ? 'mission' : 'floor';
-  const id = next === 'floor' ? null : parts[1];
+  const next = parts[0] === 's' && parts[1] ? 'session' : parts[0] === 'm' && parts[1] ? 'mission' : parts[0] === 'r' && parts[1] ? 'repo' : 'floor';
+  const id = next === 'floor' ? null : next === 'repo' ? decodeURIComponent(parts[1]) : parts[1];
   const sub = next === 'session' && parts[2] === 'a' ? parts[3] || null : null;
   const hasTeam = (state.sessions.get(id)?.team?.n || 0) > 0;
   const tab = next !== 'session' ? null : sub ? 'steps' : parts[2] === 'steps' ? 'steps' : parts[2] === 'team' || hasTeam ? 'team' : 'steps';
@@ -105,9 +105,12 @@ function route() {
     stage.userCam = false;
     $('#followBtn').hidden = true;
     Object.assign(state, { view: next, sid: next === 'session' ? id : null, mid: next === 'mission' ? id : null, sub, tab, detail: null, team: null, focus: null,
-      selected: null, selMs: null, stepOpen: null, stepFull: null, selAgent: null, agentDetail: null, seenEvents: null, openEvent: null });
+      selected: null, selMs: null, stepOpen: null, stepFull: null, selAgent: null, agentDetail: null, seenEvents: null, openEvent: null,
+      repo: next === 'repo' ? id : null, rmap: null, selEp: null, epStore: null, epSvc: null, epStrat: null, epFilter: '', peek: null, treeOpen: null, treeIdx: null });
+    if (next === 'repo') state.project = id;
     if (next === 'session') (tab === 'team' ? loadTeam(true) : loadSession(true));
     else if (next === 'mission') { drawMission(true); renderPanel(); }
+    else if (next === 'repo') { renderPanel(); loadRepo(true); }
     else { drawFloor(true); renderPanel(); }
   }
   renderCrumbs(); renderRail(); renderDock(); renderTabs();
@@ -120,10 +123,11 @@ const sessionApi = () => (state.sub ? `/api/sessions/${state.sid}/agents/${state
 function renderTabs() {
   const el = $('#tabs');
   const s = state.sessions.get(state.sid);
-  if (state.view !== 'session' || !s?.team?.n) { el.hidden = true; return; }
+  if (state.view !== 'session' || !s) { el.hidden = true; return; }
   el.hidden = false;
   const on = (t) => (state.tab === t && !state.sub ? 'is-on' : '');
-  el.innerHTML = `<div class="seg"><button data-go="#/s/${s.id}/team" class="${on('team')}">Team · ${s.team.n} agents${s.team.running ? ` · <b>${s.team.running} working</b>` : ''}</button><button data-go="#/s/${s.id}/steps" class="${on('steps')}">Lead's steps</button>${state.sub ? `<button class="is-on">${esc(clip(state.detail?.title || 'agent', 26))}</button>` : ''}</div>`;
+  const team = s.team?.n ? `<button data-go="#/s/${s.id}/team" class="${on('team')}">Team · ${s.team.n} agents${s.team.running ? ` · <b>${s.team.running} working</b>` : ''}</button>` : '';
+  el.innerHTML = `<div class="seg">${team}<button data-go="#/s/${s.id}/steps" class="${on('steps')}">${team ? "Lead's steps" : 'Steps'}</button>${state.sub ? `<button class="is-on">${esc(clip(state.detail?.title || 'agent', 26))}</button>` : ''}${s.cwd ? `<button data-go="${repoHash(s.cwd)}">Repo map</button>` : ''}</div>`;
   el.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => { location.hash = b.dataset.go; }));
 }
 window.addEventListener('hashchange', route);
@@ -137,6 +141,7 @@ function missionOfSession(sid) {
 function renderCrumbs() {
   const el = $('#crumbs');
   if (state.view === 'floor') { el.innerHTML = '<b>Floor</b>'; return; }
+  if (state.view === 'repo') { el.innerHTML = `<a href="#/">Floor</a><span>/</span><span>${esc(state.repo.split('/').pop())}</span><span>/</span><b>Repo map</b>`; return; }
   if (state.view === 'mission') {
     const m = state.missions.get(state.mid);
     el.innerHTML = `<a href="#/">Floor</a><span>/</span><span>${esc(m ? m.cwd.split('/').pop() : '')}</span><span>/</span><b>🏁 ${esc(m?.title || '')}</b>`;
@@ -168,6 +173,7 @@ function connect() {
     if (msg.type === 'sessions') onSessions(msg.items);
     else if (msg.type === 'mission') onMission(msg);
     else if (msg.type === 'run') onRun(msg);
+    else if (msg.type === 'repomap') onRepomap(msg);
     else if (msg.type === 'progress') $('#scan').textContent = msg.done < msg.total ? `reading history ${Math.round((msg.done / msg.total) * 100)}%` : '';
     else if (msg.type === 'goal') { state.goals[msg.sessionId] = msg.goal; if (msg.sessionId === state.sid) renderPanel(); }
   };
@@ -194,7 +200,16 @@ function onSessions(items) {
     }
   }
   if (state.view === 'floor') redrawFloor();
+  if (state.view === 'repo' && items.some((s) => s.cwd === state.repo && s.status === 'running')) reloadRepo();
   rerender();
+}
+
+function onRepomap(msg) {
+  if (state.view !== 'repo' || msg.cwd !== state.repo || !state.rmap) return;
+  const was = state.rmap.trace?.status;
+  state.rmap.trace = msg.trace;
+  if (msg.trace?.status === 'done' && was !== 'done') { toast('Trace finished — the map now shows the real paths'); loadRepo(false); }
+  else renderPanel();
 }
 
 function onMission(msg) {
@@ -228,7 +243,7 @@ function drawFloor(first) {
   const scene = {}, week = Date.now() - 7 * 864e5;
   let shelfX = 0, cursorY = 0, shelfDepth = 0;
   for (const p of projects) {
-    const own = p.sessions.filter((s) => !s.owner?.mission);
+    const own = p.sessions.filter((s) => !s.owner?.mission && !s.owner?.repomap);
     if (!own.length) continue;
     const shown = own.filter((s) => s.status !== 'idle' || (s.updatedAt || 0) > week).slice(0, ROWS_IN * PER_ROW);
     if (!shown.length) shown.push(own[0]);
@@ -640,6 +655,9 @@ function pick(id) {
   else if (id.startsWith('m:')) focusMove(+id.slice(2));
   else if (id === 'lead' || id.startsWith('a:')) selectAgent(id === 'lead' ? 'lead' : id.slice(2));
   else if (id.startsWith('ms:')) { state.selMs = id.slice(3); drawMission(false); renderPanel(); }
+  else if (id.startsWith('ep:')) selectEndpoint(id.slice(3));
+  else if (id.startsWith('st:')) { state.epStore = state.epStore === id.slice(3) ? null : id.slice(3); state.selEp = null; drawRepo(false); renderPanel(); }
+  else if (id.startsWith('svc:')) { const f = id.slice(4).split('|')[1] || ''; state.epFilter = state.epFilter === f ? '' : f; state.selEp = null; drawRepo(false); renderPanel(); }
   else if (id.startsWith('att:')) { state.selMs = id.split(':')[1]; drawMission(false); renderPanel(); }
 }
 
@@ -650,6 +668,7 @@ function hover(id) {
   if (state.view === 'floor' && touches('s:')) redrawFloor();
   if (state.view === 'session' && touches('m:')) drawSession(false, state.detail);
   if (state.view === 'mission' && touches('ms:')) drawMission(false);
+  if (state.view === 'repo' && state.rmap && (touches('ep:') || touches('st:'))) drawRepo(false);
   if (state.view === 'session' && state.tab === 'team' && touches('a:') && state.team) { drawTeam(false, state.team); }
 }
 
@@ -657,6 +676,327 @@ function selectAgent(aid) {
   state.selAgent = aid; state.agentDetail = null;
   drawTeam(false, state.team); renderPanel();
   if (aid !== 'lead') loadAgentDetail(aid);
+}
+
+// ---------------------------------------------------------------- repo view: what it serves, how each request is served
+//   clients → service platforms (one block per endpoint, coloured by how it's served) → stores.
+//   Pick an endpoint and the bot carries a request through its real path, packet by packet.
+const STRAT = {
+  'cache-first': { color: 'green', css: '#b3d79f', label: 'cache first', tone: 'green', say: 'Cache first; the database only on a miss' },
+  'cache-only': { color: 'green', css: '#b3d79f', label: 'cache', tone: 'green', say: 'Served from cache' },
+  'db-every-time': { color: 'blue', css: '#a9c5e8', label: 'DB every request', tone: 'blue', say: 'Goes to the database on every request (no cache)' },
+  'db-write': { color: 'orange', css: '#f3b47f', label: 'writes DB', tone: 'amber', say: 'Writes to the database' },
+  external: { color: 'purple', css: '#cbbae6', label: 'external API', tone: 'violet', say: 'Calls an outside service on every request' },
+  queue: { color: 'purple', css: '#cbbae6', label: 'queued', tone: 'violet', say: 'Hands the work to a queue / background job' },
+  'disk-every-time': { color: 'yellow', css: '#f6cd82', label: 'disk every request', tone: 'amber', say: 'Reads files from disk on every request' },
+  'disk-write': { color: 'yellow', css: '#f6cd82', label: 'writes disk', tone: 'amber', say: 'Writes files to disk' },
+  static: { color: 'slab', css: '#e3d7c8', label: 'static', tone: 'gray', say: 'Static response' },
+  compute: { color: 'slab', css: '#e3d7c8', label: 'no I/O found', tone: 'gray', say: 'No cache, database or outside call found (pure compute — or the quick scan could not follow it; trace it)' },
+};
+const strat = (k) => STRAT[k] || STRAT.compute;
+const STORE = {
+  cache: { color: 'red', glyph: 'cache' }, memory: { color: 'red', glyph: 'cache' }, db: { color: 'blue', glyph: 'db' }, search: { color: 'blue', glyph: 'db' },
+  external: { color: 'purple', glyph: 'cloud' }, queue: { color: 'purple', glyph: 'queue' }, file: { color: 'yellow', glyph: 'disk' }, storage: { color: 'yellow', glyph: 'disk' },
+};
+const STEP = {
+  'cache-read': { css: '#e9a99e', label: 'cache read' }, 'cache-write': { css: '#e9a99e', label: 'cache write' },
+  'db-read': { css: '#a9c5e8', label: 'DB read' }, 'db-write': { css: '#f3b47f', label: 'DB write' },
+  external: { css: '#cbbae6', label: 'outside call' }, queue: { css: '#cbbae6', label: 'queue' },
+  'file-read': { css: '#f6cd82', label: 'disk read' }, 'file-write': { css: '#f6cd82', label: 'disk write' },
+  middleware: { css: '#e3d7c8', label: 'middleware' }, compute: { css: '#e3d7c8', label: 'compute' }, response: { css: '#b3d79f', label: 'response' },
+};
+const METHOD_TONE = { GET: 'blue', POST: 'green', PUT: 'amber', PATCH: 'amber', DELETE: 'red', WS: 'violet' };
+const stepKind = (k) => (k || '').startsWith('cache') ? 'cache' : (k || '').startsWith('db') ? 'db' : (k || '').startsWith('file') ? 'file' : k;
+const repoHash = (cwd) => '#/r/' + encodeURIComponent(cwd);
+const EP_COLS = 8, EP_GAP = 3.4, EP_MAX = 64;
+
+const reloadRepo = throttle(() => loadRepo(false), 8000);
+async function loadRepo(first, fresh = false) {
+  const cwd = state.repo;
+  let d;
+  try { d = await api(`/api/repo?cwd=${encodeURIComponent(cwd)}${fresh ? '&fresh=1' : ''}`); } catch (e) { $('#empty').hidden = false; $('#empty').textContent = 'Could not read this repo: ' + e.message; return; }
+  if (cwd !== state.repo || state.view !== 'repo') return;
+  state.rmap = d;
+  if (state.selEp && !d.map.endpoints.some((e) => e.id === state.selEp)) state.selEp = null;
+  drawRepo(first);
+  renderPanel(); renderCrumbs(); renderDock();
+}
+
+const epGroup = (e) => { const f = (e.handler || '').split(':')[0]; return e.service + '|' + f; };
+const groupName = (f) => clip((f.split('/').pop() || f).replace(/\.(route|routes|router|controller|api|views|handlers?)?\.?(t|j)sx?$|\.(py|go|rb|java|kt)$/i, '').replace(/_?(router|routes|api|views)$/i, '') || f, 18);
+function repoLayout(m) {
+  // one platform per route module (handler file), shelf-packed; one block per endpoint
+  const groups = new Map();
+  for (const e of m.endpoints) { const k = epGroup(e); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+  const ordered = [...groups.entries()].sort((a, b) => b[1].length - a[1].length);
+  const svc = new Map(), ep = new Map(), COLS = 6;
+  const dims = ordered.map(([, l]) => { const n = Math.min(48, l.length); return [Math.min(COLS, n) * EP_GAP + 2.4, Math.ceil(n / COLS) * EP_GAP + 2.4]; });
+  const area = dims.reduce((a, [wy, dx]) => a + (wy + 3.5) * (dx + 4.5), 0);
+  const SHELF = Math.max(dims[0]?.[0] || 20, Math.sqrt(area) * 1.15); // roughly square floor plan
+  let shelfX = 0, cursorY = 0, depth = 0;
+  for (const [k, list] of ordered) {
+    const shown = list.slice(0, 48), cols = Math.min(COLS, shown.length), rows = Math.ceil(shown.length / COLS);
+    const wy = cols * EP_GAP + 2.4, dx = rows * EP_GAP + 2.4;
+    if (cursorY > 0 && cursorY + wy > SHELF) { shelfX += depth + 4.5; cursorY = 0; depth = 0; }
+    const x0 = shelfX, y0 = cursorY;
+    svc.set(k, { x0, x1: x0 + dx, y0, y1: y0 + wy, n: list.length, more: list.length - shown.length, name: groupName(k.split('|')[1]), service: list[0].service });
+    shown.forEach((e, j) => ep.set(e.id, { x: x0 + 2.9 + Math.floor(j / COLS) * EP_GAP, y: y0 + 2.9 + (j % COLS) * EP_GAP }));
+    cursorY += wy + 3.5; depth = Math.max(depth, dx);
+  }
+  const X1 = shelfX + depth, Y1 = Math.max(...[...svc.values()].map((v) => v.y1), 8), mid = X1 / 2;
+  const used = new Map();
+  for (const e of m.endpoints) for (const f of e.flow) if (f.store) used.set(f.store, (used.get(f.store) || 0) + 1);
+  const stores = [...m.stores].sort((a, b) => (used.get(b.id) || 0) - (used.get(a.id) || 0));
+  const st = new Map(), SG = 8, sy = Y1 + 15, sx0 = mid - ((stores.length - 1) * SG) / 2;
+  stores.forEach((s, j) => st.set(s.id, { x: sx0 + j * SG, y: sy, j, n: used.get(s.id) || 0, s }));
+  return { svc, ep, st, Y1, X1, mid, client: { x: mid, y: -15 } };
+}
+const busY = (L, j) => L.Y1 + 4 + j * 1.1;
+const storeWire = (L, from, sid) => { const s = L.st.get(sid), b = busY(L, s.j); return [[from.x, from.y + 1.4, 0], [from.x, b, 0], [s.x, b, 0], [s.x, s.y - 2.5, 0]]; };
+const clientWire = (L, to) => [[L.client.x, L.client.y + 1.8, 0], [L.client.x, -4, 0], [to.x, -4, 0], [to.x, to.y - 1.4, 0]];
+const storeOfStep = (m, f) => f.store && m.stores.some((s) => s.id === f.store) ? f.store : null;
+
+function drawRepo(first) {
+  const d = state.rmap, m = d.map, L = repoLayout(m), scene = {};
+  state.rlayout = L;
+  const sel = m.endpoints.find((e) => e.id === state.selEp);
+  const q = (state.epFilter || '').toLowerCase();
+  const focus = (e) => (!state.epStore || e.flow.some((f) => f.store === state.epStore)) && (!state.epSvc || e.service === state.epSvc) && (!state.epStrat || e.strategy === state.epStrat)
+    && (!q || (e.method + ' ' + e.path + ' ' + (e.handler || '')).toLowerCase().includes(q));
+  scene.client = { type: 'box', x: L.client.x, y: L.client.y, s: 3.6, h: 16, color: 'yellow', glyph: 'globe', label: ['clients'], fs: 10, tags: [] };
+  const multi = m.services.length > 1;
+  for (const [id, v] of L.svc) {
+    const on = sel ? epGroup(sel) === id : state.epSvc === v.service;
+    const svcName = multi ? clip(v.service, 10) + '/' : '';
+    scene['svc:' + id] = { type: 'slab', x0: v.x0, x1: v.x1, y0: v.y0, y1: v.y1, label: `${svcName}${v.name} · ${v.n}`, active: on, dot: on ? '#7fc278' : null, more: v.more > 0 ? `+${v.more} in the list` : null, pick: true };
+  }
+  if (!sel) scene['cw:all'] = { type: 'path', pts: [[L.client.x, L.client.y + 1.8, 0], [L.client.x, -2.5, 0]], color: '#b9b0a3', width: 2, style: 'dashed', arrow: true };
+  for (const e of m.endpoints) {
+    const p = L.ep.get(e.id);
+    if (!p) continue;
+    const isSel = e.id === state.selEp, hov = state.hover === 'ep:' + e.id, sv = strat(e.strategy);
+    const dim = sel ? (isSel ? 0 : 0.55) : focus(e) ? 0 : 0.6;
+    const tags = isSel || hov ? [{ text: `${e.method} ${clip(e.path, 34)}`, tone: METHOD_TONE[e.method] || 'paper' }] : [];
+    if (isSel) tags.unshift({ text: sv.label, tone: sv.tone, size: 9.5 });
+    scene['ep:' + e.id] = { type: 'box', x: p.x, y: p.y, s: 2.5, h: e.method === 'GET' ? 9 : 13, color: sv.color, radius: 5, pick: true, dim, ring: isSel, dead: e.risks?.length && !sel ? 0.35 : 0, tags, sw: 1.5 };
+  }
+  // service → store wires (aggregate), or the selected endpoint's own wires
+  if (!sel) for (const [id, v] of L.st) {
+    if (!v.n) continue;
+    const hot = state.epStore === id;
+    scene['sw:' + id] = { type: 'path', pts: [[v.x, L.Y1 + 1, 0], [v.x, v.y - 2.5, 0]], color: hot ? '#5fae57' : '#b9b0a3', width: Math.min(3.4, 1.3 + Math.log2(1 + v.n) * 0.4), style: hot ? undefined : 'dashed', arrow: true };
+  }
+  if (sel && L.ep.get(sel.id)) {
+    const p = L.ep.get(sel.id);
+    scene['cw:sel'] = { type: 'path', pts: clientWire(L, p), color: '#5fae57', width: 2.4, arrow: true };
+    const seen = new Set();
+    for (const f of sel.flow) {
+      const sid = storeOfStep(m, f);
+      if (!sid || seen.has(sid) || !L.st.has(sid)) continue;
+      seen.add(sid);
+      scene['ew:' + sid] = { type: 'path', pts: storeWire(L, p, sid), color: STEP[f.kind]?.css ? '#3b3631' : '#5fae57', width: 2.2, arrow: true };
+    }
+  }
+  for (const [id, v] of L.st) {
+    const k = STORE[v.s.kind] || STORE.db, on = sel ? sel.flow.some((f) => f.store === id) : state.epStore === id;
+    const tags = state.hover === 'st:' + id ? [{ text: clip(v.s.usedFor || v.s.kind, 48), tone: 'paper', size: 9.5 }] : [];
+    scene['st:' + id] = { type: 'box', x: v.x, y: v.y, s: 5.4, h: 30, color: k.color, glyph: k.glyph, label: [clip(v.s.name, 12)], sub: v.n ? `${v.n} endpoint${v.n > 1 ? 's' : ''}` : 'unused', fs: 11,
+      pick: true, ring: on, dim: sel && !on ? 0.5 : v.s.idle ? 0.4 : 0, tags };
+  }
+  stage.setScene(scene, { animate: true });
+  $('#empty').hidden = m.endpoints.length > 0;
+  $('#empty').textContent = 'No HTTP endpoints found by the quick scan. Trace it with Claude (right) to map workers, CLIs and anything else.';
+  renderLegend('repo');
+  if (first || !stage.userCam) setTimeout(() => stage.fit(stage.boundsOf(), { pad: 40, dur: first ? 0 : 820 }), first ? 60 : 0);
+  if (!bots.has('req')) { const b = new Bot(stage, { scale: 0.7 }); bots.set('req', b); setTimeout(() => { const t = stage.topOf('client'); if (t) { b.place(t); b.setMood('idle'); } }, first ? 950 : 300); }
+}
+
+// The bot carries one request through the endpoint's real path; packets ride the wires.
+function playRequest(e) {
+  const L = state.rlayout, m = state.rmap.map, p = L?.ep.get(e.id), bot = bots.get('req');
+  if (!p || !bot) return;
+  const token = (state.playToken = (state.playToken || 0) + 1);
+  const legs = [{ pts: clientWire(L, p), to: 'ep:' + e.id, say: `${e.method} ${clip(e.path, 28)}`, color: '#f6cd82' }];
+  for (const f of e.flow) {
+    const sid = storeOfStep(m, f);
+    if (!sid || !L.st.has(sid)) continue;
+    const label = (STEP[f.kind]?.label || f.kind) + (f.when && f.when !== 'always' ? ` (on ${f.when})` : '');
+    legs.push({ pts: storeWire(L, p, sid), to: 'st:' + sid, say: clip(`${label}: ${f.what}`, 60), color: STEP[f.kind]?.css || '#f3b47f' });
+    legs.push({ pts: storeWire(L, p, sid), to: 'ep:' + e.id, reverse: true, color: STEP[f.kind]?.css || '#f3b47f' });
+  }
+  legs.push({ pts: clientWire(L, p), to: 'client', reverse: true, say: 'response ✓', color: '#7fc278', mood: 'done' });
+  bot.setMood('work');
+  let i = 0;
+  const next = () => {
+    if (token !== state.playToken || state.view !== 'repo') return;
+    const leg = legs[i++];
+    if (!leg) { setTimeout(() => token === state.playToken && bot.say(null), 1600); return; }
+    stage.packet(leg.pts, { color: leg.color, reverse: leg.reverse, dur: 760, onDone: next });
+    bot.hopTo(() => stage.topOf(leg.to), { arc: 40, onLand: () => { if (token !== state.playToken) return; if (leg.say) bot.say(leg.say); if (leg.mood) bot.setMood(leg.mood); } });
+  };
+  next();
+}
+
+function selectEndpoint(id, play = true, fromList = false) {
+  state.selEp = state.selEp === id && !play ? null : id;
+  state.peek = null;
+  drawRepo(false); renderPanel(); renderDock();
+  const e = state.rmap.map.endpoints.find((x) => x.id === state.selEp);
+  if (e && play) setTimeout(() => playRequest(e), 120);
+  if (e) {
+    $('#panel').scrollTop = 0;
+    const list = document.querySelector('.eplist'), row = list?.querySelector(`[data-ep="${e.id}"]`);
+    if (row) list.scrollTop = row.offsetTop - list.offsetTop - list.clientHeight / 2;
+  }
+}
+
+async function peek(where) {
+  const [path, line] = [where.slice(0, where.lastIndexOf(':')), +(where.split(':').pop()) || 1];
+  try {
+    const f = await api(`/api/repo/file?cwd=${encodeURIComponent(state.repo)}&path=${encodeURIComponent(path)}&line=${line}`);
+    state.peek = { ...f, line };
+    renderPanel();
+    $('#panel').scrollTop = 0;
+  } catch (e) { toast(e.message); }
+}
+
+function repoPanel() {
+  const d = state.rmap;
+  if (!d) return card('Repo', '', '<p class="muted-copy">Reading the repo…</p>');
+  return peekCard() + epCard() + repoCard(d) + endpointsCard(d) + treeCard(d);
+}
+
+function verdict(e) {
+  const sv = strat(e.strategy), c = e.cache;
+  if (c && (c.key || c.ttl)) return `${sv.say}${c.key ? ` · key <code>${esc(c.key)}</code>` : ''}${c.ttl ? ` · TTL ${esc(c.ttl)}` : ''}${c.invalidatedBy ? ` · cleared by ${esc(c.invalidatedBy)}` : ''}`;
+  return esc(sv.say);
+}
+
+function epCard() {
+  const m = state.rmap.map, e = m.endpoints.find((x) => x.id === state.selEp);
+  if (!e) return '';
+  const sv = strat(e.strategy), svc = m.services.find((s) => s.id === e.service);
+  const steps = e.flow.map((f) => {
+    const st = STEP[f.kind] || STEP.compute, store = m.stores.find((s) => s.id === f.store);
+    return `<div class="fstep"><i style="background:${st.css}"></i><div style="min-width:0">
+      <div class="fstep__t"><b>${esc(st.label)}</b>${store ? ` · ${esc(store.name)}` : ''}${f.when && f.when !== 'always' ? ` <span class="tag tag--${f.when === 'hit' ? 'green' : f.when === 'miss' ? 'amber' : 'red'}">on ${esc(f.when)}</span>` : ''}</div>
+      <div class="fstep__w">${esc(clip(f.what, 140))}</div>
+      ${f.where ? `<button class="loc ${f.ok === false ? 'loc--bad' : ''}" data-peek="${esc(f.where)}" title="${f.ok === false ? 'this file:line was not found on disk' : 'show the code'}">${esc(f.where)}${f.ok === false ? ' ✕' : ''}</button>` : ''}</div></div>`;
+  }).join('');
+  return `<div class="card pcard" style="--slide:-8px">
+    <div class="pcard__head"><span class="tag tag--${METHOD_TONE[e.method] || 'gray'}">${esc(e.method)}</span><span class="muted-copy">${esc(svc?.name || e.service)} · ${e.source === 'traced' ? 'traced by Claude' : 'quick scan'}${e.changed ? ' · <b style="color:#a5650c">changed since trace</b>' : ''}</span></div>
+    <div class="ptitle" style="word-break:break-all">${esc(e.path)}</div>
+    ${e.summary ? `<p class="muted-copy" style="margin:6px 0 0">${esc(e.summary)}</p>` : ''}
+    <div class="verdict" style="border-color:${sv.css}"><span class="tag tag--${sv.tone}">${esc(sv.label)}</span> ${verdict(e)}</div>
+    <div class="legend-row" style="margin-top:6px">${e.auth ? `<span>auth <b>${esc(e.auth === 'yes' ? 'required' : e.auth)}</b></span>` : '<span>auth <b>none found</b></span>'}<span>handler <button class="loc" data-peek="${esc(e.handler || '')}">${esc(clip(e.handler || '?', 40))}</button></span></div>
+    <div class="muted-copy" style="margin-top:9px">how a request is served</div>
+    <div class="fsteps"><div class="fstep"><i style="background:#f6cd82"></i><div><div class="fstep__t"><b>request</b> · ${esc(e.method)} ${esc(clip(e.path, 40))}</div></div></div>${steps || '<p class="muted-copy" style="margin:4px 0">No cache, database or outside call found on this path.</p>'}<div class="fstep"><i style="background:#7fc278"></i><div><div class="fstep__t"><b>response</b></div></div></div></div>
+    ${e.risks?.length ? `<div class="muted-copy" style="margin-top:9px">risks</div>${e.risks.map((r) => `<div class="risk">✕ ${esc(r)}</div>`).join('')}` : ''}
+    <div class="goal__row"><button class="tool" id="epPlay">▶ Replay</button><button class="tool" id="epDiscuss">Change it…</button><button class="tool" id="epClose">×</button></div>
+  </div>`;
+}
+
+function peekCard() {
+  const f = state.peek;
+  if (!f) return '';
+  const rows = f.lines.map((l, k) => { const n = f.start + k; return `<div class="cl ${n === f.line ? 'is-hit' : ''}"><span>${n}</span><code>${esc(l) || ' '}</code></div>`; }).join('');
+  return `<div class="card pcard" style="--slide:-8px"><div class="pcard__head"><span class="eyebrow">${esc(clip(f.path, 46))}</span><span><a class="tool" style="text-decoration:none;display:inline-flex" href="vscode://file${encodeURI(f.abs)}:${f.line}">Open in editor</a> <button class="tool" id="peekClose">×</button></span></div><div class="codeview">${rows}</div></div>`;
+}
+
+function repoCard(d) {
+  const t = d.trace, m = d.map, live = t?.status === 'tracing';
+  const langs = Object.entries(d.langs || {}).slice(0, 6), tot = langs.reduce((a, [, n]) => a + n, 0) || 1;
+  const LC = ['#f3b47f', '#a9c5e8', '#b3d79f', '#cbbae6', '#f6cd82', '#e9a99e'];
+  const run = live && t.runId ? state.runs.get(t.runId) : null;
+  const lastTools = run ? run.events.filter((e) => e.kind === 'tool' || e.kind === 'text').slice(-4) : [];
+  const traced = m.endpoints.filter((e) => e.source === 'traced').length, changedEps = m.endpoints.filter((e) => e.changed).length;
+  const traceBlock = live
+    ? `<div class="now"><span class="muted-copy"><i class="dot dot--running"></i> Claude is tracing (read-only)…</span>${lastTools.map((e) => `<div class="fstep__w">${esc(clip(e.kind === 'tool' ? `${e.tool} · ${e.label}` : e.text, 90))}</div>`).join('') || '<div class="fstep__w">starting…</div>'}</div><div class="goal__row"><button class="tool" id="traceStop">Stop</button>${t.runId && run?.newSessionId ? `<a class="tool" style="text-decoration:none;display:inline-flex" href="#/s/${run.newSessionId}">Watch it →</a>` : ''}</div>`
+    : t?.status === 'done'
+      ? `<div class="legend-row"><span>traced <b>${ago(t.endedAt)} ago</b></span><span>at <b>${esc(t.head || '—')}</b></span><span>cost <b>${fmt$(t.cost || 0)}</b></span><span>${traced} endpoints</span></div>${d.changed.length ? `<div class="risk" style="color:#6d4a0c;background:#fbe5bd">${d.changed.length} files changed since · ${changedEps} endpoints touched</div>` : ''}<div class="goal__row"><button class="tool" id="traceGo">Re-trace</button>${t.sessionId ? `<a class="tool" style="text-decoration:none;display:inline-flex" href="#/s/${t.sessionId}">How it traced →</a>` : ''}</div>`
+      : `<p class="muted-copy" style="margin:6px 0">${t?.status === 'failed' ? `<b style="color:#c0392b">Last trace failed:</b> ${esc(clip(t.error || '', 160))}<br/>` : ''}Showing the <b>quick scan</b>: endpoints from route code, and a guess at each path by reading the handler and its calls 2 levels deep. A trace has Claude follow every handler into the service and repo layers (cache keys, TTLs, tables, risks), citing file:line. Read-only, usually $0.50–3.</p><div class="goal__row"><button class="btn-pop" id="traceGo">Trace with Claude</button></div>`;
+  return card('Repo', `<span class="tag">${esc(d.git ? `${d.branch} @ ${d.head}` : 'no git')}${d.dirty ? ` · ${d.dirty} dirty` : ''}</span>`, `
+    <div class="ptitle">${esc(d.name)}</div>
+    ${m.summary ? `<p class="muted-copy" style="margin:6px 0 0">${esc(m.summary)}</p>` : ''}
+    <div class="meter meter--seg" style="margin-top:9px">${langs.map(([l, n], i) => `<i title="${esc(l)} ${fmtK(n)} lines" style="width:${(n / tot) * 100}%;background:${LC[i]}"></i>`).join('')}</div>
+    <div class="legend-row">${langs.map(([l, n], i) => `<span><i style="background:${LC[i]}"></i>${esc(l)} <b>${fmtK(n)}</b></span>`).join('')}</div>
+    <div class="legend-row"><span>files <b>${d.tree.length}</b></span><span>lines <b>${fmtK(d.lines)}</b></span><span>services <b>${m.services.length}</b></span><span>endpoints <b>${m.endpoints.length}</b></span></div>
+    ${d.stack.length ? `<div class="chips-row">${d.stack.map((x) => `<span class="tag tag--${{ cache: 'red', db: 'blue', orm: 'blue', framework: 'gray', external: 'violet', queue: 'violet', storage: 'amber', search: 'blue' }[x.kind] || 'gray'}" title="${esc(x.evidence)}">${esc(x.label)}</span>`).join('')}</div>` : ''}
+    <div class="muted-copy" style="margin-top:10px">map source</div>${traceBlock}`);
+}
+
+function endpointsCard(d) {
+  const m = d.map, q = (state.epFilter || '').toLowerCase();
+  const counts = {};
+  for (const e of m.endpoints) counts[e.strategy] = (counts[e.strategy] || 0) + 1;
+  const list = m.endpoints.filter((e) => (!q || (e.method + ' ' + e.path + ' ' + (e.handler || '')).toLowerCase().includes(q))
+    && (!state.epStore || e.flow.some((f) => f.store === state.epStore)) && (!state.epSvc || e.service === state.epSvc) && (!state.epStrat || e.strategy === state.epStrat));
+  const svcName = (id) => m.services.find((s) => s.id === id)?.name || id;
+  let cur = null, rows = '';
+  for (const e of list.slice(0, 400)) {
+    if (e.service !== cur && m.services.length > 1) { cur = e.service; rows += `<div class="eyebrow" style="margin:8px 0 2px">${esc(svcName(cur))}</div>`; }
+    const sv = strat(e.strategy);
+    rows += `<button class="eprow ${e.id === state.selEp ? 'is-sel' : ''}" data-ep="${e.id}"><span class="mth mth--${(METHOD_TONE[e.method] || 'gray')}">${esc(e.method)}</span><span class="eprow__p" title="${esc(e.path)}">${esc(e.path)}</span>${e.risks?.length ? '<b class="bad" title="risks">!</b>' : ''}${e.changed ? '<b class="warn" title="changed since trace">●</b>' : ''}<i class="sdot" title="${esc(sv.label)}" style="background:${sv.css}"></i></button>`;
+  }
+  const chip = (k, n) => `<button class="tag fchip ${state.epStrat === k ? 'is-on' : ''}" data-strat="${k}"><i style="background:${strat(k).css}"></i>${esc(strat(k).label)} <b>${n}</b></button>`;
+  const active = [state.epStore && `store: ${m.stores.find((s) => s.id === state.epStore)?.name || state.epStore}`, state.epSvc && `service: ${svcName(state.epSvc)}`].filter(Boolean);
+  return card('Endpoints', `<span class="tag">${list.length}/${m.endpoints.length}</span>`, `
+    <div class="chips-row">${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => chip(k, n)).join('')}</div>
+    ${active.length ? `<div class="chips-row">${active.map((a) => `<span class="tag tag--green">${esc(a)}</span>`).join('')}<button class="tool" id="epClear">clear</button></div>` : ''}
+    <input id="epFilter" class="field" placeholder="Filter: path, method, file" value="${esc(state.epFilter || '')}" autocomplete="off"/>
+    <div class="eplist">${rows || '<p class="muted-copy">No endpoints match.</p>'}</div>`);
+}
+
+function treeCard(d) {
+  if (!state.treeIdx || state.treeIdx.src !== d) {
+    const root = { name: '', dirs: new Map(), files: [], n: 0, lines: 0 };
+    const epBy = new Map();
+    for (const e of d.map.endpoints) { const f = (e.handler || '').split(':')[0]; epBy.set(f, (epBy.get(f) || 0) + 1); }
+    for (const [path, lines] of d.tree) {
+      const parts = path.split('/');
+      let node = root;
+      node.n++; node.lines += lines;
+      for (const p of parts.slice(0, -1)) {
+        if (!node.dirs.has(p)) node.dirs.set(p, { name: p, dirs: new Map(), files: [], n: 0, lines: 0, eps: 0 });
+        node = node.dirs.get(p); node.n++; node.lines += lines; node.eps += epBy.get(path) || 0;
+      }
+      node.files.push({ name: parts[parts.length - 1], path, lines, eps: epBy.get(path) || 0 });
+    }
+    state.treeIdx = { src: d, root };
+  }
+  const open = state.treeOpen || (state.treeOpen = new Set());
+  const render = (node, prefix, depth) => {
+    let h = '';
+    const dirs = [...node.dirs.values()].sort((a, b) => b.eps - a.eps || b.lines - a.lines);
+    for (const dn of dirs) {
+      const p = prefix + dn.name + '/', isOpen = open.has(p);
+      h += `<button class="trow" data-dir="${esc(p)}" style="padding-left:${6 + depth * 12}px"><span class="trow__c">${isOpen ? '▾' : '▸'}</span><span class="trow__n"><b>${esc(dn.name)}/</b></span>${dn.eps ? `<span class="tag tag--blue">${dn.eps} ep</span>` : ''}<span class="trow__m">${dn.n} · ${fmtK(dn.lines)}</span></button>`;
+      if (isOpen) h += render(dn, p, depth + 1);
+    }
+    for (const f of [...node.files].sort((a, b) => b.eps - a.eps || a.name.localeCompare(b.name)).slice(0, 300))
+      h += `<button class="trow" data-file="${esc(f.path)}" style="padding-left:${18 + depth * 12}px"><span class="trow__n">${esc(f.name)}</span>${f.eps ? `<span class="tag tag--blue">${f.eps} ep</span>` : ''}<span class="trow__m">${f.lines ? fmtK(f.lines) : ''}</span></button>`;
+    return h;
+  };
+  return card('Tree', `<span class="tag">${d.tree.length} files</span>`, `<div class="tree">${render(state.treeIdx.root, '', 0)}</div>`);
+}
+
+function bindRepoPanel() {
+  const on = (id, fn) => $(id)?.addEventListener('click', fn);
+  on('#traceGo', async () => { try { const t = await api('/api/repo/trace', { method: 'POST', body: JSON.stringify({ cwd: state.repo }) }); state.rmap.trace = t; renderPanel(); } catch (e) { toast(e.message); } });
+  on('#traceStop', () => api('/api/repo/trace/stop', { method: 'POST', body: JSON.stringify({ cwd: state.repo }) }).catch((e) => toast(e.message)));
+  on('#epPlay', () => { const e = state.rmap.map.endpoints.find((x) => x.id === state.selEp); if (e) playRequest(e); });
+  on('#epClose', () => { state.selEp = null; state.playToken++; bots.get('req')?.say(null); drawRepo(false); renderPanel(); renderDock(); });
+  on('#epDiscuss', () => { state.mode = 'discuss'; renderDock(); $('#cmd')?.focus(); });
+  on('#peekClose', () => { state.peek = null; renderPanel(); });
+  on('#epClear', () => { state.epStore = state.epSvc = state.epStrat = null; drawRepo(false); renderPanel(); });
+  const f = $('#epFilter');
+  if (f) f.addEventListener('input', throttle(() => { state.epFilter = f.value; const pos = f.selectionStart; drawRepo(false); renderPanel(); const g = $('#epFilter'); g.focus(); g.setSelectionRange(pos, pos); }, 250));
+}
+
+function epContext(e) {
+  if (!e) return '';
+  const flow = e.flow.map((f) => `  - ${f.kind}${f.store ? ' [' + f.store + ']' : ''}${f.when && f.when !== 'always' ? ' (on ' + f.when + ')' : ''}: ${f.what} @ ${f.where || '?'}`).join('\n');
+  return `Context — endpoint ${e.method} ${e.path} (handler ${e.handler || '?'}). Currently: ${strat(e.strategy).say}.${flow ? '\nPath:\n' + flow : ''}${e.risks?.length ? '\nKnown risks: ' + e.risks.join('; ') : ''}\n\n`;
 }
 
 // ---------------------------------------------------------------- timeline (moves)
@@ -705,7 +1045,7 @@ function renderRail() {
   const html = projectsSorted().map((p) => {
     const list = q ? p.sessions.filter((s) => (s.title + ' ' + p.name).toLowerCase().includes(q)) : p.sessions;
     if (!list.length) return '';
-    const open = q || state.open.has(p.path) || p.sessions.some((s) => s.id === state.sid);
+    const open = q || state.open.has(p.path) || p.sessions.some((s) => s.id === state.sid) || state.repo === p.path;
     const rows = list.slice(0, 40).map((s) => {
       const f = s.ctx / s.ctxWindow;
       return `<button class="srow ${s.id === state.sid ? 'is-active' : ''}" data-sid="${s.id}"><i class="dot dot--${s.status}"></i>
@@ -715,7 +1055,7 @@ function renderRail() {
     return `<div class="mod ${open ? 'is-open' : ''}"><button class="mod__head" data-toggle="${esc(p.path)}">
         <svg class="mod__chev" width="10" height="10" viewBox="0 0 10 10"><path d="M3 1.5L7 5 3 8.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         ${p.live ? '<i class="dot dot--running"></i>' : ''}<span>${esc(p.name)}</span><span class="count">${p.sessions.length}</span></button>
-      <div class="mod__body"><div class="mod__inner">${rows}</div></div></div>`;
+      <div class="mod__body"><div class="mod__inner"><a class="srow srow--map ${state.view === 'repo' && state.repo === p.path ? 'is-active' : ''}" href="${repoHash(p.path)}"><span class="srow__title">▦ Repo map: endpoints · tree · data paths</span></a>${rows}</div></div></div>`;
   }).join('');
   $('#rail').innerHTML = html || '<p class="muted-copy">No sessions found.</p>';
 }
@@ -736,6 +1076,8 @@ function renderLegend(view) {
   const tag = (css, t) => `<span class="tag"><i style="background:${css}"></i>${t}</span>`;
   $('#legend').innerHTML = view === 'floor'
     ? Object.values(STATUS).map((v) => tag(v.dot, v.text)).join('') + '<span class="tag tag--gray">height = tokens spent</span>'
+    : view === 'repo'
+      ? ['cache-first', 'db-every-time', 'db-write', 'external', 'disk-every-time', 'compute'].map((k) => tag(STRAT[k].css, STRAT[k].label)).join('') + '<span class="tag tag--gray">tall = writes</span><span class="tag tag--red">tinted = risks</span>'
     : view === 'team'
       ? tag('#f3b47f', 'lead') + tag('#a9c5e8', 'working') + tag('#b3d79f', 'done') + tag('#e3d7c8', 'stopped') + '<span class="tag tag--gray">● packet = a real message</span><span class="tag tag--gray">taller = more tool calls</span>'
       : view === 'session'
@@ -748,6 +1090,7 @@ function renderPanel() {
   const el = $('#panel');
   if (state.view === 'floor') el.innerHTML = floorPanel();
   else if (state.view === 'mission') el.innerHTML = missionPanel();
+  else if (state.view === 'repo') { el.innerHTML = repoPanel(); bindRepoPanel(); }
   else if (state.tab === 'team') el.innerHTML = teamPanel();
   else {
     const d = state.detail;
@@ -968,6 +1311,20 @@ async function savePlan(milestones, budget) {
 $('#panel').addEventListener('click', async (ev) => {
   const go = ev.target.closest('[data-go]');
   if (go) { location.hash = go.dataset.go; return; }
+  const epb = ev.target.closest('[data-ep]');
+  if (epb) { selectEndpoint(epb.dataset.ep, true, true); return; }
+  const pk = ev.target.closest('[data-peek]');
+  if (pk && pk.dataset.peek) { peek(pk.dataset.peek); return; }
+  const sb = ev.target.closest('[data-strat]');
+  if (sb) { state.epStrat = state.epStrat === sb.dataset.strat ? null : sb.dataset.strat; state.selEp = null; drawRepo(false); renderPanel(); return; }
+  const dir = ev.target.closest('[data-dir]');
+  if (dir) { const t = state.treeOpen; t.has(dir.dataset.dir) ? t.delete(dir.dataset.dir) : t.add(dir.dataset.dir); renderPanel(); return; }
+  const file = ev.target.closest('[data-file]');
+  if (file) {
+    const e = state.rmap?.map.endpoints.find((x) => (x.handler || '').startsWith(file.dataset.file + ':'));
+    if (e) { state.epFilter = file.dataset.file; selectEndpoint(e.id); } else peek(file.dataset.file + ':1');
+    return;
+  }
   const ag = ev.target.closest('[data-agent]');
   if (ag) { selectAgent(ag.dataset.agent); return; }
   const evb = ev.target.closest('[data-ev]');
@@ -1003,7 +1360,8 @@ function renderDock() {
   const el = $('#dock');
   if (state.view === 'mission') return;
   const s = state.view === 'session' ? state.sessions.get(state.sid) : null;
-  const project = state.view === 'floor' && state.project ? projectsSorted().find((p) => p.path === state.project) : null;
+  const project = (state.view === 'floor' || state.view === 'repo') && state.project ? projectsSorted().find((p) => p.path === state.project) : null;
+  const ep = state.view === 'repo' ? state.rmap?.map.endpoints.find((e) => e.id === state.selEp) : null;
   const cwd = s?.cwd || project?.path || null;
   const canFork = s && s.status !== 'idle';
   if (state.mode === 'mission' && !cwd) state.mode = 'discuss';
@@ -1013,7 +1371,9 @@ function renderDock() {
     return;
   }
   const target = isMission ? `New mission in <b>${esc((cwd || '').split('/').pop())}</b>: describe the goal; Agent Player plans milestones, then runs each in a fresh session until every check passes.`
-    : s ? (state.tab === 'team' ? `Message the lead of “${esc(s.title)}” — it can relay to its agents` : `Message “${esc(s.title)}”`) : project ? `New session in <b>${esc(project.name)}</b>` : 'Pick a project on the floor (or in the list) to start a session or a mission';
+    : s ? (state.tab === 'team' ? `Message the lead of “${esc(s.title)}” — it can relay to its agents` : `Message “${esc(s.title)}”`)
+    : ep ? `New session in <b>${esc(project?.name || '')}</b> about <span class="tag tag--${METHOD_TONE[ep.method] || 'gray'}">${esc(ep.method)} ${esc(clip(ep.path, 40))}</span> — its handler and path are sent along`
+    : project ? `New session in <b>${esc(project.name)}</b>${state.view === 'floor' ? ` · <a href="${repoHash(project.path)}">Open repo map →</a>` : ''}` : 'Pick a project on the floor (or in the list) to start a session or a mission';
   const runs = [...state.runs.values()].filter((r) => !r.tag && (s ? r.sessionId === s.id || r.parentId === s.id : project ? r.cwd === project.path : false)).slice(-1);
   el.innerHTML = `
     <div class="dock__hint"><span>${target}</span>${s && !isMission ? `<label title="Your editor keeps the original session; the reply lands in a fork."><input type="checkbox" id="fork" ${canFork ? 'checked' : ''}/> fork</label>` : ''}</div>
@@ -1023,7 +1383,7 @@ function renderDock() {
         <button data-mode="build" class="${state.mode === 'build' ? 'is-on' : ''}" title="Accepts file edits">Build</button>
         <button data-mode="mission" class="${isMission ? 'is-on' : ''}" ${cwd ? '' : 'disabled'} title="Goal → milestones → verified, one fresh session each">Mission</button>
       </div>
-      <textarea id="cmd" rows="1" placeholder="${isMission ? 'Goal, e.g. “Add CSV export to the reports page, with tests”' : s ? 'Ask, steer, or give the next task…' : 'Describe what to discuss or build…'}" ${cwd ? '' : 'disabled'}></textarea>
+      <textarea id="cmd" rows="1" placeholder="${isMission ? 'Goal, e.g. “Add CSV export to the reports page, with tests”' : s ? 'Ask, steer, or give the next task…' : ep ? 'e.g. “Cache this in Redis for 5 minutes and clear it on writes”' : 'Describe what to discuss or build…'}" ${cwd ? '' : 'disabled'}></textarea>
       ${isMission ? `<input id="mBudget" class="dock__num" type="number" min="0" step="1" placeholder="$ cap"/>` : ''}
       <button class="btn-pop" id="sendBtn" ${cwd ? '' : 'disabled'}>${isMission ? 'Plan it' : 'Send'}</button>
     </div>
@@ -1038,13 +1398,13 @@ function renderDock() {
     if (!text) return;
     if (isMission) {
       try {
-        const m = await api('/api/missions', { method: 'POST', body: JSON.stringify({ goal: text, cwd, mode: 'auto', budget: +($('#mBudget').value || 0), done: ($('#mDone').value || '').split('\n').map((x) => x.trim()).filter(Boolean) }) });
+        const m = await api('/api/missions', { method: 'POST', body: JSON.stringify({ goal: epContext(ep) + text, cwd, mode: 'auto', budget: +($('#mBudget').value || 0), done: ($('#mDone').value || '').split('\n').map((x) => x.trim()).filter(Boolean) }) });
         state.missions.set(m.id, m);
         location.hash = '#/m/' + m.id;
       } catch (e) { toast(e.message); }
       return;
     }
-    send({ prompt: text, mode: state.mode, fork: $('#fork')?.checked ?? false });
+    send({ prompt: epContext(ep) + text, mode: state.mode, fork: $('#fork')?.checked ?? false });
     ta.value = '';
   });
   el.querySelectorAll('[data-stop]').forEach((b) => b.addEventListener('click', () => api(`/api/runs/${b.dataset.stop}/stop`, { method: 'POST' })));
@@ -1083,7 +1443,14 @@ function onRun(msg) {
   if (msg.event.kind === 'init') r.newSessionId = msg.event.sessionId;
   if (!r.forked && r.parentId) r.sessionId = r.parentId;
   if (!r.tag && state.view !== 'mission') renderDock();
+  if (state.view === 'repo' && state.rmap?.trace?.runId === msg.runId) repoLive();
 }
+const repoLive = throttle(() => {
+  if (state.view !== 'repo') return;
+  const b = bots.get('req');
+  if (b && !state.selEp) { b.setMood('work'); b.nudge(); }
+  renderPanel();
+}, 700);
 
 // ---------------------------------------------------------------- top bar
 $('#fitBtn').addEventListener('click', () => {
