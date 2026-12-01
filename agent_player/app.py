@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -143,6 +144,40 @@ def get_session(sid: str, since: int = 0):
     d = s.detail(max(0, since))
     d["goal"] = _load("goals.json", {}).get(sid)
     return d
+
+
+@app.get("/api/sessions/{sid}/team")
+def get_team(sid: str):
+    s = store.get(sid)
+    if not s:
+        raise HTTPException(404, "unknown session")
+    return s.team()
+
+
+def _agent(sid: str, aid: str):
+    s = store.get(sid)
+    sub = s.subagents.get(aid) if s else None
+    if not sub:
+        raise HTTPException(404, "unknown agent")
+    return s, sub
+
+
+@app.get("/api/sessions/{sid}/agents/{aid}")
+def get_agent(sid: str, aid: str):
+    s, sub = _agent(sid, aid)
+    d = sub.detail()
+    d.update(card=sub.agent_card(time.time() * 1000), parent=dict(id=sid, title=s.title, projectName=s.summary()["projectName"]))
+    d["title"] = sub.meta.get("description") or d["title"]
+    return d
+
+
+@app.get("/api/sessions/{sid}/agents/{aid}/steps/{i}")
+def get_agent_step(sid: str, aid: str, i: int):
+    _, sub = _agent(sid, aid)
+    st = sub.full_step(i)
+    if not st:
+        raise HTTPException(404, "unknown step")
+    return st
 
 
 @app.get("/api/sessions/{sid}/steps/{i}")

@@ -201,7 +201,8 @@ export function renderPath(e) {
   const pts = e.pts.map(([x, y, z]) => P(x, y, z || 0));
   const dash = e.style === 'dashed' ? 'stroke-dasharray="6 6"' : '';
   const col = e.color || INK;
-  return { body: `<path d="${smoothLine(pts, 12)}" fill="none" stroke="${col}" stroke-width="${e.width || 2}" stroke-linecap="round" stroke-linejoin="round" ${dash} opacity="${A((e.opacity ?? 1) * (e.alpha ?? 1))}"/>`, over: '', poly: null };
+  const arrow = e.arrow ? `marker-end="url(#${e.style === 'dashed' ? 'arrow-muted' : 'arrow'})"` : '';
+  return { body: `<path d="${smoothLine(pts, 12)}" fill="none" stroke="${col}" stroke-width="${e.width || 2}" stroke-linecap="round" stroke-linejoin="round" ${dash} ${arrow} opacity="${A((e.opacity ?? 1) * (e.alpha ?? 1))}"/>`, over: '', poly: null };
 }
 
 export const RENDER = { box: renderBox, slab: renderSlab, path: renderPath };
@@ -216,6 +217,7 @@ export function defs() {
     <filter id="blur-lg" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="6.5"/></filter>
     <filter id="glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
     <marker id="arrow" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="5.2" markerHeight="5.2" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M1,1.2 L9,5 L1,8.8 Z" fill="${INK}" stroke="${INK}" stroke-linejoin="round"/></marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="5.2" markerHeight="5.2" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M1,1.2 L9,5 L1,8.8 Z" fill="#a59c90" stroke="#a59c90" stroke-linejoin="round"/></marker>
     <pattern id="iso-grid" patternUnits="userSpaceOnUse" x="0" y="-7" width="28" height="14"><path d="M0 7 L14 0 L28 7 L14 14 Z" fill="none" stroke="#a8916f" stroke-opacity=".3" stroke-width=".8"/></pattern>
     <radialGradient id="grid-fade" gradientUnits="objectBoundingBox" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff"/><stop offset=".42" stop-color="#fff" stop-opacity=".92"/><stop offset=".78" stop-color="#fff" stop-opacity=".35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
     <mask id="grid-mask" maskContentUnits="userSpaceOnUse"><rect class="grid-mask-rect" fill="url(#grid-fade)"/></mask>`;
@@ -413,6 +415,29 @@ export class Stage {
     g.innerHTML = `<circle class="fx-ring" r="9"/>`;
     this.L.fx.appendChild(g);
     setTimeout(() => g.remove(), 700);
+  }
+
+  // A message in flight: a dot riding a link (world points), eased like the reference's packets,
+  // bursting where it lands.
+  packet(worldPts, { color = '#f3b47f', dur = 1100, reverse = false, size = 5.5, kind = 'ok', delay = 0, onDone } = {}) {
+    const pts = worldPts.map(([x, y, z]) => P(x, y, z || 0));
+    if (reverse) pts.reverse();
+    const path = el('path', { d: smoothLine(pts, 12), fill: 'none', stroke: 'none' });
+    this.L.fx.appendChild(path);
+    const len = path.getTotalLength();
+    const dot = el('g', { class: 'pkt' });
+    dot.innerHTML = `<circle r="${size + 4}" fill="${color}" opacity=".25"/><circle r="${size}" fill="${color}" stroke="${INK}" stroke-width="1.5"/>`;
+    dot.style.opacity = 0;
+    this.L.fx.appendChild(dot);
+    const t0 = performance.now() + delay;
+    const f = (now) => {
+      if (now < t0) return;
+      dot.style.opacity = 1;
+      const k = Math.min(1, (now - t0) / dur), p = path.getPointAtLength(ease.inOut(k) * len);
+      dot.setAttribute('transform', `translate(${A(p.x)} ${A(p.y)})`);
+      if (k >= 1) { this.tickers.delete(f); path.remove(); dot.remove(); this.burst(p.x, p.y, kind); onDone?.(); }
+    };
+    this.tickers.add(f);
   }
 
   // ---- frame -------------------------------------------------------------

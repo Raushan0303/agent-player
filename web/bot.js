@@ -91,7 +91,7 @@ export class Bot {
     this.said = line;
     // to the right of the head, so it never sits where status pills stack above a platform
     const w = textW(line, 10.5) + 20, x = 15, y = -44;
-    this.sayEl.innerHTML = `<g class="say-in" transform="translate(${x} ${y})"><rect x="0" y="2" width="${A(w)}" height="23" rx="11.5" fill="#1c1a17"/><rect x="0" y="0" width="${A(w)}" height="23" rx="11.5" fill="#fffdf8" stroke="${INK}" stroke-width="1.3"/><path d="M7,16 L-4,25 L14,20" fill="#fffdf8" stroke="${INK}" stroke-width="1.3" stroke-linejoin="round"/><rect x="5" y="14" width="10" height="6" fill="#fffdf8"/><text x="${A(w / 2)}" y="15.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="${INK}">${esc(line)}</text></g>`;
+    this.sayEl.innerHTML = `<g class="say-in" transform="translate(${x} ${y}) scale(${A(1 / this.scale)})"><rect x="0" y="2" width="${A(w)}" height="23" rx="11.5" fill="#1c1a17"/><rect x="0" y="0" width="${A(w)}" height="23" rx="11.5" fill="#fffdf8" stroke="${INK}" stroke-width="1.3"/><path d="M7,16 L-4,25 L14,20" fill="#fffdf8" stroke="${INK}" stroke-width="1.3" stroke-linejoin="round"/><rect x="5" y="14" width="10" height="6" fill="#fffdf8"/><text x="${A(w / 2)}" y="15.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="${INK}">${esc(line)}</text></g>`;
     this.sayEl.setAttribute('opacity', 1);
   }
 

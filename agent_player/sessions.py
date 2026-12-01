@@ -79,7 +79,10 @@ def base(p) -> str:
     return os.path.basename(str(p)) if p else ""
 
 
-_TAGS = re.compile(r"<(system-reminder|ide_selection|ide_opened_file)>[\s\S]*?</\1>")
+_TAGS = re.compile(r"<(system-reminder|ide_selection|ide_opened_file|task-notification)>[\s\S]*?</\1>")
+AGENT_MSG = re.compile(r'<agent-message from="([\w-]+)">([\s\S]*?)</agent-message>')
+TASK_NOTE = re.compile(r"<task-notification>([\s\S]*?)</task-notification>")
+_tagval = lambda body, tag: (re.search(rf"<{tag}>([\s\S]*?)</{tag}>", body) or [None, None])[1]
 
 
 def strip_tags(s: str) -> str:
@@ -153,7 +156,9 @@ def _wanted(line: bytes) -> bool:
     if line.startswith(_SKIP_PREFIX):
         return False
     head = line[:300]
-    return b'"attachment":{' not in head
+    if b'"attachment":{' not in head:
+        return True
+    return b'"type":"queued_command"' in head or b'"type":"task_status"' in head
 
 
 @dataclass
@@ -235,6 +240,16 @@ class Session:
     seen_msg: set = field(default_factory=set)
     pending: dict = field(default_factory=dict)
     last: str | None = None  # 'prompt' | 'tool' | 'say'
+    # team: a subagent is a Session too (sidechain=True), owned by its parent
+    sidechain: bool = False
+    agent_id: str | None = None
+    parent_id: str | None = None
+    meta: dict = field(default_factory=dict)
+    meta_mtime: float = 0
+    handback: str | None = None
+    events: list = field(default_factory=list)  # spawn / message / handback / notify / stop / user / status
+    tool_agent: dict = field(default_factory=dict)  # Agent tool_use id -> agentId
+    task_status: dict = field(default_factory=dict)
 
     # ---- folding ---------------------------------------------------------
     def add_step(self, **step) -> dict:
@@ -285,10 +300,33 @@ class Session:
             self.cost_reported = max(self.cost_reported, o.get("totalCostUSD") or 0)
             self.lines["added"] = max(self.lines["added"], o.get("totalLinesAdded") or 0)
             self.lines["removed"] = max(self.lines["removed"], o.get("totalLinesRemoved") or 0)
-        elif typ == "assistant" and not o.get("isSidechain"):
+        elif typ == "assistant" and (self.sidechain or not o.get("isSidechain")):
             self._assistant(o, ts, off)
-        elif typ == "user" and not o.get("isSidechain"):
+        elif typ == "user" and (self.sidechain or not o.get("isSidechain")):
             self._user(o, ts, off)
+        elif typ == "attachment" and (self.sidechain or not o.get("isSidechain")):
+            self._attachment(o.get("attachment") or {}, ts, off)
+
+    def event(self, **e) -> None:
+        self.events.append(e)
+        if len(self.events) > 2000:
+            del self.events[:500]
+
+    def _attachment(self, a: dict, ts, off: int) -> None:
+        if a.get("type") == "queued_command":  # you typed while the agent was working
+            raw = a.get("prompt")
+            txt = raw if isinstance(raw, str) else "\n".join(b.get("text", "") for b in raw or [] if isinstance(b, dict) and b.get("type") == "text")
+            txt = strip_tags(txt)
+            if txt:
+                self.prompts += 1
+                self.last_prompt = clip(txt, 200)
+                self.add_step(t=ts, kind="prompt", tool=None, label=clip(txt.split("\n")[0], 80), detail=clip(txt, 600), ok=True, src=off, queued=True)
+                self.event(t=ts, kind="user", frm="you", to="lead", summary=clip(txt.split("\n")[0], 90), text=clip(txt, 800))
+        elif a.get("type") == "task_status":
+            tid = a.get("taskId")
+            if tid and self.task_status.get(tid) != a.get("status"):
+                self.task_status[tid] = a.get("status")
+                self.event(t=ts, kind="status", frm=tid, to="lead", summary=f"{a.get('status')}", text=a.get("description") or "")
 
     def _assistant(self, o: dict, ts, off: int) -> None:
         m = o.get("message") or {}
@@ -309,9 +347,20 @@ class Session:
                 step = self.add_step(
                     t=ts, kind=kind_of(tool), tool=tool, label=clip(tool_label(tool, inp), 80),
                     detail=clip(tool_detail(tool, inp), 240), ok=None, id=c.get("id"), file=fp, src=off,
+                    desc=bool(tool == "Bash" and inp.get("description")),  # the agent stated its intent for this call
                 )
                 self.pending[c.get("id")] = step
                 self.last = "tool"
+                if tool in ("Agent", "Task"):
+                    self.event(t=ts, kind="spawn", frm="lead", to=None, ref=c.get("id"), summary=clip(inp.get("description") or "", 90),
+                               text=clip(inp.get("prompt"), 800), agentType=inp.get("subagent_type"), background=bool(inp.get("run_in_background")))
+                elif tool == "SendMessage":
+                    self.event(t=ts, kind="message", frm="lead" if not self.sidechain else self.agent_id, to=str(inp.get("to") or ""),
+                               summary=clip(inp.get("summary") or inp.get("message"), 90), text=clip(inp.get("message"), 800))
+                elif tool == "TaskStop":
+                    self.event(t=ts, kind="stop", frm="lead", to=str(inp.get("task_id") or inp.get("shell_id") or ""), summary="stopped", text="")
+                elif tool == "SubagentHandback":
+                    self.handback = clip(inp.get("message"), 3000)
             elif c.get("type") == "text" and (c.get("text") or "").strip():
                 txt = c["text"].strip()
                 self.add_step(t=ts, kind="say", tool=None, label=clip(txt.split("\n")[0], 80), detail=clip(txt, 400), ok=True, src=off)
@@ -325,8 +374,27 @@ class Session:
             self.add_step(t=ts, kind="compact", tool=None, label="context compacted", detail=clip(result_text(raw), 800), ok=True)
             return
         content = [{"type": "text", "text": raw}] if isinstance(raw, str) else (raw or [])
+        tur = o.get("toolUseResult")
+        if isinstance(tur, dict) and tur.get("agentId"):
+            for c in content:
+                if c.get("type") == "tool_result":
+                    self.tool_agent[c.get("tool_use_id")] = tur["agentId"]
         prompt = ""
         for c in content:
+            if c.get("type") == "text":
+                txt = c.get("text") or ""
+                if "<agent-message" in txt:
+                    for aid, body in AGENT_MSG.findall(txt):
+                        report = body.split("The report follows:", 1)[-1] if "The report follows:" in body else body
+                        report = "\n".join(l.strip() for l in report.strip().splitlines())
+                        self.event(t=ts, kind="handback" if "hand-back" in body[:200].lower() else "message", frm=aid, to="lead",
+                                   summary=clip(report.strip().split("\n")[0], 90), text=clip(report.strip(), 1500))
+                if "<task-notification>" in txt:
+                    for body in TASK_NOTE.findall(txt):
+                        tid, st = _tagval(body, "task-id"), _tagval(body, "status")
+                        if tid:
+                            self.event(t=ts, kind="notify", frm=tid.strip(), to="lead", summary=(st or "").strip(),
+                                       text=clip((_tagval(body, "summary") or "").strip(), 400))
             if c.get("type") == "tool_result":
                 step = self.pending.pop(c.get("tool_use_id"), None)
                 txt = result_text(c.get("content"))
@@ -366,26 +434,6 @@ class Session:
         self.add_step(t=ts, kind="prompt", tool=None, label=clip(clean.split("\n")[0], 80), detail=clip(clean, 600), ok=True, src=off)
         self.last = "prompt"
 
-    def apply_sub(self, agent_id: str, o: dict) -> None:
-        sub = self.subagents.setdefault(agent_id, dict(id=agent_id, label=None, tools=0, errors=0, tokens=0, startedAt=None, updatedAt=None))
-        ts = parse_ts(o.get("timestamp"))
-        if ts:
-            sub["startedAt"] = sub["startedAt"] or ts
-            sub["updatedAt"] = ts
-            self.updated_at = max(self.updated_at, ts)
-        m = o.get("message") or {}
-        if o.get("type") == "assistant":
-            sub["tokens"] += self.apply_usage(m, True)
-            sub["tools"] += sum(1 for c in m.get("content") or [] if c.get("type") == "tool_use")
-        elif o.get("type") == "user":
-            raw = m.get("content")
-            if not sub["label"]:
-                txt = raw if isinstance(raw, str) else next((c.get("text") for c in raw or [] if c.get("type") == "text"), None)
-                if txt:
-                    sub["label"] = clip(strip_tags(txt).split("\n")[0], 60)
-            if isinstance(raw, list):
-                sub["errors"] += sum(1 for c in raw if c.get("type") == "tool_result" and c.get("is_error"))
-
     def full_step(self, i: int) -> dict | None:
         """Untrimmed input/output for one step, read back from the transcript."""
         if not 0 <= i < len(self.steps):
@@ -421,10 +469,61 @@ class Session:
             return "waiting"
         return "idle"
 
+    def agent_status(self, now: float, stopped: set) -> str:
+        if self.meta.get("finished") or self.handback:
+            return "done"
+        if self.agent_id in stopped:
+            return "stopped"
+        age = now - max(self.updated_at, self.tail.mtime)
+        if age < 120_000 or (self.pending and age < 15 * 60_000):
+            return "running"
+        return "stopped"
+
+    def current(self) -> dict | None:
+        """Where the agent is going right now: its open tool call."""
+        st = next((x for x in reversed(self.steps) if x.get("tool") and x.get("ok") is None), None)
+        return dict(tool=st["tool"], label=st["label"], kind=st["kind"], file=st.get("file"), t=st.get("t")) if st else None
+
+    def agent_card(self, now: float, stopped: set = frozenset(), lead: bool = False) -> dict:
+        last_tool = next((x for x in reversed(self.steps) if x.get("tool")), None)
+        fails = failure_stories(self.steps[-400:])
+        name = self.meta.get("description") or (self.title if lead else None) or clip((self.first_prompt or "agent").split("\n")[0], 50)
+        return dict(
+            id="lead" if lead else self.agent_id, name=name, type=self.meta.get("agentType") or ("lead" if lead else "agent"),
+            model=self.model or self.meta.get("model"), status=self.status(now) if lead else self.agent_status(now, stopped),
+            startedAt=self.started_at, updatedAt=max(self.updated_at, self.tail.mtime),
+            narration=next((x["label"] for x in reversed(self.steps) if x["kind"] == "say"), None),
+            current=self.current(), lastStep=dict(tool=last_tool["tool"], label=last_tool["label"], ok=last_tool["ok"], kind=last_tool["kind"]) if last_tool else None,
+            steps=len(self.steps), tools=sum(self.tool_counts.values()), errors=self.errors,
+            stuck=sum(1 for f in fails if not f["recovered"]), cost=round(max(self.cost, self.cost_reported), 4),
+            ctx=self.ctx, ctxWindow=window_for(self.model), handback=self.handback,
+            background=self.meta.get("requestShape") == "background", depth=self.meta.get("spawnDepth", 0 if lead else 1),
+        )
+
+    def team(self, now: float | None = None) -> dict:
+        now = now or time.time() * 1000
+        by_tool = {sub.meta.get("toolUseId"): aid for aid, sub in self.subagents.items() if sub.meta.get("toolUseId")}
+        stopped = {e["to"] for e in self.events if e["kind"] == "stop"}
+        events = []
+        for e in self.events:
+            e = dict(e)
+            if e["kind"] == "spawn":
+                e["to"] = self.tool_agent.get(e.get("ref")) or by_tool.get(e.get("ref"))
+            events.append(e)
+        for aid, sub in self.subagents.items():  # a subagent's own messages (e.g. to siblings)
+            for e in sub.events:
+                if e["kind"] == "message":
+                    events.append(dict(e, frm=aid))
+        events.sort(key=lambda e: e.get("t") or 0)
+        agents = [sub.agent_card(now, stopped) for sub in self.subagents.values()]
+        agents.sort(key=lambda a: a.get("startedAt") or 0)
+        return dict(lead=self.agent_card(now, lead=True), agents=agents, events=events[-400:])
+
     def summary(self, now: float | None = None) -> dict:
         now = now or time.time() * 1000
         last_tool = next((s for s in reversed(self.steps) if s.get("tool")), None)
         t = self.tokens
+        team_cost = sum(max(x.cost, x.cost_reported) for x in self.subagents.values())
         out = dict(
             id=self.id, cwd=self.cwd, project=self.cwd or self.project_dir,
             projectName=base(self.cwd) or self.project_dir,
@@ -432,10 +531,12 @@ class Session:
             branch=self.branch, entrypoint=self.entrypoint, model=self.model,
             status=self.status(now), startedAt=self.started_at, updatedAt=max(self.updated_at, self.tail.mtime),
             tokens=t, total=t["input"] + t["output"] + t["cacheRead"] + t["cacheWrite"],
-            cost=max(self.cost, self.cost_reported), ctx=self.ctx, ctxWindow=window_for(self.model),
+            cost=max(self.cost, self.cost_reported) + team_cost, ownCost=max(self.cost, self.cost_reported), ctx=self.ctx, ctxWindow=window_for(self.model),
             turnCost=self.ctx * price_for(self.model)["read"] / 1e6,
             steps=len(self.steps), prompts=self.prompts, errors=self.errors, interrupts=self.interrupts,
             subagents=len(self.subagents), lines=self.lines,
+            team=dict(n=len(self.subagents), running=sum(1 for x in self.subagents.values() if x.agent_status(now, set()) == "running"),
+                      cost=round(team_cost, 4)),
             lastStep=dict(tool=last_tool["tool"], label=last_tool["label"], ok=last_tool["ok"]) if last_tool else None,
         )
         for hook in SUMMARY_HOOKS:
@@ -452,7 +553,7 @@ class Session:
             **s,
             "firstPrompt": self.first_prompt, "lastPrompt": self.last_prompt, "permissionMode": self.permission_mode,
             "toolCounts": self.tool_counts, "files": files, "compactions": self.compactions, "ctxPeak": self.ctx_peak,
-            "subagentList": list(self.subagents.values()),
+            "subagentList": [x.agent_card(time.time() * 1000) for x in self.subagents.values()],
             "stepsFrom": since, "stepList": self.steps[since:],
             "moves": moves(self.steps), "failures": failure_stories(self.steps),
             "narration": next((st["label"] for st in reversed(self.steps) if st["kind"] == "say"), None),
@@ -466,13 +567,17 @@ def moves(steps: list[dict]) -> list[dict]:
     out: list[dict] = []
     cur = None
     for st in steps:
-        starts = st["kind"] in ("prompt", "say", "compact", "interrupt") or cur is None
+        # agents (subagents especially) often work silently for 100+ calls; their Bash descriptions are
+        # stated intents, so a long silent stretch splits there instead of becoming one giant move
+        long_silent = cur is not None and st.get("tool") and ((cur["tools"] >= 5 and st.get("desc")) or cur["tools"] >= 14)
+        starts = st["kind"] in ("prompt", "say", "compact", "interrupt") or cur is None or long_silent
         if starts:
             cur = dict(i=len(out), start=st["i"], end=st["i"], kind=st["kind"] if st["kind"] != "say" else "move",
                        intent=st["label"], tools=0, mix={}, fails=0, running=False, t0=st.get("t"), t1=st.get("t"),
                        c0=st.get("c", 0), c1=st.get("c", 0), command=bool(st.get("command")))
-            if st.get("tool"):  # session began with tools before any narration
+            if st.get("tool"):  # began with a tool, not a sentence
                 cur["kind"] = "move"
+                cur["auto"] = not st.get("desc")
             out.append(cur)
         cur["end"] = st["i"]
         cur["t1"] = st.get("t") or cur["t1"]
@@ -483,6 +588,9 @@ def moves(steps: list[dict]) -> list[dict]:
                 cur["fails"] += 1
             if st.get("ok") is None:
                 cur["running"] = True
+    for m in out:  # silent stretch with no stated intent: name it by what it touched
+        if m.pop("auto", False):
+            m["intent"] = _describe(steps[m["start"] : m["end"] + 1]) or m["intent"]
     for a, b in zip(out, out[1:]):
         a["c1"] = b["c0"]
     if out:
@@ -491,6 +599,30 @@ def moves(steps: list[dict]) -> list[dict]:
         m["cost"] = round(max(0.0, m.pop("c1") - m.pop("c0")), 4)
         m["main"] = max(m["mix"], key=m["mix"].get) if m["mix"] else ("prompt" if m["kind"] == "prompt" else "say")
     return out
+
+
+def _describe(chunk: list[dict]) -> str:
+    def names(kind):
+        seen = []
+        for st in chunk:
+            if st.get("kind") == kind and st.get("file"):
+                n = base(st["file"])
+                if n not in seen:
+                    seen.append(n)
+        return seen
+    parts = []
+    for kind, verb in (("edit", "edited"), ("read", "read")):
+        ns = names(kind)
+        if ns:
+            parts.append(f"{verb} {', '.join(ns[:2])}" + (f" +{len(ns) - 2}" if len(ns) > 2 else ""))
+    runs = [st for st in chunk if st.get("kind") == "run"]
+    if runs:
+        described = [st["label"] for st in runs if st.get("desc")]
+        parts.append(described[0] if described else f"ran {len(runs)} command{'s' if len(runs) > 1 else ''}")
+    agents = sum(1 for st in chunk if st.get("kind") == "agent")
+    if agents:
+        parts.append(f"started {agents} agent{'s' if agents > 1 else ''}")
+    return " · ".join(parts)
 
 
 def _first_lines(txt: str | None, n: int = 3, width: int = 240) -> str:
@@ -530,7 +662,7 @@ def failure_stories(steps: list[dict], look: int = 14) -> list[dict]:
     return out
 
 
-CACHE_VERSION = 5
+CACHE_VERSION = 7
 
 
 class SessionStore:
@@ -583,16 +715,25 @@ class SessionStore:
         s = self.sessions.get(sid)
         if s is None:
             return None
-        entry = self.sub_tails.get(path)
-        if entry is None:
-            entry = self.sub_tails[path] = (sid, path.stem.removeprefix("agent-"), Tail(path))
-        if path.stat().st_size == entry[2].offset:
-            return None
-        n = 0
-        for _, o in entry[2].read_new():
-            s.apply_sub(entry[1], o)
-            n += 1
-        return sid if n else None
+        aid = path.stem.removeprefix("agent-")
+        sub = s.subagents.get(aid)
+        if sub is None:
+            sub = s.subagents[aid] = Session(id=aid, tail=Tail(path), project_dir=s.project_dir, sidechain=True, agent_id=aid, parent_id=sid)
+        changed = False
+        meta = path.with_name(path.stem + ".meta.json")
+        try:
+            mt = meta.stat().st_mtime
+            if mt != sub.meta_mtime:
+                sub.meta, sub.meta_mtime, changed = json.loads(meta.read_text()), mt, True
+        except (OSError, ValueError):
+            pass
+        if path.stat().st_size != sub.tail.offset:
+            for off, o in sub.tail.read_new():
+                sub.apply(o, off)
+                changed = True
+        if changed:
+            s.updated_at = max(s.updated_at, sub.updated_at)
+        return sid if changed else None
 
     def scan(self) -> set[str]:
         changed = set()

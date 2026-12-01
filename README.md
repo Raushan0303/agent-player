@@ -21,6 +21,17 @@ One control room for every Claude Code session on this machine. You can see what
 - **Why this lasts 4–5 hours:** no single context window ever has to hold the whole job. The handoff note *is* the compaction, written on purpose. Each milestone starts small and cheap.
 - The mission is mirrored to `<repo>/.agent-player/MISSION-<id>.md`, so you and the agent can read it.
 
+**Team** (opens first for any session that spawned subagents): the lead is the orange block, wired to each subagent like servers behind a load balancer.
+- **Working agents** sit in the front row, each with its own bot that hops on every tool call. A pill shows where it's going right now (`Edit · RahulRig.tsx`).
+- **Finished agents** slide back to the shelf with a ✓.
+- **Packets** on the wires are real messages: spawns and instructions out, hand-backs home, stops. Your own mid-turn messages fly in from **you**.
+- **Panel:**
+  - the selected agent's "going to" and "says", its last moves, and its hand-back report
+  - team cost split per agent
+  - a conversation feed (who told whom what)
+  - the roster
+- Drill into any agent (`#/s/<session>/a/<agent>`) for its own staircase, failures and coach.
+
 **Session**: the agent's *moves* (one narrated intent plus its tool calls) form a staircase. That's 68 moves instead of 272 raw steps.
 - The bot hops move to move and says, in the agent's own words, what it's doing.
 - **↺ amber** = failed, then fixed (with what the detour cost). **✕ red** = still failing.
