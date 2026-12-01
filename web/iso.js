@@ -146,6 +146,13 @@ export const GLYPH = {
   check: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="#24521c" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M-7 0l4.5 4.5L8 -5"/></g>`,
   blocked: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="#8f2a22" stroke-width="2.4" stroke-linecap="round"><circle r="7"/><path d="M-5 5L5 -5"/></g>`,
   pending: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="#8b847a" stroke-width="1.9" stroke-linecap="round"><circle r="6.5"/><path d="M0 -3.5V0l2.5 2"/></g>`,
+  globe: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="${INK}" stroke-width="1.9" stroke-linecap="round"><circle r="8"/><ellipse rx="3.6" ry="8"/><path d="M-8 0h16M-6.5 -4.5h13M-6.5 4.5h13"/></g>`,
+  db: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="${INK}" stroke-width="1.9" stroke-linecap="round"><ellipse cy="-6" rx="8" ry="3"/><path d="M-8 -6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V-6M-8 0c0 1.7 3.6 3 8 3s8-1.3 8-3"/></g>`,
+  cache: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" stroke="${INK}" stroke-width="1.9" stroke-linejoin="round"><path d="M2 -10L-6 2h6l-2 8 8-12h-6z" fill="#e5534b"/></g>`,
+  cloud: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="${INK}" stroke-width="1.9" stroke-linejoin="round"><path d="M-6 6h12a5 5 0 0 0 0-10a6.5 6.5 0 0 0-12.5 1.5A4.3 4.3 0 0 0-6 6z"/></g>`,
+  disk: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="${INK}" stroke-width="1.9" stroke-linejoin="round"><path d="M-9 -6h6l2 2.5h10v10.5h-18z"/></g>`,
+  queue: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="${INK}" stroke-width="1.9" stroke-linecap="round"><rect x="-9" y="-6" width="5" height="12" rx="1.5"/><rect x="-2.5" y="-6" width="5" height="12" rx="1.5"/><rect x="4" y="-6" width="5" height="12" rx="1.5"/></g>`,
+  api: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="${INK}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M-4 -7l-5 7 5 7M4 -7l5 7-5 7"/></g>`,
   session: (x, y, k = 1) => `<g transform="translate(${A(x)} ${A(y)}) scale(${k})" fill="none" stroke="${INK}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="-11" y="-8" width="22" height="16" rx="3"/><path d="M-6 -2.5l3.5 2.5-3.5 2.5M0.5 3h5"/></g>`,
 };
 

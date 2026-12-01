@@ -32,6 +32,20 @@ One control room for every Claude Code session on this machine. You can see what
   - the roster
 - Drill into any agent (`#/s/<session>/a/<agent>`) for its own staircase, failures and coach.
 
+**Repo map** (`▦ Repo map` under any project in the list, the **Repo map** tab in a session, or `#/r/<path>`): what the codebase is, what it serves, and how each request is served.
+- **Stage:** clients → one platform per route module (admin, auth, …) with one block per endpoint → the stores (Redis, Postgres, Mongo, disk, outside APIs, queues).
+  - A block's colour is how it's served: green = cache first, blue = DB on every request, orange = writes, violet = outside call or queue, yellow = disk. Tall blocks are writes.
+  - Pick an endpoint and the bot carries a request along its real path. Packets ride each wire, and the bubble names the step (`DB read: User.findById(...)`).
+- **Panel:**
+  - **The endpoint:** verdict ("Cache first; the database only on a miss · key `user:{id}` · TTL 300s"), every step with `file:line` (click to see the code, or open it in your editor), and risks.
+  - **Endpoints:** filter by strategy, store, module or text.
+  - **Tree:** folders by size, files that hold endpoints are badged.
+  - **Stack:** detected from manifests, compose files, env key *names* and imports.
+- **Two layers:**
+  - **Quick scan** (free, about 0.5s): routes for FastAPI, Flask, Django, Express, Nest, Next.js, Go, Spring and Rails, including mount prefixes split across files. It follows each handler 2 calls deep to the first cache, DB, outside or disk call.
+  - **Trace with Claude** (read-only plan mode, about $0.50–3): follows every handler into the service and repo layers and returns keys, TTLs, tables and risks. Every `file:line` it cites is checked on disk, and a ✕ marks any that don't exist. After later commits, the map flags endpoints whose files changed.
+- **Change it…:** the dock sends the endpoint's handler and current path along with your request, e.g. "cache this in Redis for 5 minutes and clear it on writes". The new session shows up live like any other.
+
 **Session**: the agent's *moves* (one narrated intent plus its tool calls) form a staircase. That's 68 moves instead of 272 raw steps.
 - The bot hops move to move and says, in the agent's own words, what it's doing.
 - **↺ amber** = failed, then fixed (with what the detour cost). **✕ red** = still failing.
