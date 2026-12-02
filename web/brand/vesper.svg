@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="tile" x1=".2" y1="0" x2=".8" y2="1">
+      <stop offset="0" stop-color="#17142b"/><stop offset="1" stop-color="#05050a"/>
+    </linearGradient>
+    <radialGradient id="halo" cx=".5" cy=".52" r=".5">
+      <stop offset="0" stop-color="#ff8a5c" stop-opacity=".5"/><stop offset=".5" stop-color="#7c5cff" stop-opacity=".22"/><stop offset="1" stop-color="#000" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="body" cx=".36" cy=".3" r=".85">
+      <stop offset="0" stop-color="#ffe2c2"/><stop offset=".22" stop-color="#ff9a68"/><stop offset=".5" stop-color="#d0487a"/><stop offset=".78" stop-color="#5a33c9"/><stop offset="1" stop-color="#1a1240"/>
+    </radialGradient>
+    <radialGradient id="pool" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#7ae7ff" stop-opacity=".85"/><stop offset="1" stop-color="#7ae7ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pool2" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#ffb36b" stop-opacity=".9"/><stop offset="1" stop-color="#ffb36b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#bff6ff"/><stop offset=".4" stop-color="#c5b2ff"/><stop offset=".75" stop-color="#ff9cc4"/><stop offset="1" stop-color="#ffc98a"/>
+    </linearGradient>
+    <filter id="blur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="16"/></filter>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <clipPath id="sq"><path d="M256 16c178 0 240 62 240 240s-62 240-240 240S16 434 16 256 78 16 256 16z"/></clipPath>
+    <clipPath id="drop"><path d="M256 104c92 4 152 66 150 156-2 86-66 148-152 146-84-2-146-66-144-150 2-90 62-156 146-152z"/></clipPath>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="512" height="512" fill="url(#tile)"/>
+    <circle cx="256" cy="262" r="236" fill="url(#halo)"/>
+    <!-- liquid drop -->
+    <path d="M256 104c92 4 152 66 150 156-2 86-66 148-152 146-84-2-146-66-144-150 2-90 62-156 146-152z" fill="url(#body)"/>
+    <g clip-path="url(#drop)" filter="url(#blur)">
+      <ellipse cx="320" cy="340" rx="110" ry="70" fill="url(#pool)"/>
+      <ellipse cx="190" cy="230" rx="90" ry="80" fill="url(#pool2)"/>
+      <ellipse cx="300" cy="200" rx="60" ry="40" fill="#ff6fae" opacity=".5"/>
+    </g>
+    <path d="M256 104c92 4 152 66 150 156-2 86-66 148-152 146-84-2-146-66-144-150 2-90 62-156 146-152z" fill="none" stroke="url(#rim)" stroke-width="6" opacity=".85"/>
+    <!-- glass highlight -->
+    <path d="M168 196c18-44 58-70 104-72-38 14-70 42-86 80-6 10-22 6-18-8z" fill="#fff" opacity=".7"/>
+    <!-- the evening star -->
+    <g filter="url(#glow)" transform="translate(338 168)">
+      <path d="M0-34C3-10 10-3 34 0 10 3 3 10 0 34-3 10-10 3-34 0-10-3-3-10 0-34z" fill="#fffaf0"/>
+    </g>
+  </g>
+  <path d="M256 16c178 0 240 62 240 240s-62 240-240 240S16 434 16 256 78 16 256 16z" fill="none" stroke="#fff" stroke-opacity=".08" stroke-width="2"/>
+</svg>

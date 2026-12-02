@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vesper</title>
+  <link rel="icon" type="image/svg+xml" href="/static/brand/vesper.svg" />
+  <link rel="stylesheet" href="/static/vesper/vesper.css" />
+</head>
+<body>
+  <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="edge" id="edge" aria-hidden="true"></div>
+
+  <header class="top">
+    <a class="brand" href="#/"><img src="/static/brand/vesper.svg" alt="" width="28" height="28" /><span>Vesper</span></a>
+    <label class="ask" id="askWrap">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <input id="ask" placeholder="Ask Vesper · “open user-apis”, “what needs me”" autocomplete="off" spellcheck="false" />
+      <kbd>⌘K</kbd>
+      <div class="ask__menu" id="askMenu" hidden></div>
+    </label>
+    <div class="top__right">
+      <span class="live" id="live"></span>
+      <a class="ghost" href="/classic#/floor" title="The old floor, team and repo views">Classic ↗</a>
+    </div>
+  </header>
+
+  <main class="page" id="page">
+    <section class="hero">
+      <canvas class="orb" id="orb" width="240" height="240" aria-hidden="true"></canvas>
+      <div class="hero__text">
+        <div class="hero__hello" id="hello"></div>
+        <h1 class="hero__line" id="summary">Reading your sessions…</h1>
+        <div class="hero__chips" id="chips"></div>
+      </div>
+    </section>
+
+    <section class="lane" id="laneNeeds"></section>
+    <section class="lane" id="laneWorking"></section>
+    <section class="lane" id="laneDone"></section>
+    <section class="lane lane--quiet" id="laneStuck"></section>
+  </main>
+
+  <aside class="drawer" id="drawer" hidden>
+    <div class="drawer__scrim" data-close></div>
+    <div class="drawer__panel" id="drawerPanel"></div>
+  </aside>
+
+  <div class="says" id="says"></div>
+
+  <script type="module" src="/static/vesper/vesper.js"></script>
+</body>
+</html>

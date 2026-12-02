@@ -13,7 +13,7 @@
 <body>
   <div class="window">
     <header class="topbar">
-      <a class="brand" href="#/">
+      <a class="brand" href="/" title="Back to Vesper">
         <svg class="logo" width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
           <rect x="8" y="6" width="16" height="20" rx="7" fill="#fcd4ad" stroke="#1d1b18" stroke-width="2"/>
           <rect x="11" y="10" width="10" height="7" rx="3" fill="#2a2622"/>
@@ -22,10 +22,13 @@
         </svg>
         <span class="brand__name">Agent <span>Player</span></span>
       </a>
+      <nav class="topnav" id="topnav"><a href="#/" data-nav="board">Goals</a><a href="#/floor" data-nav="floor">Floor</a></nav>
       <nav class="crumbs" id="crumbs"></nav>
       <div class="topbar__right">
         <span class="scan" id="scan"></span>
         <label class="search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="search" placeholder="Find a session" autocomplete="off" /></label>
+        <button class="tool bell" id="bellBtn" title="Sessions that need you"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><b id="bellCount"></b></button>
+        <button class="tool" id="alertsBtn" title="Notifications and Claude Code hooks">Alerts</button>
         <button class="tool" id="playbookBtn" title="Playbook: instructions every new session starts with">Playbook</button>
       </div>
     </header>
@@ -47,6 +50,7 @@
           <div class="legend" id="legend"></div>
           <div class="empty" id="empty" hidden></div>
         </div>
+        <div class="sheet card" id="sheet" hidden></div>
         <div class="timeline card" id="timeline" hidden></div>
         <div class="dock card" id="dock"></div>
       </section>
@@ -62,6 +66,11 @@
       <textarea id="playbookText" rows="12" spellcheck="false"></textarea>
       <div class="modal__actions"><button value="cancel" class="tool">Cancel</button><button value="save" class="btn-pop" id="playbookSave">Save</button></div>
     </form>
+  </dialog>
+
+  <div class="toasts" id="toasts"></div>
+  <dialog class="modal" id="alerts">
+    <form method="dialog" class="modal__body" id="alertsBody"></form>
   </dialog>
 
   <script type="module" src="/static/app.js"></script>
