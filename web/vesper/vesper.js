@@ -1,28 +1,37 @@
-// Vesper — the calm front door to every agent on this Mac.
-// One question per screen: what needs me, what is moving, what is done.
+// Vesper — your agents, in plain sight. Home (what needs me), Agents (who is doing what), Ask (talk to Vesper).
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const clip = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s || '');
 const fmtK = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(Math.round(n || 0)));
-const ago = (t) => {
-  if (!t) return '';
-  const s = (Date.now() - t) / 1000;
-  return s < 60 ? 'now' : s < 3600 ? Math.round(s / 60) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : Math.round(s / 86400) + 'd';
-};
+const fmt$ = (n) => (n >= 100 ? '$' + Math.round(n) : n >= 10 ? '$' + n.toFixed(1) : '$' + (n || 0).toFixed(2));
+const ago = (t) => { if (!t) return ''; const s = (Date.now() - t) / 1000; return s < 60 ? 'now' : s < 3600 ? Math.round(s / 60) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : Math.round(s / 86400) + 'd'; };
+const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 const api = async (path, opts = {}) => {
   const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', 'X-Agent-Player': '1', ...(opts.headers || {}) } });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
   return r.json();
 };
-
-const TONE = { needs: 'var(--needs)', working: 'var(--working)', done: 'var(--done)', stuck: 'var(--stuck)' };
+const ARROW = '<svg viewBox="0 0 24 24"><path d="M7 17L17 7M9 7h8v8"/></svg>';
+const COL = { needs: 'st-needs', working: 'st-working', done: 'st-done', stuck: 'st-stuck' };
+const LABEL = { needs: 'Needs you', working: 'Working', done: 'Done', stuck: 'Stopped' };
+const BADGE = { needs: 'NEEDS YOU', working: 'RUNNING', done: 'DONE', stuck: 'STOPPED' };
+const HEX = { needs: '#f59f1b', working: '#19b4d4', done: '#2fbf8a', stuck: '#ef5a6f' };
+const GLOW = { needs: [255, 193, 99], working: [94, 230, 255], done: [108, 240, 181], stuck: [255, 122, 142] };
 const BSTATUS = { needs_you: 'needs', working: 'working', done: 'done', failed: 'stuck', idle: 'stuck' };
-const ON = { you: 'on you', agent: 'on the agent', other_session: 'another session', outside: 'outside' };
-const XCOL = { system: '#6f6890', you: '#ffb547', claude: '#b9a6ff', reads: '#5ee0ff', commands: '#ff8f5e', search: '#6dfbb6', edits: '#ff6fae', agents: '#9b84ff', summary: '#c9c5d8', images: '#ffd36b', listings: '#7d8cff', other: '#8d88a3' };
+const ON = { you: 'You', agent: 'Agent', other_session: 'Other session', outside: 'Outside' };
+const XCOL = { system: '#c9c4e6', you: '#f59f1b', claude: '#8b7cf6', reads: '#19b4d4', commands: '#ff8f5e', search: '#2fbf8a', edits: '#ef5a6f', agents: '#5b8def', summary: '#9a97ad', images: '#f2c94c', listings: '#b8adff', other: '#d8d5e6' };
+const AV = ['#8b7cf6', '#19b4d4', '#f59f1b', '#2fbf8a', '#ef5a6f', '#5b8def', '#c86dd7', '#e3794f'];
+const avColor = (name) => AV[[...String(name)].reduce((a, c) => a + c.charCodeAt(0), 0) % AV.length];
+const initials = (name) => String(name || '?').split(/[-_\s.]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
+const avatar = (name) => `<span class="avatar" style="--av:${avColor(name)}">${esc(initials(name))}</span>`;
 
-const state = { sessions: new Map(), missions: new Map(), open: null, deps: new Set(), showStuck: false, drafts: {}, detail: null, ctx: null };
+const state = {
+  sessions: new Map(), missions: new Map(), view: 'home', sel: null, filter: 'all',
+  sheet: null, brief: {}, ctx: {}, moves: {}, chat: JSON.parse(localStorage.getItem('vesper.chat') || '[]'), thinking: false, depsOpen: false, drafts: {},
+};
+let MASCOT = '';
 
-// ---------------------------------------------------------------- what goes where
+// ---------------------------------------------------------------- classify
 function items() {
   const now = Date.now(), out = [];
   for (const s of state.sessions.values()) {
@@ -39,395 +48,394 @@ function items() {
     if (col === 'stuck' && age > 2 * 864e5) continue;
     if (col === 'needs' && age > 3 * 864e5) continue;
     if (col === 'working' && age > 864e5) continue;
-    out.push({ kind: 's', col, s, b, t: s.updatedAt || 0 });
-  }
-  for (const m of state.missions.values()) {
-    const col = m.status === 'blocked' || m.status === 'review' ? 'needs' : m.status === 'running' || m.status === 'planning' ? 'working'
-      : m.status === 'done' && now - (m.endedAt || 0) < 864e5 ? 'done' : null;
-    if (col) out.push({ kind: 'm', col, m, t: m.endedAt || m.startedAt || m.createdAt || 0 });
+    out.push({ col, s, b: b || {}, t: s.updatedAt || 0 });
   }
   return out.sort((a, b) => b.t - a.t);
 }
+const task = (it) => it.b.task || it.s.title || 'Untitled';
+const nowLine = (it) => (it.s.attention?.kind === 'permission' ? `Waiting for permission: ${it.s.attention.text || ''}` : it.b.headline || (it.s.status === 'running' ? 'Working…' : 'Summarizing…'));
+const askLine = (it) => (it.s.attention?.kind === 'permission' ? `Approve: ${it.s.attention.text || 'a permission prompt'}` : it.b.needs_you?.ask || it.b.headline || 'Waiting for you');
+const pct = (s) => Math.round((100 * (s.ctx || 0)) / (s.ctxWindow || 1));
 
-// ---------------------------------------------------------------- pieces
-function ring(used, window) {
-  const f = window ? Math.min(1, used / window) : 0, r = 10, c = 2 * Math.PI * r;
+// ---------------------------------------------------------------- particle brains
+// density = how full the agent's context is; motion = how active it is; colour = state.
+const SPHERES = new Map();
+function sphere(n) {
+  if (SPHERES.has(n)) return SPHERES.get(n);
+  const pts = [], ga = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < n; i++) { const y = 1 - (i / (n - 1)) * 2, r = Math.sqrt(1 - y * y), a = ga * i; pts.push([Math.cos(a) * r, y, Math.sin(a) * r, Math.random()]); }
+  SPHERES.set(n, pts);
+  return pts;
+}
+const orbHtml = (it, big = false) => `<canvas data-orb="${it.col}" data-fill="${((it.s.ctx || 0) / (it.s.ctxWindow || 1)).toFixed(3)}" data-big="${big ? 1 : 0}" data-live="${it.s.status === 'running' ? 1 : 0}"></canvas>`;
+function drawOrbs(t) {
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  for (const cv of document.querySelectorAll('canvas[data-orb]')) {
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h) continue;
+    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+    const g = cv.getContext('2d'), st = cv.dataset.orb, big = cv.dataset.big === '1', live = cv.dataset.live === '1';
+    const fill = Math.min(1, +cv.dataset.fill || 0), [r, gr, b] = GLOW[st] || GLOW.done;
+    const W = cv.width, H = cv.height, cx = W * (big ? 0.55 : 0.5), cy = H * 0.5;
+    const breathe = st === 'needs' ? 1 + 0.04 * Math.sin(t / 420) : 1;
+    const R = Math.min(W, H) * (big ? 0.36 : 0.34) * breathe;
+    const n = Math.round((big ? 160 : 50) + fill * (big ? 900 : 260));
+    const pts = sphere(n), spin = t / (live ? 2600 : st === 'stuck' ? 9000 : 6000), tilt = 0.4;
+    g.clearRect(0, 0, W, H);
+    const halo = g.createRadialGradient(cx, cy, 0, cx, cy, R * 1.6);
+    halo.addColorStop(0, `rgba(${r},${gr},${b},${live ? 0.2 : 0.1})`); halo.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = halo; g.fillRect(0, 0, W, H);
+    const fx = cx - R * 1.15, fy = cy + R * 0.15, ca = Math.cos(spin), sa = Math.sin(spin), ct = Math.cos(tilt), stl = Math.sin(tilt);
+    for (let i = 0; i < pts.length; i++) {
+      let [x, y, z, k] = pts[i];
+      if (st === 'stuck') { const j = 1 + 0.18 * Math.sin(t / 300 + k * 40); x *= j; y *= j; z *= j; }
+      const x1 = x * ca + z * sa, z1 = -x * sa + z * ca, y1 = y * ct - z1 * stl, z2 = y * stl + z1 * ct;
+      const d = (z2 + 1) / 2, px = cx + x1 * R, py = cy + y1 * R;
+      if (live && big && i % 3 === 0 && d > 0.35) {
+        g.strokeStyle = `rgba(${r},${gr},${b},${0.05 + d * 0.08})`; g.lineWidth = dpr * 0.6;
+        g.beginPath(); g.moveTo(fx, fy); g.quadraticCurveTo((fx + px) / 2, (fy + py) / 2 - R * 0.15, px, py); g.stroke();
+      }
+      const a = 0.18 + d * 0.82 * (st === 'stuck' && k < 0.3 ? 0.3 : 1), sz = (0.5 + d * (big ? 1.5 : 1.1)) * dpr;
+      g.fillStyle = d > 0.85 && k > 0.92 ? `rgba(255,255,255,${a})` : `rgba(${r},${gr},${b},${a})`;
+      g.fillRect(px - sz / 2, py - sz / 2, sz, sz);
+    }
+    if (live && big) { const p = g.createRadialGradient(fx, fy, 0, fx, fy, R * 0.25); p.addColorStop(0, `rgba(255,255,255,.9)`); p.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = p; g.fillRect(fx - R, fy - R, 2 * R, 2 * R); }
+  }
+  requestAnimationFrame(drawOrbs);
+}
+requestAnimationFrame(drawOrbs);
+
+// ---------------------------------------------------------------- bits
+function ring(s, size = 30) {
+  const f = Math.min(1, (s.ctx || 0) / (s.ctxWindow || 1)), r = size / 2 - 3, c = 2 * Math.PI * r;
   const col = f > 0.75 ? 'var(--stuck)' : f > 0.45 ? 'var(--needs)' : 'var(--done)';
-  return `<span class="ring" style="--rc:${col}"><svg width="26" height="26" viewBox="0 0 26 26"><circle class="bg" cx="13" cy="13" r="${r}"/><circle class="fg" cx="13" cy="13" r="${r}" stroke-dasharray="${(f * c).toFixed(1)} ${c.toFixed(1)}"/></svg></span>`;
+  return `<span class="ring" title="Context: ${fmtK(s.ctx)} of ${fmtK(s.ctxWindow)} tokens"><svg width="${size}" height="${size}"><circle cx="${size / 2}" cy="${size / 2}" r="${r}" stroke="#eceaf5"/><circle cx="${size / 2}" cy="${size / 2}" r="${r}" stroke="${col}" stroke-linecap="round" stroke-dasharray="${(f * c).toFixed(1)} ${c.toFixed(1)}"/></svg>${Math.round(f * 100)}%</span>`;
 }
-const ctxChip = (s) => (s.ctx ? `<span class="ctx" title="Context window: ${fmtK(s.ctx)} of ${fmtK(s.ctxWindow)} tokens">${ring(s.ctx, s.ctxWindow)}<b>${Math.round((100 * s.ctx) / (s.ctxWindow || 1))}%</b></span>` : '');
+const mascot = (mood = '', id = '') => `<div class="mascot ${mood ? 'is-' + mood : ''}" ${id ? `id="${id}"` : ''}>${MASCOT}</div>`;
 
-function depsBlock(id, deps) {
-  if (!deps?.length) return { pill: '', body: '' };
-  const waiting = deps.filter((d) => d.state !== 'met'), mine = waiting.filter((d) => d.on === 'you').length;
-  const open = state.deps.has(id);
-  const label = waiting.length ? `<b>${waiting.length}</b> ${waiting.length === 1 ? 'dependency' : 'dependencies'}${mine ? ` · ${mine} on you` : ''}` : `<b>${deps.length}</b> met`;
-  const pill = `<button class="pill ${mine ? 'pill--warn' : ''} ${open ? 'is-open' : ''}" data-deps="${id}">⛓ ${label} <span class="chev">⌄</span></button>`;
-  const body = `<div class="deps ${open ? 'is-open' : ''}" data-deps-body="${id}"><div><ul>${deps.map((d) => `
-    <li class="dep dep--${esc(d.state)}"><span class="dep__ic"></span><span>${esc(d.what)}${d.detail ? `<small>${esc(d.detail)}</small>` : ''}</span><span class="dep__on">${esc(ON[d.on] || d.on || '')}</span></li>`).join('')}</ul></div></div>`;
-  return { pill, body };
-}
-
-function needBox(s, b) {
-  if (s.attention?.kind === 'permission')
-    return `<div class="need"><div class="need__q">🔒 Waiting for your permission</div><div class="need__why">${esc(clip(s.attention.text || '', 180))}</div>
-      <div class="opts"><button class="opt" data-focus="${s.id}">Open in Devin to approve</button></div></div>`;
-  const n = b?.needs_you;
-  if (!n) return '';
-  const fork = Date.now() - (s.updatedAt || 0) < 60 * 60e3;
-  return `<div class="need"><div class="need__q">${esc(n.ask)}</div>${n.why ? `<div class="need__why">${esc(n.why)}</div>` : ''}
-    ${(n.options || []).length ? `<div class="opts">${n.options.slice(0, 4).map((o) => `<button class="opt" data-opt="${esc(o)}">${esc(clip(o, 60))}</button>`).join('')}</div>` : ''}
-    <div class="reply"><textarea rows="1" data-reply="${s.id}" placeholder="${fork ? 'Answer… (goes to a copy; your Devin tab is untouched)' : 'Answer the agent…'}">${esc(state.drafts[s.id] || '')}</textarea><button class="btn" data-send="${s.id}">Send</button></div></div>`;
-}
-
-function card(it) {
-  if (it.kind === 'm') return missionCard(it);
-  const { s, b, col } = it;
-  const task = b?.task || s.title || 'Untitled session';
-  const now = b?.headline || (s.status === 'running' ? 'Working…' : 'Writing a summary…');
-  const goal = b?.goal && b.goal !== task ? b.goal : '';
-  const then = b?.after_goal || '';
-  const d = depsBlock(s.id, b?.dependencies);
-  const team = s.team?.n ? `<span class="pill">✦ <b>${s.team.n}</b> agents${s.team.running ? ` · ${s.team.running} working` : ''}</span>` : '';
-  return `<article class="card card--${col}" data-open="${s.id}">
-    <div class="card__top"><span class="proj"><i class="dot ${s.status === 'running' ? 'dot--pulse' : ''}" style="--c:${TONE[col]}"></i>${esc(s.projectName)}</span><span>${ago(s.updatedAt)}</span><span class="sp">${ctxChip(s)}</span></div>
-    <div class="card__title">${esc(clip(task, 90))}</div>
-    <div class="path">
-      <div class="step step--now"><span>Now</span><div>${esc(clip(now, 160))}</div></div>
-      ${goal ? `<div class="step"><span>Goal</span><div>${esc(clip(goal, 150))}</div></div>` : ''}
-      ${then ? `<div class="step step--then"><span>Then</span><div>${esc(clip(then, 120))}${b.after_agreed === false ? '<i>likely</i>' : ''}</div></div>` : ''}
-    </div>
-    ${s.status === 'running' && s.lastStep ? `<div class="doing">${esc(clip(`${s.lastStep.tool} · ${s.lastStep.label}`, 80))}</div>` : ''}
-    ${col === 'needs' ? needBox(s, b) : ''}
-    ${d.pill || team ? `<div class="card__foot">${d.pill}${team}</div>` : ''}
-    ${d.body}
-  </article>`;
-}
-
-function missionCard(it) {
-  const m = it.m, [done, total] = m.progress || [0, 0];
-  const line = m.status === 'blocked' ? `Blocked: ${m.blocker?.reason || ''}` : m.status === 'review' ? `Plan ready: ${total} milestones. Approve it to start.` : m.live?.narration || `${done} of ${total} milestones`;
-  return `<article class="card card--${it.col}" data-href="/classic#/m/${m.id}">
-    <div class="card__top"><span class="proj"><i class="dot" style="--c:${TONE[it.col]}"></i>${esc(m.cwd.split('/').pop())}</span><span>mission</span></div>
-    <div class="card__title">🏁 ${esc(clip(m.title, 90))}</div>
-    <div class="path"><div class="step step--now"><span>Now</span><div>${esc(clip(line, 160))}</div></div><div class="step"><span>Goal</span><div>${esc(clip(m.goal, 150))}</div></div></div>
-  </article>`;
-}
-
-function row(it) {
-  const { s, b, col } = it;
-  if (it.kind === 'm') return `<div class="row" data-href="/classic#/m/${it.m.id}"><i class="dot" style="--c:${TONE[col]}"></i><div><div class="row__t">🏁 ${esc(it.m.title)}</div><div class="row__s">${esc(it.m.cwd.split('/').pop())}</div></div><div class="row__r"></div></div>`;
-  const sub = col === 'done' ? b?.review || b?.headline : b?.headline || s.title;
-  return `<div class="row" data-open="${s.id}"><i class="dot" style="--c:${TONE[col]}"></i>
-    <div style="min-width:0"><div class="row__t">${esc(b?.task || s.title)}</div><div class="row__s">${esc(s.projectName)} · ${esc(clip(sub || '', 140))}</div></div>
-    <div class="row__r">${ctxChip(s)}<span>${ago(s.updatedAt)}</span>${col === 'done' ? `<button class="pill" data-reviewed="${s.id}">✓ Reviewed</button>` : ''}</div></div>`;
-}
-
-// ---------------------------------------------------------------- render
-function render() {
-  const act = document.activeElement;
-  if (act && act.matches?.('#page textarea') ) { state.pending = true; return; }
-  state.pending = false;
+// ---------------------------------------------------------------- home
+function renderHome() {
   const all = items(), by = (c) => all.filter((x) => x.col === c);
-  const needs = by('needs'), working = by('working'), done = by('done'), stuck = by('stuck');
-
-  const h = new Date().getHours();
-  $('#hello').textContent = h < 5 ? 'Late night' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
-  const n = needs.length, w = working.length, d = done.length;
-  const parts = [];
-  if (w) parts.push(`${w} ${w === 1 ? 'agent is' : 'agents are'} working`);
-  if (d) parts.push(`${d} ${d === 1 ? 'is' : 'are'} ready for review`);
-  $('#summary').innerHTML = n
-    ? `<em>${n} ${n === 1 ? 'thing needs' : 'things need'} you.</em> ${parts.length ? esc(parts.join(' and ')) + '.' : ''}`
-    : parts.length ? `Nothing needs you. ${esc(parts.join(' and '))}.` : 'All quiet. Nothing needs you.';
-  const ctxHot = [...state.sessions.values()].filter((s) => s.status === 'running' && s.ctx / (s.ctxWindow || 1) > 0.6).length;
-  $('#chips').innerHTML = [
-    n && `<span class="chip"><i class="dot" style="--c:var(--needs)"></i><b>${n}</b> need you</span>`,
-    w && `<span class="chip"><i class="dot dot--pulse" style="--c:var(--working)"></i><b>${w}</b> working</span>`,
-    d && `<span class="chip"><i class="dot" style="--c:var(--done)"></i><b>${d}</b> to review</span>`,
-    ctxHot && `<span class="chip"><i class="dot" style="--c:var(--stuck)"></i><b>${ctxHot}</b> running low on context</span>`,
-  ].filter(Boolean).join('');
-
-  const head = (t, k, extra = '') => `<div class="lane__head"><h2>${t}</h2><span>${k}</span>${extra}</div>`;
-  $('#laneNeeds').innerHTML = needs.length ? head('Needs you', needs.length) + `<div class="grid grid--wide">${needs.map(card).join('')}</div>` : '';
-  $('#laneWorking').innerHTML = working.length ? head('In flight', working.length) + `<div class="grid">${working.map(card).join('')}</div>` : '';
-  $('#laneDone').innerHTML = done.length ? head('Ready for review', done.length) + `<div class="rows">${done.map(row).join('')}</div>` : '';
-  $('#laneStuck').innerHTML = stuck.length ? head('Stopped or stuck', stuck.length, `<button data-stuck>${state.showStuck ? 'Hide' : 'Show'}</button>`) + (state.showStuck ? `<div class="rows">${stuck.map(row).join('')}</div>` : '') : '';
-  if (!all.length) $('#laneWorking').innerHTML = `<div class="empty">No active sessions in the last two days.</div>`;
-  orb.mood = n ? 'alert' : w ? 'busy' : 'idle';
-  document.title = n ? `(${n}) Vesper` : 'Vesper';
-}
-let raf = 0;
-const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); if (state.open) refreshDrawerLight(); }); };
-
-// ---------------------------------------------------------------- drawer
-async function openDrawer(sid) {
-  state.open = sid; state.detail = null; state.ctx = null;
-  $('#drawer').hidden = false;
-  drawDrawer();
-  const [brief, ctx] = await Promise.allSettled([api(`/api/sessions/${sid}/brief`), api(`/api/sessions/${sid}/context`)]);
-  if (state.open !== sid) return;
-  state.detail = brief.status === 'fulfilled' ? brief.value : {};
-  state.ctx = ctx.status === 'fulfilled' ? ctx.value : null;
-  drawDrawer();
-}
-function closeDrawer() { state.open = null; $('#drawer').hidden = true; if (location.hash.startsWith('#/s/')) history.replaceState(null, '', '#/'); }
-let lastLight = 0;
-function refreshDrawerLight() {
-  const s = state.sessions.get(state.open);
-  if (!s || Date.now() - lastLight < 4000) return;
-  lastLight = Date.now();
-  if (s.brief?.t && s.brief.t !== state.detail?.t) openDrawer(state.open);
+  const needs = by('needs'), working = by('working'), done = by('done');
+  const h = new Date().getHours(), greet = h < 5 ? 'late night' : h < 12 ? 'good morning' : h < 17 ? 'good afternoon' : 'good evening';
+  const head = needs.length ? `<em>${needs.length} ${needs.length === 1 ? 'thing needs' : 'things need'}</em> you` : working.length ? `All good. <em>${working.length} ${working.length === 1 ? 'agent is' : 'agents are'}</em> on it` : 'All quiet. <em>Nothing</em> needs you';
+  const sub = [working.length && `${working.length} working`, done.length && `${done.length} ready to review`].filter(Boolean).join(' · ') || 'Start a new task whenever you’re ready.';
+  let dn = 0, tot = 0;
+  for (const it of all) { dn += it.b.asks_done || 0; tot += it.b.asks_total || 0; }
+  if (!tot) { dn = done.length; tot = all.length; }
+  const f = tot ? dn / tot : 0, L = Math.PI * 130;
+  $('#view-home').innerHTML = `
+    <div class="hello">
+      <div class="hello__text"><span class="spark">✦ <b>Vesper</b> · ${greet}</span><h1>${head}</h1><p>${esc(sub)}</p></div>
+      ${mascot(needs.length ? 'needs' : working.length ? 'busy' : '', 'homeMascot')}
+    </div>
+    <div class="home-grid">
+      <div class="card overview">
+        <div class="overview__head"><div class="h2">Today’s progress</div><a class="go" href="#/agents" aria-label="All agents">${ARROW}</a></div>
+        <div class="gauge"><svg viewBox="0 0 300 165"><defs><linearGradient id="gg" x1="0" x2="1"><stop offset="0" stop-color="#a6e9cd"/><stop offset="1" stop-color="#8b7cf6"/></linearGradient></defs>
+          <path d="M20 150 A130 130 0 0 1 280 150" fill="none" stroke="#eceaf5" stroke-width="20" stroke-linecap="round"/>
+          <path d="M20 150 A130 130 0 0 1 280 150" fill="none" stroke="url(#gg)" stroke-width="20" stroke-linecap="round" stroke-dasharray="${(f * L).toFixed(1)} ${L.toFixed(1)}"/></svg>
+          <div class="gauge__txt"><small>Asks done</small><b>${dn}<span>/${tot}</span></b></div></div>
+        <div class="tiles">
+          <a class="tile st-working" href="#/agents?working"><div class="tile__k"><span class="tile__ic">●</span>Working</div><div class="tile__v">${working.length}</div></a>
+          <a class="tile st-needs" href="#/agents?needs"><div class="tile__k"><span class="tile__ic">!</span>Needs you</div><div class="tile__v">${needs.length}</div></a>
+          <a class="tile st-done" href="#/agents?done"><div class="tile__k"><span class="tile__ic">✓</span>Review</div><div class="tile__v">${done.length}</div></a>
+        </div>
+      </div>
+      <div class="card queue" id="queue">
+        <div class="h2">Needs you <small>${needs.length || ''}</small></div>
+        <div class="queue__list">${needs.length ? needs.map((it) => `
+          <button class="qrow" data-open="${it.s.id}">${avatar(it.s.projectName)}<div style="min-width:0"><div class="qrow__p">${esc(it.s.projectName)} · ${ago(it.t)}</div><div class="qrow__t">${esc(clip(askLine(it), 120))}</div></div><span class="go go--sm">${ARROW}</span></button>`).join('')
+          : `<div class="empty">Nothing needs you right now.</div>`}</div>
+      </div>
+    </div>
+    ${working.length || done.length ? `<div class="flight"><div class="h2">In flight <small>${working.length + done.length}</small></div><div class="flight__row">${[...working, ...done].slice(0, 8).map((it) => `
+      <button class="card mini" data-open="${it.s.id}"><div class="screen">${orbHtml(it)}</div><div style="min-width:0"><div class="mini__t">${esc(task(it))}</div><div class="mini__s">${esc(it.s.projectName)} · ${LABEL[it.col]} · ${ago(it.t)}</div></div></button>`).join('')}</div></div>` : ''}`;
 }
 
-function drawDrawer() {
-  const s = state.sessions.get(state.open);
-  const el = $('#drawerPanel');
-  if (!s) { el.innerHTML = `<div class="d__top"><button class="d__close" data-close>✕</button></div><div class="empty">Session not found.</div>`; return; }
-  const full = state.detail?.brief || {}, b = { ...s.brief, ...full };
-  const col = items().find((x) => x.kind === 's' && x.s.id === s.id)?.col || 'stuck';
-  const task = b.task || s.title;
-  const journey = `<div class="journey">
-    <div class="jstop" style="--jc:${TONE[col]}"><span class="jdot"></span><div><div class="jlab">Now</div><div class="jtxt">${esc(b.headline || (s.status === 'running' ? 'Working…' : 'No summary yet'))}</div></div></div>
-    ${b.goal ? `<div class="jstop" style="--jc:var(--violet)"><span class="jdot"></span><div><div class="jlab">End goal</div><div class="jtxt">${esc(b.goal)}</div></div></div>` : ''}
-    <div class="jstop jstop--then" style="--jc:var(--dim)"><span class="jdot"></span><div><div class="jlab">After that</div><div class="jtxt">${b.after_goal ? esc(b.after_goal) + (b.after_agreed === false ? ' <i>(Vesper’s guess; you didn’t say)</i>' : '') : b.next ? esc(b.next) : '<i>Nothing planned yet.</i>'}</div></div></div>
+// ---------------------------------------------------------------- agents
+function pickSel(list) {
+  if (state.sel && list.some((x) => x.s.id === state.sel)) return list.find((x) => x.s.id === state.sel);
+  return list.find((x) => x.col === 'working') || list.find((x) => x.col === 'needs') || list[0];
+}
+function renderAgents() {
+  const all = items(), list = state.filter === 'all' ? all : all.filter((x) => x.col === state.filter);
+  const sel = pickSel(list.length ? list : all);
+  if (sel) { state.sel = sel.s.id; loadSide(sel.s.id); }
+  const count = (c) => all.filter((x) => x.col === c).length;
+  const f = (k, l) => `<button data-filter="${k}" class="${state.filter === k ? 'is-on' : ''}">${l}${k !== 'all' ? ` · ${count(k)}` : ''}</button>`;
+  $('#view-agents').innerHTML = `
+    <div class="ahead"><h1>Active agents</h1><div class="filters">${f('all', 'All')}${f('needs', 'Needs you')}${f('working', 'Working')}${f('done', 'Done')}${f('stuck', 'Stopped')}</div></div>
+    ${sel ? `<div class="agrid"><div>${hero(sel)}<div class="cards">${list.filter((x) => x !== sel).map(acard).join('')}</div></div><div class="rail" id="rail">${railHtml(sel)}</div></div>` : '<div class="empty card">No agents in this view.</div>'}
+    ${list.length ? `<div class="card table"><table><thead><tr><th>Agent</th><th>Status</th><th>Context</th><th>Asks</th><th>Cost</th><th>Active</th><th></th></tr></thead><tbody>${list.map((it) => `
+      <tr class="r" data-open="${it.s.id}"><td><div class="t">${esc(task(it))}</div><div class="p">${esc(it.s.projectName)}</div></td><td><span class="tag ${COL[it.col]}">${LABEL[it.col]}</span></td><td>${ring(it.s, 26)}</td>
+      <td class="num">${it.b.asks_total ? `${it.b.asks_done}/${it.b.asks_total}` : '—'}</td><td class="num">${fmt$(it.s.cost)}</td><td class="num">${ago(it.t)}</td><td><span class="go go--sm">${ARROW}</span></td></tr>`).join('')}</tbody></table></div>` : ''}`;
+}
+function hero(it) {
+  const s = it.s, c = HEX[it.col];
+  const stats = [[`${pct(s)}<em>%</em>`, 'Context used'], it.b.asks_total ? [`${it.b.asks_done}<em>/${it.b.asks_total}</em>`, 'Asks done'] : [`${s.steps}`, 'Steps'], [ago(it.t), 'Last active']];
+  return `<div class="hero" style="--c:${c}">
+    <div class="hero__in">
+      <div class="hero__viz">${orbHtml(it, true)}</div>
+      <div class="hero__body">
+        <span class="hero__badge">${it.col === 'working' ? '<i class="dot dot--live" style="--c:' + c + '"></i>' : ''}${BADGE[it.col]}</span>
+        <div class="hero__proj">${esc(s.projectName)}${s.team?.n ? ` · ${s.team.n} agents` : ''}</div>
+        <div class="hero__t">${esc(task(it))}</div>
+        <div class="hero__stats">${stats.map(([v, l]) => `<div class="hero__stat"><b>${v}</b><span>${l}</span></div>`).join('')}</div>
+        <div class="hero__now"><p>${esc(clip(nowLine(it), 200))}</p>${it.col === 'working' ? `<div class="wave">${Array.from({ length: 16 }, (_, i) => `<i style="height:${6 + ((i * 7) % 15)}px;animation-delay:${(i % 5) * 0.12}s"></i>`).join('')}<span>LIVE</span></div>` : ''}</div>
+      </div>
+    </div>
+    <div class="hero__foot">${it.col === 'needs' ? `<span class="need">✋ ${esc(clip(askLine(it), 110))}</span>` : '<span style="flex:1"></span>'}<button data-open="${s.id}">Details</button><button data-focus="${s.id}">Open in Devin</button></div>
   </div>`;
-  const deps = (b.dependencies || []).length ? `<div class="sec"><div class="sec__h">Depends on</div><ul style="list-style:none;margin:0;padding:12px;border-radius:14px;background:rgba(0,0,0,.22);border:1px solid var(--line);display:grid;gap:10px">${b.dependencies.map((d) => `
-      <li class="dep dep--${esc(d.state)}"><span class="dep__ic"></span><span>${esc(d.what)}${d.detail ? `<small>${esc(d.detail)}</small>` : ''}</span><span class="dep__on">${esc(ON[d.on] || '')}</span></li>`).join('')}</ul></div>` : '';
-  const need = col === 'needs' ? `<div class="sec"><div class="sec__h">Needs you</div>${needBox(s, b)}</div>` : '';
-  const x = state.ctx;
-  const xray = `<div class="sec"><div class="sec__h">Context window <small>${x ? `estimated split · ${x.turnsSinceCompact} turns since last compaction` : 'loading…'}</small></div>
-    <div class="xbig">${fmtK(s.ctx)}<small>of ${fmtK(s.ctxWindow)} · ${Math.round((100 * s.ctx) / (s.ctxWindow || 1))}% used</small></div>
-    ${x ? `<div class="xbar" style="margin-top:12px">${x.parts.map((p) => `<i style="width:${(100 * p.tokens) / (x.window || 1)}%;background:${XCOL[p.key] || '#888'}" title="${esc(p.label)} · ${fmtK(p.tokens)}"></i>`).join('')}</div>
-      <div class="xlist">${x.parts.map((p) => `<div class="xrow"><i style="background:${XCOL[p.key] || '#888'}"></i><span>${esc(p.label)}</span><b>${fmtK(p.tokens)}</b><span>${x.used ? Math.round((100 * p.tokens) / x.used) : 0}%</span></div>`).join('')}</div>
-      ${x.heavy.length ? `<div class="sec__h" style="margin-top:18px">Biggest single items</div><div class="heavy">${x.heavy.filter((h) => h.tokens > 200).slice(0, 6).map((h) => `<div><span title="${esc(h.label)}">${esc(clip(h.label, 70))}</span><b>${fmtK(h.tokens)}</b></div>`).join('')}</div>` : ''}
-      <div class="note">The total is exact (from Claude's last reply). The split is estimated from the transcript; "System, tools &amp; memory" is what's left (system prompt, tool definitions, CLAUDE.md, memory).${x.lastCompact ? ` Last compaction (${esc(x.lastCompact.trigger)}): ${fmtK(x.lastCompact.pre)} → ${fmtK(x.lastCompact.post)}.` : ''}</div>` : ''}
-  </div>`;
-  const asks = (full.asks || []).length ? `<div class="sec"><div class="sec__h">What you asked</div><div class="asks">${full.asks.slice(-6).reverse().map((a) => `
-      <div class="askr"><i class="dot" style="--c:${{ done: 'var(--done)', working: 'var(--working)', needs_you: 'var(--needs)', failed: 'var(--stuck)' }[a.status] || 'var(--faint)'}"></i><div>${esc(clip(a.ask, 160))}<small>${esc(a.status)}${a.result ? ' · ' + esc(clip(a.result, 160)) : ''}</small></div></div>`).join('')}</div></div>` : '';
-  const probs = (full.failing || []).filter((f) => f.state !== 'fixed').length ? `<div class="sec"><div class="sec__h">Problems</div>${full.failing.filter((f) => f.state !== 'fixed').map((f) => `<div class="prob">${esc(f.what)}<small>${esc(f.why)} · ${esc(f.state)}</small></div>`).join('')}</div>` : '';
-  const review = col === 'done' && b.review ? `<div class="sec"><div class="sec__h">Check before trusting it</div><div class="jtxt">${esc(b.review)}</div></div>` : '';
+}
+const acard = (it) => `<button class="acard ${it.s.id === state.sel ? 'is-sel' : ''}" data-sel="${it.s.id}"><div class="screen">${orbHtml(it)}<span class="tag" style="--c:${HEX[it.col]}">${BADGE[it.col]}</span></div>
+  <div class="acard__b"><div class="acard__p"><span>${esc(it.s.projectName)}</span><span>${ago(it.t)}</span></div><div class="acard__t">${esc(task(it))}</div></div></button>`;
+
+function railHtml(it) {
+  const sid = it.s.id, mv = state.moves[sid], x = state.ctx[sid], deps = it.b.dependencies || [];
+  const trace = mv ? mv.filter((m) => m.intent).slice(-7).reverse().map((m, i) => `<div class="tr ${i === 0 ? 'tr--first' : ''} ${m.fails ? 'tr--bad' : ''}"><time>${hhmm(m.t0)}</time><i style="--c:${i === 0 ? HEX[it.col] : ''}"></i><span>${esc(clip(m.intent, 110))}</span></div>`).join('') : '<div class="note">Loading…</div>';
+  const ctx = x ? `<div class="ctxbar">${x.parts.map((p) => `<i style="width:${(100 * p.tokens) / (x.window || 1)}%;background:${XCOL[p.key] || '#ccc'}"></i>`).join('')}</div>
+    <div class="ctxlist">${x.parts.slice(0, 5).map((p) => `<div><i style="background:${XCOL[p.key] || '#ccc'}"></i><span>${esc(p.label)}</span><b>${fmtK(p.tokens)}</b></div>`).join('')}</div>` : '';
+  return `<div class="card rcard"><div class="h2">Activity</div><div class="trace">${trace}</div></div>
+    <div class="card rcard"><div class="h2">Context</div><div class="big">${fmtK(it.s.ctx)}<small>of ${fmtK(it.s.ctxWindow)} · ${pct(it.s)}%</small></div>${ctx}</div>
+    ${deps.length ? `<div class="card rcard"><div class="h2">Depends on <small>${deps.filter((d) => d.state !== 'met').length} open</small></div><div class="deplist" style="margin-top:12px">${deps.slice(0, 4).map(depHtml).join('')}</div></div>` : ''}`;
+}
+const loading = new Set();
+async function loadSide(sid) {
+  const s = state.sessions.get(sid);
+  if (!s || loading.has(sid)) return;
+  const key = `${s.steps}`;
+  const need = [];
+  if (state.moves[sid + ':k'] !== key) need.push(api(`/api/sessions/${sid}`).then((d) => { state.moves[sid] = d.moves || []; state.moves[sid + ':k'] = key; }));
+  if (!state.ctx[sid] || state.ctx[sid].used !== s.ctx) need.push(api(`/api/sessions/${sid}/context`).then((d) => { state.ctx[sid] = d; }));
+  if (!need.length) return;
+  loading.add(sid);
+  await Promise.allSettled(need);
+  loading.delete(sid);
+  const it = items().find((x) => x.s.id === sid);
+  if (state.view === 'agents' && state.sel === sid && it && $('#rail')) $('#rail').innerHTML = railHtml(it);
+}
+
+// ---------------------------------------------------------------- details sheet
+const depHtml = (d) => `<div class="dep dep--${esc(d.state)}"><span class="dep__i">${d.state === 'met' ? '✓' : d.state === 'blocked' ? '!' : ''}</span><span>${esc(d.what)}${d.detail ? `<small>${esc(d.detail)}</small>` : ''}</span><span class="dep__on">${esc(ON[d.on] || '')}</span></div>`;
+async function openSheet(sid) {
+  state.sheet = sid; state.depsOpen = false;
+  $('#sheet').hidden = false;
+  drawSheet();
+  const [b] = await Promise.allSettled([api(`/api/sessions/${sid}/brief`), loadSide(sid)]);
+  if (state.sheet !== sid) return;
+  state.brief[sid] = b.status === 'fulfilled' ? b.value : {};
+  drawSheet();
+}
+function closeSheet() { state.sheet = null; $('#sheet').hidden = true; if (location.hash.startsWith('#/s/')) history.replaceState(null, '', '#/' + (state.view === 'home' ? '' : state.view)); }
+function drawSheet() {
+  const sid = state.sheet, s = state.sessions.get(sid), el = $('#sheetPanel');
+  if (!s) { el.innerHTML = `<div class="s__top"><button class="s__x" data-close>✕</button></div><div class="empty">Session not found.</div>`; return; }
+  const it = items().find((x) => x.s.id === sid) || { col: 'stuck', s, b: s.brief || {}, t: s.updatedAt };
+  const full = state.brief[sid]?.brief || {}, b = { ...it.b, ...full };
+  const c = it.col;
+  const deps = b.dependencies || [], open = deps.filter((d) => d.state !== 'met'), mine = open.filter((d) => d.on === 'you').length;
+  const n = b.needs_you, fork = Date.now() - (s.updatedAt || 0) < 60 * 60e3;
+  const ask = c === 'needs' ? (s.attention?.kind === 'permission'
+    ? `<div class="sec"><div class="ask-box"><div class="ask-box__q">🔒 Waiting for your permission</div><div class="ask-box__w">${esc(s.attention.text || '')}</div><div class="opts"><button data-focus="${sid}">Open in Devin to approve</button></div></div></div>`
+    : n ? `<div class="sec"><div class="ask-box"><div class="ask-box__q">${esc(n.ask)}</div>${n.why ? `<div class="ask-box__w">${esc(n.why)}</div>` : ''}
+      ${(n.options || []).length ? `<div class="opts">${n.options.slice(0, 4).map((o) => `<button data-opt="${esc(o)}">${esc(clip(o, 80))}</button>`).join('')}</div>` : ''}
+      <div class="reply"><textarea rows="1" data-reply="${sid}" placeholder="Your answer…">${esc(state.drafts[sid] || '')}</textarea><button class="send" data-send="${sid}" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2.5-6.5z"/></svg></button></div>
+      ${fork ? '<div class="note">This goes to a copy of the session, so the tab open in Devin is never disturbed.</div>' : ''}</div></div>` : '') : '';
+  const x = state.ctx[sid];
   el.innerHTML = `
-    <div class="d__top"><span class="proj"><i class="dot ${s.status === 'running' ? 'dot--pulse' : ''}" style="--c:${TONE[col]}"></i>${esc(s.projectName)}</span><span>· ${ago(s.updatedAt)} ago</span>${s.team?.n ? `<span>· ${s.team.n} agents</span>` : ''}<button class="d__close" data-close aria-label="Close">✕</button></div>
-    <div class="d__title">${esc(task)}</div>
-    ${!state.detail ? '<div class="d__status" style="color:var(--dim)">Loading…</div>' : ''}
-    ${need}
-    <div class="sec"><div class="sec__h">The path</div>${journey}</div>
-    ${deps}${review}${xray}${asks}${probs}
-    <div class="actions">
-      <button class="btn" data-focus="${s.id}">Open in Devin</button>
-      <button class="btn btn--ghost" data-brief="${s.id}">Refresh summary</button>
-      <a class="btn btn--ghost" href="/classic#/s/${s.id}/steps">Steps</a>
-      ${s.team?.n ? `<a class="btn btn--ghost" href="/classic#/s/${s.id}/team">Team</a>` : ''}
-      ${s.cwd ? `<a class="btn btn--ghost" href="/classic#/r/${encodeURIComponent(s.cwd)}">Repo map</a>` : ''}
+    <div class="s__top">${avatar(s.projectName)}<div><div style="font-weight:700">${esc(s.projectName)}</div><div style="font-size:12.5px;color:var(--dim)">${ago(it.t)} ago${s.team?.n ? ` · ${s.team.n} agents` : ''} · ${fmt$(s.cost)}</div></div><button class="s__x" data-close aria-label="Close">✕</button></div>
+    <div class="s__t">${esc(task(it))}</div>
+    <div style="margin-top:10px"><span class="tag ${COL[c]}">${LABEL[c]}</span></div>
+    ${ask}
+    <div class="sec"><div class="sec__h">The path</div><div class="path">
+      <div class="pstop ${COL[c]}"><span class="pstop__d"></span><div><div class="pstop__k">Now</div><div class="pstop__v">${esc(nowLine({ ...it, b }))}</div></div></div>
+      ${b.goal ? `<div class="pstop" style="--c:var(--violet);--s:var(--violet-soft)"><span class="pstop__d"></span><div><div class="pstop__k">End goal</div><div class="pstop__v">${esc(b.goal)}</div></div></div>` : ''}
+      <div class="pstop pstop--then" style="--c:var(--faint);--s:#f0eef7"><span class="pstop__d"></span><div><div class="pstop__k">After that</div><div class="pstop__v">${b.after_goal ? esc(b.after_goal) + (b.after_agreed === false ? ' <i>· Vesper’s guess</i>' : '') : b.next ? esc(b.next) : '<i>Nothing planned yet</i>'}</div></div></div>
+    </div></div>
+    ${deps.length ? `<div class="sec"><button class="deps-toggle ${state.depsOpen ? 'is-open' : ''}" data-deps>⛓ ${open.length ? `<b>${open.length}</b> open` : 'All met'}${mine ? ` · ${mine} on you` : ''} · ${deps.length} dependencies <span class="chev">⌄</span></button>
+      <div class="collapse ${state.depsOpen ? 'is-open' : ''}" id="depsBody"><div><div class="deplist">${deps.map(depHtml).join('')}</div></div></div></div>` : ''}
+    ${c === 'done' && b.review ? `<div class="sec"><div class="sec__h">Check before trusting it</div><div class="pstop__v">${esc(b.review)}</div></div>` : ''}
+    <div class="sec"><div class="sec__h">Context <small>${x ? 'split is estimated' : ''}</small></div><div class="big" style="margin-top:0">${fmtK(s.ctx)}<small>of ${fmtK(s.ctxWindow)} · ${pct(s)}% used</small></div>
+      ${x ? `<div class="ctxbar">${x.parts.map((p) => `<i style="width:${(100 * p.tokens) / (x.window || 1)}%;background:${XCOL[p.key] || '#ccc'}"></i>`).join('')}</div><div class="ctxlist">${x.parts.slice(0, 6).map((p) => `<div><i style="background:${XCOL[p.key] || '#ccc'}"></i><span>${esc(p.label)}</span><b>${fmtK(p.tokens)}</b></div>`).join('')}</div>` : ''}</div>
+    ${(full.asks || []).length ? `<div class="sec"><div class="sec__h">What you asked</div><div class="asked">${full.asks.slice(-5).reverse().map((a) => `<div><i class="dot" style="--c:${{ done: 'var(--done)', working: 'var(--working)', needs_you: 'var(--needs)', failed: 'var(--stuck)' }[a.status] || 'var(--faint)'}"></i><span>${esc(clip(a.ask, 140))}<small>${esc(a.status.replace('_', ' '))}${a.result ? ' · ' + esc(clip(a.result, 140)) : ''}</small></span></div>`).join('')}</div></div>` : ''}
+    <div class="s__actions">
+      <button class="btn" data-focus="${sid}">Open in Devin</button>
+      ${c === 'done' ? `<button class="btn btn--ghost" data-reviewed="${sid}">✓ Mark reviewed</button>` : ''}
+      <button class="btn btn--ghost" data-brief="${sid}">Refresh</button>
+      <a class="btn btn--ghost" href="/classic#/s/${sid}/steps">All steps ↗</a>
     </div>`;
 }
+
+// ---------------------------------------------------------------- ask vesper
+const CHIPS = ['What needs me?', 'What’s running right now?', 'Summarize today', 'Which agent is low on context?', 'What is blocked on me?'];
+function renderAsk() {
+  const chat = $('#chat');
+  if (!state.chat.length) {
+    chat.innerHTML = `<div class="chat__empty">${mascot(state.thinking ? 'thinking' : '')}<h1>How can I <em>help you</em><br/>today?</h1><p>Ask about any agent: Hindi, Hinglish or English.</p></div>`;
+  } else {
+    chat.innerHTML = state.chat.map((m) => m.role === 'me'
+      ? `<div class="msg msg--me"><div class="bubble">${esc(m.text)}</div></div>`
+      : `<div class="msg"><div class="msg__av">${MASCOT}</div><div class="bubble">${fmtAnswer(m.text)}${(m.refs || []).length ? `<div class="refs">${m.refs.map((id) => { const s = state.sessions.get(id); return s ? `<button data-open="${id}">${esc(s.projectName)} · ${esc(clip(s.brief?.task || s.title, 34))} →</button>` : ''; }).join('')}</div>` : ''}${m.err ? '<small>Couldn’t reach the model. Try again.</small>' : ''}</div></div>`).join('')
+      + (state.thinking ? `<div class="msg"><div class="msg__av">${MASCOT}</div><div class="bubble"><span class="typing"><i></i><i></i><i></i></span></div></div>` : '');
+    requestAnimationFrame(() => { $('.main').scrollTop = 1e9; window.scrollTo(0, 1e9); });
+  }
+  $('#askChips').innerHTML = CHIPS.map((c) => `<button type="button" data-chip="${esc(c)}">${esc(c)}</button>`).join('');
+}
+function fmtAnswer(t) {
+  const lines = esc(t).split('\n'), out = [];
+  let ul = [];
+  const flush = () => { if (ul.length) { out.push(`<ul>${ul.map((l) => `<li>${l}</li>`).join('')}</ul>`); ul = []; } };
+  for (const l of lines) { const m = l.match(/^\s*[-•*]\s+(.*)/); if (m) ul.push(m[1]); else { flush(); if (l.trim()) out.push(l); } }
+  flush();
+  return out.join('\n').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+}
+async function askVesper(q) {
+  q = q.trim();
+  if (!q || state.thinking) return;
+  const history = state.chat.slice(-6).map((m) => ({ role: m.role === 'me' ? 'user' : 'vesper', text: m.text }));
+  state.chat.push({ role: 'me', text: q }); state.thinking = true; renderAsk();
+  try {
+    const a = await api('/api/vesper/ask', { method: 'POST', body: JSON.stringify({ q, history }) });
+    state.chat.push({ role: 'vesper', text: a.answer, refs: a.session_ids });
+    if (a.action !== 'none' && a.session_ids?.[0]) { openSheet(a.session_ids[0]); if (a.action === 'focus') focusEditor(a.session_ids[0]); }
+  } catch (e) { state.chat.push({ role: 'vesper', text: e.message, err: true }); }
+  state.thinking = false;
+  state.chat = state.chat.slice(-40);
+  localStorage.setItem('vesper.chat', JSON.stringify(state.chat));
+  renderAsk();
+}
+$('#composer').addEventListener('submit', (ev) => { ev.preventDefault(); const t = $('#askInput'); const q = t.value; t.value = ''; t.style.height = ''; askVesper(q); });
+$('#askInput').addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); $('#composer').requestSubmit(); } });
+$('#askInput').addEventListener('input', (ev) => { const t = ev.target; t.style.height = 'auto'; t.style.height = Math.min(140, t.scrollHeight) + 'px'; });
 
 // ---------------------------------------------------------------- actions
 async function replyTo(sid, text) {
   const s = state.sessions.get(sid);
   if (!text.trim() || !s) return;
-  const fork = Date.now() - (s.updatedAt || 0) < 60 * 60e3; // probably open in your editor: answer in a copy
+  const fork = Date.now() - (s.updatedAt || 0) < 60 * 60e3;
   try {
     await api(`/api/sessions/${sid}/command`, { method: 'POST', body: JSON.stringify({ prompt: text, mode: 'build', fork }) });
     delete state.drafts[sid];
-    say({ kind: 'sent', title: 'Sent', text: fork ? 'It continues in a copy of the session. Your Devin tab keeps the original.' : 'Sent to the session.', tone: 'var(--done)' });
-  } catch (e) { say({ kind: 'error', title: 'Could not send', text: e.message, tone: 'var(--stuck)' }); }
+    toast({ title: 'Sent', text: fork ? 'It continues in a copy; your Devin tab is untouched.' : 'Sent to the session.', tone: 'var(--done)' });
+  } catch (e) { toast({ title: 'Could not send', text: e.message, tone: 'var(--stuck)' }); }
 }
 async function focusEditor(sid) {
   const s = state.sessions.get(sid);
   if (!s?.cwd) return;
-  try { await api('/api/focus', { method: 'POST', body: JSON.stringify({ cwd: s.cwd }) }); }
-  catch (e) { say({ title: 'Could not open Devin', text: e.message, tone: 'var(--stuck)' }); }
+  try { await api('/api/focus', { method: 'POST', body: JSON.stringify({ cwd: s.cwd }) }); toast({ title: 'Opening Devin', text: s.projectName, tone: 'var(--violet)' }); }
+  catch (e) { toast({ title: 'Could not open Devin', text: e.message, tone: 'var(--stuck)' }); }
+}
+function toast({ title, text, sid, tone = 'var(--violet)' }) {
+  const el = document.createElement('div');
+  el.className = 'toast'; el.style.setProperty('--c', tone);
+  if (sid) el.dataset.open = sid;
+  el.innerHTML = `<img src="/static/brand/mascot.svg" alt="" /><div><div class="toast__k">${esc(title)}</div><div class="toast__t">${esc(clip(text, 200))}</div></div><button class="toast__x" data-toast-x>✕</button>`;
+  $('#toasts').prepend(el);
+  while ($('#toasts').children.length > 3) $('#toasts').lastChild.remove();
+  setTimeout(() => el.remove(), sid ? 12000 : 5000);
+  const m = $('#homeMascot'); if (m) { m.classList.add('is-needs'); setTimeout(() => m.classList.remove('is-needs'), 3000); }
 }
 
 document.addEventListener('click', async (ev) => {
   const t = ev.target;
-  const dep = t.closest('[data-deps]');
-  if (dep) {
-    ev.stopPropagation();
-    const id = dep.dataset.deps, open = !state.deps.has(id);
-    open ? state.deps.add(id) : state.deps.delete(id);
-    dep.classList.toggle('is-open', open);
-    $(`[data-deps-body="${id}"]`)?.classList.toggle('is-open', open);
-    return;
-  }
-  const opt = t.closest('[data-opt]');
-  if (opt) { ev.stopPropagation(); const ta = opt.closest('.need')?.querySelector('textarea'); if (ta) { ta.value = opt.dataset.opt; state.drafts[ta.dataset.reply] = ta.value; ta.focus(); } return; }
-  const send = t.closest('[data-send]');
-  if (send) { ev.stopPropagation(); const ta = send.parentElement.querySelector('textarea'); send.disabled = true; await replyTo(send.dataset.send, ta.value); send.disabled = false; ta.value = ''; ta.blur(); schedule(); return; }
-  const fo = t.closest('[data-focus]');
-  if (fo) { ev.stopPropagation(); focusEditor(fo.dataset.focus); return; }
-  const rv = t.closest('[data-reviewed]');
-  if (rv) { ev.stopPropagation(); await api(`/api/sessions/${rv.dataset.reviewed}/reviewed`, { method: 'POST' }).catch(() => {}); return; }
-  const br = t.closest('[data-brief]');
-  if (br) { br.disabled = true; br.textContent = 'Updating…'; try { await api(`/api/sessions/${br.dataset.brief}/brief`, { method: 'POST' }); } catch (e) { say({ title: 'Summary failed', text: e.message, tone: 'var(--stuck)' }); } openDrawer(br.dataset.brief); return; }
-  if (t.closest('[data-stuck]')) { state.showStuck = !state.showStuck; render(); return; }
-  if (t.closest('[data-close]')) { closeDrawer(); return; }
-  const sx = t.closest('[data-say-x]');
-  if (sx) { sx.closest('.say')?.remove(); return; }
-  if (t.closest('textarea, input, a, button')) return;
-  const href = t.closest('[data-href]');
-  if (href) { location.href = href.dataset.href; return; }
-  const op = t.closest('[data-open]');
-  if (op) location.hash = '#/s/' + op.dataset.open;
+  const on = (sel) => t.closest(sel);
+  if (on('[data-toast-x]')) { ev.stopPropagation(); on('.toast').remove(); return; }
+  if (on('[data-close]')) { closeSheet(); return; }
+  if (on('[data-deps]')) { state.depsOpen = !state.depsOpen; on('[data-deps]').classList.toggle('is-open', state.depsOpen); $('#depsBody')?.classList.toggle('is-open', state.depsOpen); return; }
+  const opt = on('[data-opt]'); if (opt) { const ta = $('[data-reply]'); if (ta) { ta.value = opt.dataset.opt; state.drafts[ta.dataset.reply] = ta.value; ta.focus(); } return; }
+  const send = on('[data-send]'); if (send) { const ta = $(`[data-reply="${send.dataset.send}"]`); send.disabled = true; await replyTo(send.dataset.send, ta.value); send.disabled = false; ta.value = ''; return; }
+  const fo = on('[data-focus]'); if (fo) { ev.stopPropagation(); focusEditor(fo.dataset.focus); return; }
+  const rv = on('[data-reviewed]'); if (rv) { await api(`/api/sessions/${rv.dataset.reviewed}/reviewed`, { method: 'POST' }).catch(() => {}); closeSheet(); return; }
+  const br = on('[data-brief]'); if (br) { br.disabled = true; br.textContent = 'Refreshing…'; try { await api(`/api/sessions/${br.dataset.brief}/brief`, { method: 'POST' }); } catch (e) { toast({ title: 'Refresh failed', text: e.message, tone: 'var(--stuck)' }); } openSheet(br.dataset.brief); return; }
+  const fl = on('[data-filter]'); if (fl) { state.filter = fl.dataset.filter; state.sel = null; renderAgents(); return; }
+  const sl = on('[data-sel]'); if (sl) { state.sel = sl.dataset.sel; renderAgents(); $('.main').scrollTo({ top: 0, behavior: 'smooth' }); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  const ch = on('[data-chip]'); if (ch) { askVesper(ch.dataset.chip); return; }
+  if (on('#homeMascot')) { location.hash = '#/ask'; return; }
+  const op = on('[data-open]'); if (op) { location.hash = '#/s/' + op.dataset.open; return; }
 });
 document.addEventListener('input', (ev) => { const ta = ev.target.closest?.('[data-reply]'); if (ta) state.drafts[ta.dataset.reply] = ta.value; });
-document.addEventListener('focusout', () => setTimeout(() => { if (state.pending) render(); }, 150));
 document.addEventListener('keydown', (ev) => {
-  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') { ev.preventDefault(); $('#ask').focus(); $('#ask').select(); }
-  if (ev.key === 'Escape') { if (document.activeElement === $('#ask')) closeAsk(); else if (state.open) closeDrawer(); }
+  if (ev.key === 'Escape' && state.sheet) closeSheet();
+  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k') { ev.preventDefault(); location.hash = '#/ask'; setTimeout(() => $('#askInput').focus(), 50); }
 });
 
-// ---------------------------------------------------------------- route
+// new task
+$('#newTask').addEventListener('click', () => {
+  const cwds = [...new Map([...state.sessions.values()].filter((s) => s.cwd && !s.headless).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map((s) => [s.cwd, s.projectName])).entries()].slice(0, 30);
+  $('#newCwd').innerHTML = cwds.map(([c, n]) => `<option value="${esc(c)}">${esc(n)} · ${esc(c.replace(/^\/Users\/[^/]+/, '~'))}</option>`).join('');
+  $('#newPrompt').value = '';
+  $('#newDlg').showModal();
+});
+$('#newForm').addEventListener('submit', async (ev) => {
+  if (ev.submitter?.value !== 'go') return;
+  const prompt = $('#newPrompt').value.trim();
+  if (!prompt) { ev.preventDefault(); $('#newPrompt').focus(); return; }
+  try { await api('/api/projects/command', { method: 'POST', body: JSON.stringify({ cwd: $('#newCwd').value, prompt, mode: 'build' }) }); toast({ title: 'Agent started', text: clip(prompt, 120), tone: 'var(--done)' }); }
+  catch (e) { toast({ title: 'Could not start', text: e.message, tone: 'var(--stuck)' }); }
+});
+
+// ---------------------------------------------------------------- frame + route
+function renderSide() {
+  const all = items(), c = (k) => all.filter((x) => x.col === k).length;
+  $('#pills').innerHTML = `<span title="Needs you" style="color:var(--needs)">✋ ${c('needs')}</span><span title="Working" style="color:var(--working)">● ${c('working')}</span><span title="To review" style="color:var(--done)">✓ ${c('done')}</span>`;
+  const byProj = new Map();
+  for (const it of all) { const p = byProj.get(it.s.projectName) || { n: 0, col: it.col, id: it.s.id }; p.n++; if (it.col === 'needs') p.col = 'needs'; byProj.set(it.s.projectName, p); }
+  $('#projects').innerHTML = [...byProj.entries()].map(([name, p]) => `<button class="proj-row" data-open="${p.id}"><i class="dot" style="--c:${HEX[p.col]}"></i>${esc(name)}<small>${p.n}</small></button>`).join('');
+  $('#tabNeeds').textContent = c('needs') || '';
+  document.title = c('needs') ? `(${c('needs')}) Vesper` : 'Vesper';
+}
+function renderView() {
+  renderSide();
+  if (state.view === 'home') renderHome();
+  else if (state.view === 'agents') renderAgents();
+  else if (state.view === 'ask') renderAsk();
+}
 function route() {
-  const m = location.hash.match(/^#\/s\/([\w-]+)/);
-  if (m) { if (state.open !== m[1]) openDrawer(m[1]); } else if (state.open) closeDrawer();
+  const h = location.hash || '#/';
+  const s = h.match(/^#\/s\/([\w-]+)/);
+  if (s) { if (state.sheet !== s[1]) openSheet(s[1]); if (!document.querySelector('.view:not([hidden])')?.innerHTML) show(state.view); return; }
+  if (state.sheet) { state.sheet = null; $('#sheet').hidden = true; }
+  const [, v, q] = h.match(/^#\/(\w*)\??(\w*)/) || [];
+  if (v === 'agents' && q) { state.filter = q; state.sel = null; }
+  show(v === 'agents' || v === 'ask' ? v : 'home');
+  if (v === 'needs') setTimeout(() => $('#queue')?.scrollIntoView({ behavior: 'smooth' }), 60);
+}
+function show(v) {
+  state.view = v;
+  for (const id of ['home', 'agents', 'ask']) $('#view-' + id).hidden = id !== v;
+  for (const a of document.querySelectorAll('[data-v]')) a.classList.toggle('is-on', a.dataset.v === v || (v === 'home' && a.dataset.v === 'needs' && location.hash === '#/needs' ? false : false) || a.dataset.v === v);
+  renderView();
 }
 window.addEventListener('hashchange', route);
 
-// ---------------------------------------------------------------- ask bar (typed commands now; voice later)
-let askSel = 0, askOpts = [];
-const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-function askMatches(q) {
-  const verb = /^(open|show|focus|go to|khol|kholo|dikha)\s+/i.exec(q);
-  const query = norm(verb ? q.slice(verb[0].length) : q).replace(/\b(wala|vala|one|ka|ki|session)\b/g, '').trim();
-  const words = query.split(' ').filter(Boolean);
-  const scored = [];
-  for (const it of items()) {
-    if (it.kind !== 's') continue;
-    const { s, b } = it, hay = norm(`${s.projectName} ${s.projectName.replace(/-/g, '')} ${b?.task || ''} ${s.title || ''} ${b?.goal || ''}`);
-    const proj = norm(s.projectName);
-    let score = 0;
-    for (const w of words) { if (proj.startsWith(w) || proj.replace(/ /g, '').startsWith(w)) score += 6; else if (proj.includes(w)) score += 4; else if (hay.includes(w)) score += 1; else score -= 2; }
-    if (words.length && score > 0) scored.push({ score: score + (it.col === 'needs' ? 1 : it.col === 'working' ? 0.5 : 0), it, focus: !!verb && /open|focus|khol/i.test(verb[0]) });
-  }
-  scored.sort((a, b) => b.score - a.score || b.it.t - a.it.t);
-  const out = scored.slice(0, 6).map((x) => ({ label: `<b>${esc(x.it.s.projectName)}</b> · ${esc(clip(x.it.b?.task || x.it.s.title, 60))}`, hint: x.focus ? 'open + focus Devin' : x.it.col, run: () => { location.hash = '#/s/' + x.it.s.id; if (x.focus) focusEditor(x.it.s.id); } }));
-  if (/need|waiting|me$|mujhe|kya chahiye/i.test(q) || !q.trim()) {
-    const n = items().filter((x) => x.col === 'needs');
-    out.unshift({ label: `<b>What needs me</b> · ${n.length} ${n.length === 1 ? 'thing' : 'things'}`, hint: 'show', run: () => { document.getElementById('laneNeeds').scrollIntoView({ behavior: 'smooth' }); speakNeeds(); } });
-  }
-  return out;
-}
-function drawAsk() {
-  const m = $('#askMenu');
-  if (!askOpts.length) { m.hidden = true; return; }
-  m.hidden = false;
-  m.innerHTML = askOpts.map((o, i) => `<button class="ask__opt ${i === askSel ? 'is-on' : ''}" data-ask="${i}">${o.label}<small>${esc(o.hint || '')}</small></button>`).join('');
-}
-function closeAsk() { $('#askMenu').hidden = true; $('#ask').blur(); }
-$('#ask').addEventListener('input', () => { askSel = 0; askOpts = askMatches($('#ask').value); drawAsk(); });
-$('#ask').addEventListener('focus', () => { askOpts = askMatches($('#ask').value); drawAsk(); });
-$('#ask').addEventListener('blur', () => setTimeout(() => { $('#askMenu').hidden = true; }, 160));
-$('#ask').addEventListener('keydown', (ev) => {
-  if (ev.key === 'ArrowDown') { askSel = Math.min(askOpts.length - 1, askSel + 1); drawAsk(); ev.preventDefault(); }
-  else if (ev.key === 'ArrowUp') { askSel = Math.max(0, askSel - 1); drawAsk(); ev.preventDefault(); }
-  else if (ev.key === 'Enter' && askOpts[askSel]) { askOpts[askSel].run(); $('#ask').value = ''; closeAsk(); }
-});
-$('#askMenu').addEventListener('mousedown', (ev) => { const b = ev.target.closest('[data-ask]'); if (b) { ev.preventDefault(); askOpts[+b.dataset.ask].run(); $('#ask').value = ''; closeAsk(); } });
+let raf = 0, lastFull = 0;
+const schedule = () => {
+  if (raf) return;
+  raf = requestAnimationFrame(() => {
+    raf = 0;
+    if (document.activeElement?.matches?.('textarea, select') && state.view !== 'ask') return; // don't yank a half-typed answer
+    renderSide();
+    if (state.view !== 'ask') renderView();
+    if (state.sheet && Date.now() - lastFull > 4000) { lastFull = Date.now(); const s = state.sessions.get(state.sheet); if (s?.brief?.t && s.brief.t !== state.brief[state.sheet]?.t) openSheet(state.sheet); }
+  });
+};
 
-function speakNeeds() {
-  const n = items().filter((x) => x.col === 'needs' && x.kind === 's');
-  if (!n.length) { say({ title: 'All clear', text: 'Nothing needs you right now.', tone: 'var(--done)' }); return; }
-  for (const it of n.slice(0, 3)) say({ title: it.s.projectName, text: it.s.attention?.text || it.b?.needs_you?.ask || it.b?.headline || 'Waiting for you', sid: it.s.id, tone: 'var(--needs)' });
-}
-
-// ---------------------------------------------------------------- Vesper speaks
-function say({ title, text, sid, tone = 'var(--violet)', sub = '' }) {
-  const box = $('#says');
-  const el = document.createElement('div');
-  el.className = 'say';
-  el.style.setProperty('--c', tone);
-  el.innerHTML = `<img src="/static/brand/vesper.svg" alt="" /><div><div class="say__k">${esc(title)}</div><div class="say__t">${esc(clip(text, 220))}</div>${sub ? `<div class="say__s">${esc(sub)}</div>` : ''}${sid ? `<button class="pill say__go" data-open="${sid}">View →</button>` : ''}</div><button class="say__x" data-say-x aria-label="Dismiss">✕</button>`;
-  box.appendChild(el);
-  while (box.children.length > 3) box.firstChild.remove();
-  setTimeout(() => el.remove(), sid ? 14000 : 6000);
-  glow(tone);
-  orb.ping();
-}
-function glow(tone) {
-  const e = $('#edge');
-  e.style.setProperty('--tone', tone);
-  e.classList.remove('is-on'); void e.offsetWidth; e.classList.add('is-on');
-}
-function onAttention(msg) {
-  const tone = { needs_you: 'var(--needs)', permission: 'var(--needs)', done: 'var(--done)', failed: 'var(--stuck)', mission: 'var(--violet)' }[msg.kind] || 'var(--violet)';
-  say({ title: `${msg.project || 'Vesper'} · ${msg.title}`, text: msg.text || '', sub: msg.sessionTitle || '', sid: msg.sessionId, tone });
-}
-
-// ---------------------------------------------------------------- the orb (liquid, alive)
-const orb = (() => {
-  const cv = $('#orb'), g = cv.getContext('2d'), W = cv.width, H = cv.height, R = W * 0.34;
-  let t = 0, energy = 0, mood = 'idle';
-  const pts = 72;
-  const shape = (k) => {
-    const amp = (mood === 'alert' ? 0.05 : mood === 'busy' ? 0.035 : 0.022) + energy * 0.08;
-    const a = (k / pts) * Math.PI * 2;
-    return R * (1 + amp * Math.sin(3 * a + t * 1.3) + amp * 0.7 * Math.sin(5 * a - t * 1.7) + amp * 0.4 * Math.sin(2 * a + t * 0.6));
-  };
-  function path() {
-    g.beginPath();
-    for (let k = 0; k <= pts; k++) {
-      const a = (k / pts) * Math.PI * 2, r = shape(k), x = W / 2 + r * Math.cos(a), y = H / 2 + r * Math.sin(a);
-      k ? g.lineTo(x, y) : g.moveTo(x, y);
-    }
-    g.closePath();
-  }
-  function blob(x, y, r, c) { const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, c); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, W, H); }
-  function frame() {
-    t += mood === 'busy' ? 0.022 : 0.014;
-    energy *= 0.96;
-    g.clearRect(0, 0, W, H);
-    // halo
-    blob(W / 2, H / 2, R * 1.75, `rgba(155,132,255,${0.18 + energy * 0.3})`);
-    blob(W / 2, H / 2, R * 1.3, `rgba(255,143,94,${0.1 + energy * 0.25})`);
-    g.save(); path(); g.clip();
-    const base = g.createRadialGradient(W * 0.38, H * 0.32, 4, W / 2, H / 2, R * 1.25);
-    base.addColorStop(0, '#ffe2c2'); base.addColorStop(0.25, '#ff9a68'); base.addColorStop(0.52, '#d0487a'); base.addColorStop(0.8, '#5a33c9'); base.addColorStop(1, '#1a1240');
-    g.fillStyle = base; g.fillRect(0, 0, W, H);
-    g.globalCompositeOperation = 'lighter';
-    blob(W / 2 + Math.cos(t * 0.7) * R * 0.45, H / 2 + Math.sin(t * 0.9) * R * 0.4 + R * 0.25, R * 0.75, 'rgba(94,224,255,0.55)');
-    blob(W / 2 + Math.sin(t * 0.5) * R * 0.5, H / 2 + Math.cos(t * 0.6) * R * 0.3 - R * 0.2, R * 0.6, 'rgba(255,179,107,0.45)');
-    blob(W / 2 + Math.cos(t * 1.1 + 2) * R * 0.3, H / 2 + Math.sin(t * 0.8 + 1) * R * 0.5, R * 0.5, 'rgba(255,111,174,0.35)');
-    g.globalCompositeOperation = 'source-over';
-    g.restore();
-    // rim
-    path();
-    const rim = g.createLinearGradient(0, 0, W, H);
-    rim.addColorStop(0, 'rgba(191,246,255,.9)'); rim.addColorStop(0.45, 'rgba(197,178,255,.8)'); rim.addColorStop(0.8, 'rgba(255,156,196,.8)'); rim.addColorStop(1, 'rgba(255,201,138,.9)');
-    g.strokeStyle = rim; g.lineWidth = 2.2; g.stroke();
-    // glass highlight
-    g.beginPath(); g.ellipse(W * 0.4, H * 0.33, R * 0.32, R * 0.12, -0.6, 0, Math.PI * 2);
-    g.fillStyle = 'rgba(255,255,255,.28)'; g.fill();
-    // the star
-    const tw = 0.75 + 0.25 * Math.sin(t * 2.3) + energy * 0.4, sx = W * 0.64, sy = H * 0.3, s = 11 * tw;
-    g.save(); g.translate(sx, sy); g.shadowColor = '#fff'; g.shadowBlur = 14 * tw; g.fillStyle = '#fffaf0';
-    g.beginPath(); g.moveTo(0, -s); g.quadraticCurveTo(1.5, -1.5, s, 0); g.quadraticCurveTo(1.5, 1.5, 0, s); g.quadraticCurveTo(-1.5, 1.5, -s, 0); g.quadraticCurveTo(-1.5, -1.5, 0, -s); g.fill(); g.restore();
-    requestAnimationFrame(frame);
-  }
-  requestAnimationFrame(frame);
-  cv.addEventListener('click', () => { energy = 1; speakNeeds(); });
-  return { ping() { energy = 1; }, set mood(m) { mood = m; }, get mood() { return mood; } };
-})();
-
-// ---------------------------------------------------------------- live data
 async function boot() {
+  MASCOT = await fetch('/static/brand/mascot.svg').then((r) => r.text()).catch(() => '');
   const d = await api('/api/sessions');
   for (const s of d.items) state.sessions.set(s.id, s);
-  for (const m of d.missions || []) state.missions.set(m.id, m);
-  render();
   route();
   const es = new EventSource('/api/events');
   es.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === 'sessions') { for (const s of msg.items) state.sessions.set(s.id, s); schedule(); }
-    else if (msg.type === 'mission') { if (msg.deleted) state.missions.delete(msg.deleted); else state.missions.set(msg.mission.id, msg.mission); schedule(); }
-    else if (msg.type === 'attention') onAttention(msg);
-    else if (msg.type === 'progress') $('#live').textContent = msg.done < msg.total ? `reading history ${Math.round((100 * msg.done) / msg.total)}%` : '';
+    else if (msg.type === 'attention') {
+      const tone = { needs_you: 'var(--needs)', permission: 'var(--needs)', done: 'var(--done)', failed: 'var(--stuck)' }[msg.kind] || 'var(--violet)';
+      toast({ title: `${msg.project || 'Vesper'} · ${msg.title}`, text: msg.text || '', sid: msg.sessionId, tone });
+    }
   };
-  es.onerror = () => { $('#live').textContent = 'reconnecting…'; };
-  es.onopen = () => { $('#live').textContent = ''; };
 }
 setInterval(schedule, 30_000);
-boot().catch((e) => { $('#summary').textContent = 'Could not reach Agent Player: ' + e.message; });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+boot().catch((e) => { $('#view-home').innerHTML = `<div class="empty">Could not reach Agent Player: ${esc(e.message)}</div>`; });

@@ -28,11 +28,29 @@ MODEL = os.environ.get("AGENT_PLAYER_BRIEF_MODEL", "haiku")
 ACTIVE_MS = 48 * 3600_000
 CONCURRENCY = 2
 RUNNING_EVERY_MS = 3 * 60_000  # a running session is re-briefed at most this often (new asks only)
+SCHEMA_V = 2  # v2 adds task / after_goal / dependencies; older briefs are rewritten once when their session is active
 
 SCHEMA = {
     "type": "object",
     "properties": {
+        "task": {"type": "string", "description": "The task as a 3-7 word title, like a ticket (\"Redesign Agent Player home\")"},
         "goal": {"type": "string", "description": "The end result the user wants from this whole conversation, one plain line"},
+        "after_goal": {"type": "string", "description": "What happens once the goal is reached: the next stage the user mentioned (deploy, record the reel, hand to QA). Empty string if nothing was said."},
+        "after_agreed": {"type": "boolean", "description": "true if the user actually said what comes after; false if after_goal is your inference"},
+        "dependencies": {
+            "type": "array",
+            "description": "What finishing the goal still depends on, or depended on: decisions, keys, logins, another session or repo, a deploy, a review. At most 6, most important first.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "what": {"type": "string", "description": "Short noun phrase (\"Deepgram API key\", \"user-apis /me endpoint\")"},
+                    "on": {"type": "string", "enum": ["you", "agent", "other_session", "outside"], "description": "who must deliver it"},
+                    "state": {"type": "string", "enum": ["waiting", "met", "blocked"]},
+                    "detail": {"type": "string", "description": "One line: why it is needed or what exactly is missing"},
+                },
+                "required": ["what", "on", "state"],
+            },
+        },
         "status": {"type": "string", "enum": ["done", "working", "needs_you", "failed", "idle"]},
         "headline": {"type": "string", "description": "One plain sentence: where it stands right now"},
         "needs_you": {
@@ -77,7 +95,7 @@ SCHEMA = {
         "review": {"type": "string", "description": "When done: what the user should check before trusting it"},
         "next": {"type": "string", "description": "What happens next (agent's next step, or what the user should do next)"},
     },
-    "required": ["goal", "status", "headline", "asks"],
+    "required": ["task", "goal", "status", "headline", "asks", "after_goal", "dependencies"],
 }
 
 INSTRUCTIONS = """You write the status brief for one Claude Code session so a busy engineer understands it in 5 seconds.
@@ -94,6 +112,8 @@ needs_you (only when status is needs_you, else null): write `ask` as a direct in
 asks: one entry per user turn that asked for something (skip "ok", "continue", thanks); later asks can supersede earlier ones.
 failing: real problems only (repeated or unfixed errors, wrong approach), each with *why* in plain words. Empty if none.
 agents: only if the session ran subagents: what each was for and how it ended.
+task: a short ticket-style title. after_goal: only what the conversation says comes next after the goal (set after_agreed=false if you are inferring it).
+dependencies: concrete things the goal hinges on (e.g. "Play Store keystore secrets" on you, waiting). Mark met ones as met. Empty if none.
 review: when done, the 1-2 things worth checking (e.g. "Open /settings and confirm the dark theme; tests were not run").
 Never claim something was verified unless the digest shows it."""
 
@@ -128,7 +148,9 @@ def digest(s, hook: dict | None, status: str, prev: dict | None, now: float) -> 
     mins = int((now - max(s.updated_at, s.tail.mtime)) / 60000)
     live = {"running": "agent is working right now", "stalled": "agent was mid-task but has gone quiet", "waiting": "agent finished its turn and is waiting",
             "idle": "nothing happening"}.get(status, status)
-    if hook and hook.get("event") == "Notification" and hook.get("t", 0) > (s.updated_at - 5000):
+    if hook and hook.get("perm") and hook.get("t", 0) > (s.updated_at - 5000):
+        live = f"BLOCKED waiting for the user's permission: {hook.get('message')}"
+    elif hook and hook.get("event") == "Notification" and hook.get("t", 0) > (s.updated_at - 5000):
         live += f"; Claude Code says: \"{hook.get('message')}\""
     out.append(f"STATE NOW: {live}; last activity {mins} min ago")
     if s.subagents:
@@ -156,6 +178,8 @@ def digest(s, hook: dict | None, status: str, prev: dict | None, now: float) -> 
             for f in t["fails"][-3:]:
                 out.append(f"   FAILED: {f.get('tool')} '{clip(f.get('tried'), 60)}' → {clip((f.get('got') or '').strip(), 120)} ({'fixed' if f.get('recovered') else 'NOT fixed'})")
         out.append(f"   ({t['tools']} tool calls{', user interrupted' if t['interrupted'] else ''})")
+    if hook and hook.get("last") and hook.get("t", 0) >= s.updated_at - 10_000:
+        out.append(f"AGENT'S FINAL MESSAGE (from Claude Code, newest): {clip(hook['last'], 2500)}")
     if prev:
         out.append("PREVIOUS BRIEF (keep goals stable unless the user changed direction): " + clip(json.dumps({k: prev.get(k) for k in ("goal", "status", "headline")}), 600))
     text = "\n".join(out)
@@ -186,13 +210,16 @@ class Briefs:
         """SUMMARY_HOOK: put the short brief on every session summary (the board needs nothing else)."""
         b = self.cache.get(sm["id"])
         h = self.hooks.get(sm["id"])
-        if h and h.get("event") == "Notification" and h.get("perm") and h["t"] > (sm.get("updatedAt") or 0) - 2000:
+        if h and h.get("perm") and h["t"] > (sm.get("updatedAt") or 0) - 2000:
             sm["attention"] = dict(kind="permission", text=h.get("message"), t=h["t"])
         if not b:
             return
         sb = b.get("brief") or {}
         sm["brief"] = dict(goal=sb.get("goal"), status=sb.get("status"), headline=sb.get("headline"), needs_you=sb.get("needs_you"),
-                           review=sb.get("review"), t=b.get("t"), stale=b.get("key") != self.key(sm["id"]), reviewed=b.get("reviewed") == b.get("key"))
+                           review=sb.get("review"), task=sb.get("task"), after_goal=sb.get("after_goal"), after_agreed=sb.get("after_agreed"),
+                           dependencies=sb.get("dependencies") or [], next=sb.get("next"), cost=b.get("cost"),
+                           asks_done=sum(1 for x in sb.get("asks") or [] if x.get("status") == "done"),
+                           asks_total=sum(1 for x in sb.get("asks") or [] if x.get("status") not in ("dropped", "superseded")), t=b.get("t"), stale=b.get("key") != self.key(sm["id"]), reviewed=b.get("reviewed") == b.get("key"))
 
     def key(self, sid: str):
         s = self.store.get(sid)
@@ -201,22 +228,32 @@ class Briefs:
         return [len(s.steps), sum(len(x.steps) for x in s.subagents.values())]
 
     def on_hook(self, payload: dict) -> None:
+        """Claude Code hook events (exact, live): PermissionRequest / Notification / Stop / UserPromptSubmit / SessionEnd."""
         sid = payload.get("session_id")
         ev = payload.get("hook_event_name")
         if not sid or not ev:
             return
-        msg = str(payload.get("message") or "")
         ntype = str(payload.get("notification_type") or "")
-        perm = ev == "PermissionRequest" or "permission" in (msg + ntype).lower()
-        self.hooks[sid] = dict(event="Notification" if ev == "PermissionRequest" else ev, message=msg or (f"wants to use {payload.get('tool_name')}" if payload.get("tool_name") else ""),
-                               perm=perm, t=time.time() * 1000, type=ntype)
+        msg = str(payload.get("message") or "")
+        if ev == "PermissionRequest":
+            inp = payload.get("tool_input") or {}
+            what = inp.get("command") or inp.get("file_path") or inp.get("url") or inp.get("description") or ""
+            msg = f"{payload.get('tool_name')}: {clip(str(what), 140)}" if what else f"wants to use {payload.get('tool_name')}"
+        perm = ev == "PermissionRequest" or ntype == "permission_prompt"
+        prev = self.hooks.get(sid) or {}
+        h = dict(event=ev, message=msg, perm=perm, type=ntype, t=time.time() * 1000)
+        if ev == "Stop":
+            h["last"] = clip(str(payload.get("last_assistant_message") or ""), 4000)
+        if ev == "Notification" and ntype == "idle_prompt" and prev.get("event") == "Stop":
+            h["last"] = prev.get("last")  # keep the final words around
+        self.hooks[sid] = h
         if self.owned(sid):
             return
-        if perm:  # blocking: say so now, don't wait for the brief
-            s = self.store.get(sid)
-            self.notify(sid, "Needs your permission", f"{msg or 'Claude is waiting for approval'}", kind="permission")
-        if ev in ("Stop", "Notification", "PermissionRequest"):
-            self.request(sid, delay=2.5)  # transcript flushes a moment after the hook
+        if perm and not (prev.get("perm") and h["t"] - prev.get("t", 0) < 30_000):
+            self.notify(sid, "Needs your permission", msg or "Claude is waiting for approval", kind="permission")
+        if ev in ("Stop", "PermissionRequest") or (ev == "Notification" and ntype in ("permission_prompt", "idle_prompt", "agent_needs_input", "elicitation_dialog")):
+            self.request(sid, delay=2.5)  # the transcript flushes a moment after the hook
+        self.broker.publish(dict(type="hook", sessionId=sid, event=ev, perm=perm))
 
     def request(self, sid: str, delay: float = 0.0, force: bool = False) -> None:
         if self.queue is None or sid in self.queued:
@@ -243,7 +280,7 @@ class Briefs:
                 continue
             b = self.cache.get(sid)
             k = self.key(sid)
-            if b and b.get("key") == k:
+            if b and b.get("key") == k and b.get("v") == SCHEMA_V:
                 continue
             st = s.status(now)
             if st == "running":
@@ -289,7 +326,7 @@ class Briefs:
         now = time.time() * 1000
         k = self.key(sid)
         old = self.cache.get(sid)
-        if old and old.get("key") == k and not force:
+        if old and old.get("key") == k and old.get("v") == SCHEMA_V and not force:
             return old
         self.last_try[sid] = now
         status = s.status(now)
@@ -311,7 +348,7 @@ class Briefs:
         if not isinstance(brief, dict) or not brief.get("goal"):
             return None
         self.spent += cost
-        rec = dict(key=k, brief=brief, t=now, cost=cost, prompts=s.prompts, status=status,
+        rec = dict(key=k, v=SCHEMA_V, brief=brief, t=now, cost=cost, prompts=s.prompts, status=status,
                    reviewed=(old or {}).get("reviewed"))
         self.cache[sid] = rec
         self._save()
