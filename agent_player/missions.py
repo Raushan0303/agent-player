@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 import uuid
@@ -193,6 +194,7 @@ class MissionManager:
             m["planError"] = m.get("planError") or "Planner did not return a usable plan; add milestones by hand."
             self._log(m, m["planError"], "warn", save=False)
         m["status"] = "review"
+        self._notify(m, "Plan ready, approve it", f"{m['title']}: {len(m['milestones'])} milestones")
         self._changed(m)
 
     @staticmethod
@@ -255,6 +257,12 @@ class MissionManager:
         self._save()
         self.broker.publish(dict(type="mission", deleted=mid))
 
+    notify = None  # set by the app: fn(title, text, url, project)
+
+    def _notify(self, m: dict, title: str, text: str) -> None:
+        if self.notify:
+            self.notify(title, text, f"#/m/{m['id']}", os.path.basename(m.get("cwd") or ""))
+
     # ---- the harness -----------------------------------------------------------
     def _spent(self, m: dict) -> float:
         return sum(a.get("cost") or 0 for x in m["milestones"] for a in x["attempts"]) + (m.get("planCost") or 0)
@@ -270,6 +278,7 @@ class MissionManager:
                 if ms is None:
                     m["status"], m["endedAt"] = "done", now_ms()
                     self._log(m, "All milestones verified. Mission done. 🏁")
+                    self._notify(m, "Mission done, review it", f"{m['title']}: all {len(m['milestones'])} milestones verified")
                     return
                 if m["budget"] and self._spent(m) >= m["budget"]:
                     return self._block(m, ms, f"Mission budget of ${m['budget']:.2f} reached.", "Raise the budget or trim milestones.")
@@ -285,6 +294,7 @@ class MissionManager:
         m["status"] = "blocked"
         m["blocker"] = dict(milestone=ms["id"], reason=reason, needs=needs)
         self._log(m, f"Blocked on “{ms['title']}”: {reason}", "bad")
+        self._notify(m, "Mission needs you", f"{m['title']}: {clip(reason, 120)}")
 
     async def _run_milestone(self, m: dict, ms: dict) -> bool:
         """Returns True to continue with the next milestone, False to stop the drive."""

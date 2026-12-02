@@ -92,11 +92,10 @@ const clearBots = () => { for (const b of bots.values()) b.destroy(); bots.clear
 // ---------------------------------------------------------------- router
 function route() {
   const parts = location.hash.replace(/^#\/?/, '').split('/');
-  const next = parts[0] === 's' && parts[1] ? 'session' : parts[0] === 'm' && parts[1] ? 'mission' : parts[0] === 'r' && parts[1] ? 'repo' : 'floor';
-  const id = next === 'floor' ? null : next === 'repo' ? decodeURIComponent(parts[1]) : parts[1];
+  const next = parts[0] === 's' && parts[1] ? 'session' : parts[0] === 'm' && parts[1] ? 'mission' : parts[0] === 'r' && parts[1] ? 'repo' : parts[0] === 'floor' ? 'floor' : 'board';
+  const id = next === 'floor' || next === 'board' ? null : next === 'repo' ? decodeURIComponent(parts[1]) : parts[1];
   const sub = next === 'session' && parts[2] === 'a' ? parts[3] || null : null;
-  const hasTeam = (state.sessions.get(id)?.team?.n || 0) > 0;
-  const tab = next !== 'session' ? null : sub ? 'steps' : parts[2] === 'x' ? 'xrepo' : parts[2] === 'steps' ? 'steps' : parts[2] === 'team' || hasTeam ? 'team' : 'steps';
+  const tab = next !== 'session' ? null : sub ? 'steps' : parts[2] === 'x' ? 'xrepo' : parts[2] === 'steps' ? 'steps' : parts[2] === 'team' ? 'team' : 'goal';
   const key = [next, id, sub, tab].join('|');
   if (key !== state.key) {
     state.key = key;
@@ -106,17 +105,20 @@ function route() {
     $('#followBtn').hidden = true;
     Object.assign(state, { view: next, sid: next === 'session' ? id : null, mid: next === 'mission' ? id : null, sub, tab, detail: null, team: null, focus: null,
       selected: null, selMs: null, stepOpen: null, stepFull: null, selAgent: null, agentDetail: null, seenEvents: null, openEvent: null,
-      xr: null, xsel: null, xnet: null, xpatch: {},
+      xr: null, xsel: null, xnet: null, xpatch: {}, brief: null,
       repo: next === 'repo' ? id : null, rmap: null, selEp: null, epStore: null, epSvc: null, epStrat: null, epFilter: '', peek: null, treeOpen: null, treeIdx: null });
     if (next === 'repo') state.project = id;
-    if (next === 'session') (tab === 'team' ? loadTeam(true) : tab === 'xrepo' ? loadXrepo(true) : loadSession(true));
+    showSheet(next === 'board' || (next === 'session' && tab === 'goal'));
+    if (next === 'board') { renderBoard(); renderPanel(); }
+    else if (next === 'session') (tab === 'goal' ? (renderGoal(), loadGoal(true)) : tab === 'team' ? loadTeam(true) : tab === 'xrepo' ? loadXrepo(true) : loadSession(true));
     else if (next === 'mission') { drawMission(true); renderPanel(); }
     else if (next === 'repo') { renderPanel(); loadRepo(true); }
     else { drawFloor(true); renderPanel(); }
   }
   renderCrumbs(); renderRail(); renderDock(); renderTabs();
   $('#timeline').hidden = !(state.view === 'session' && state.tab === 'steps');
-  $('#dock').hidden = state.view === 'mission';
+  $('#dock').hidden = state.view === 'mission' || state.view === 'board';
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('is-on', a.dataset.nav === state.view));
 }
 
 const sessionApi = () => (state.sub ? `/api/sessions/${state.sid}/agents/${state.sub}` : `/api/sessions/${state.sid}`);
@@ -128,7 +130,7 @@ function renderTabs() {
   el.hidden = false;
   const on = (t) => (state.tab === t && !state.sub ? 'is-on' : '');
   const team = s.team?.n ? `<button data-go="#/s/${s.id}/team" class="${on('team')}">Team · ${s.team.n} agents${s.team.running ? ` · <b>${s.team.running} working</b>` : ''}</button>` : '';
-  el.innerHTML = `<div class="seg">${team}<button data-go="#/s/${s.id}/steps" class="${on('steps')}">${team ? "Lead's steps" : 'Steps'}</button>${state.sub ? `<button class="is-on">${esc(clip(state.detail?.title || 'agent', 26))}</button>` : ''}${(s.xrepo || []).length ? `<button data-go="#/s/${s.id}/x" class="${on('xrepo')}">Other repos · ${s.xrepo.length}${xEdits(s).length ? ` · <b>✎ ${xEdits(s).reduce((a, r) => a + r.edited, 0)}</b>` : ''}</button>` : ''}${s.cwd ? `<button data-go="${repoHash(s.cwd)}">Repo map</button>` : ''}</div>`;
+  el.innerHTML = `<div class="seg"><button data-go="#/s/${s.id}" class="${on('goal')}">Goal</button>${team}<button data-go="#/s/${s.id}/steps" class="${on('steps')}">${team ? "Lead's steps" : 'Steps'}</button>${state.sub ? `<button class="is-on">${esc(clip(state.detail?.title || 'agent', 26))}</button>` : ''}${(s.xrepo || []).length ? `<button data-go="#/s/${s.id}/x" class="${on('xrepo')}">Other repos · ${s.xrepo.length}${xEdits(s).length ? ` · <b>✎ ${xEdits(s).reduce((a, r) => a + r.edited, 0)}</b>` : ''}</button>` : ''}${s.cwd ? `<button data-go="${repoHash(s.cwd)}">Repo map</button>` : ''}</div>`;
   el.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => { location.hash = b.dataset.go; }));
 }
 window.addEventListener('hashchange', route);
@@ -141,15 +143,15 @@ function missionOfSession(sid) {
 
 function renderCrumbs() {
   const el = $('#crumbs');
-  if (state.view === 'floor') { el.innerHTML = '<b>Floor</b>'; return; }
-  if (state.view === 'repo') { el.innerHTML = `<a href="#/">Floor</a><span>/</span><span>${esc(state.repo.split('/').pop())}</span><span>/</span><b>Repo map</b>`; return; }
+  if (state.view === 'board' || state.view === 'floor') { el.innerHTML = ''; return; }
+  if (state.view === 'repo') { el.innerHTML = `<a href="#/">Goals</a><span>/</span><span>${esc(state.repo.split('/').pop())}</span><span>/</span><b>Repo map</b>`; return; }
   if (state.view === 'mission') {
     const m = state.missions.get(state.mid);
-    el.innerHTML = `<a href="#/">Floor</a><span>/</span><span>${esc(m ? m.cwd.split('/').pop() : '')}</span><span>/</span><b>🏁 ${esc(m?.title || '')}</b>`;
+    el.innerHTML = `<a href="#/">Goals</a><span>/</span><span>${esc(m ? m.cwd.split('/').pop() : '')}</span><span>/</span><b>🏁 ${esc(m?.title || '')}</b>`;
     return;
   }
   const s = state.sessions.get(state.sid), mo = missionOfSession(state.sid);
-  el.innerHTML = `<a href="#/">Floor</a><span>/</span><span>${esc(s?.projectName || '')}</span>${mo ? `<span>/</span><a href="#/m/${mo.m.id}">🏁 ${esc(clip(mo.m.title, 30))}</a>` : ''}<span>/</span>${state.sub
+  el.innerHTML = `<a href="#/">Goals</a><span>/</span><span>${esc(s?.projectName || '')}</span>${mo ? `<span>/</span><a href="#/m/${mo.m.id}">🏁 ${esc(clip(mo.m.title, 30))}</a>` : ''}<span>/</span>${state.sub
     ? `<a href="#/s/${state.sid}/team">${esc(clip(s?.title || state.sid, 30))}</a><span>/</span><b>🤖 ${esc(state.detail?.title || state.sub)}</b>`
     : `<b>${esc(s?.title || state.sid)}</b>`}`;
 }
@@ -165,6 +167,13 @@ async function boot() {
   if (live) state.open.add(live.project);
   route();
   connect();
+  api('/api/attention/settings').then((c) => { state.alertCfg = c; if (state.view === 'board') renderPanel(); }).catch(() => {});
+  updateBell();
+}
+function updateBell() {
+  const need = boardItems().filter((x) => x.col === 'needs').length;
+  $('#bellCount').textContent = need || '';
+  $('#bellBtn').classList.toggle('is-hot', need > 0);
 }
 
 function connect() {
@@ -175,6 +184,7 @@ function connect() {
     else if (msg.type === 'mission') onMission(msg);
     else if (msg.type === 'run') onRun(msg);
     else if (msg.type === 'repomap') onRepomap(msg);
+    else if (msg.type === 'attention') onAttention(msg);
     else if (msg.type === 'progress') $('#scan').textContent = msg.done < msg.total ? `reading history ${Math.round((msg.done / msg.total) * 100)}%` : '';
     else if (msg.type === 'goal') { state.goals[msg.sessionId] = msg.goal; if (msg.sessionId === state.sid) renderPanel(); }
   };
@@ -196,13 +206,19 @@ function onSessions(items) {
     }
     xrepoPackets(prev, s);
     if (state.view === 'session' && s.id === state.sid) {
-      if (state.tab === 'xrepo') { if (!prev || s.steps !== prev.steps) reloadXrepo(); }
+      if (state.tab === 'goal') { if (!prev || s.brief?.t !== prev.brief?.t || s.steps !== prev.steps || s.status !== prev.status || !!s.attention !== !!prev.attention) reloadGoal(); }
+      else if (state.tab === 'goal') {
+    const d = state.detail;
+    el.innerHTML = d ? [nowCard(d), contextCard(d), tokenCard(d), coachCard(d)].join('') : '';
+  }
+  else if (state.tab === 'xrepo') { if (!prev || s.steps !== prev.steps) reloadXrepo(); }
       else if (state.tab === 'team') reloadTeam();
       else if (state.sub || !prev || s.steps !== prev.steps || s.status !== prev.status) loadSession(false);
       renderTabs();
     }
   }
   if (state.view === 'floor') redrawFloor();
+  if (state.view === 'board') redrawBoard(); else updateBell();
   if (state.view === 'repo' && items.some((s) => s.cwd === state.repo && s.status === 'running')) reloadRepo();
   rerender();
 }
@@ -1212,6 +1228,219 @@ function visitorsCard() {
   return rows.length ? card('Changed from other sessions', `<span class="tag tag--amber">${rows.length}</span>`, `<p class="muted-copy" style="margin:2px 0 6px">Sessions started in another folder that edited this repo. Review them before you commit.</p><div class="queue">${rows.join('')}</div>`) : '';
 }
 
+// ---------------------------------------------------------------- goals: what each session is for, and what it needs from you
+//   Board (home):  Needs you · Working · Done, review it · Stuck or stopped. One card per goal, in plain words.
+//   Session "Goal" tab: the goal, where it stands, what you must do, each ask and its outcome, what's failing and why.
+const BCOL = [
+  { k: 'needs', title: 'Needs you', tone: 'amber', empty: 'Nothing is waiting on you.' },
+  { k: 'working', title: 'Working', tone: 'green', empty: 'No agent is working right now.' },
+  { k: 'done', title: 'Done, review it', tone: 'blue', empty: 'Nothing new to review.' },
+  { k: 'stuck', title: 'Stuck or stopped', tone: 'red', empty: 'Nothing stuck.' },
+];
+const BSTATUS = { needs_you: 'needs', working: 'working', done: 'done', failed: 'stuck', idle: 'stuck' };
+const showSheet = (on) => { $('#stageWrap').hidden = on; $('#sheet').hidden = !on; };
+
+function boardItems() {
+  const now = Date.now(), out = [];
+  for (const s of state.sessions.values()) {
+    if (s.headless || s.owner) continue;
+    const b = s.brief, age = now - (s.updatedAt || 0);
+    let col;
+    if (s.attention?.kind === 'permission') col = 'needs';
+    else if (s.status === 'running') col = 'working';
+    else if (b && !b.stale) col = BSTATUS[b.status] || 'stuck';
+    else if (b) col = s.status === 'stalled' ? 'stuck' : BSTATUS[b.status] || 'stuck';
+    else col = s.status === 'waiting' ? 'needs' : s.status === 'stalled' ? 'stuck' : null;
+    if (!col) continue;
+    if (col === 'done' && (b?.reviewed || age > 3 * 864e5)) continue;
+    if (col === 'stuck' && age > 2 * 864e5) continue;
+    if (col === 'needs' && age > 3 * 864e5) continue;
+    out.push({ type: 's', col, s, b, t: s.updatedAt || 0 });
+  }
+  for (const m of state.missions.values()) {
+    const col = m.status === 'blocked' || m.status === 'review' ? 'needs' : m.status === 'running' || m.status === 'planning' ? 'working' : m.status === 'done' && now - (m.endedAt || 0) < 864e5 ? 'done' : m.status === 'paused' ? 'stuck' : null;
+    if (col) out.push({ type: 'm', col, m, t: m.endedAt || m.startedAt || m.createdAt || 0 });
+  }
+  return out.sort((a, b) => b.t - a.t);
+}
+
+function teamLine(s) {
+  if (!s.team?.n) return '';
+  return `<div class="gcard__team"><span>🤖 ${s.team.n} agents</span>${s.team.running ? `<b>${s.team.running} working</b>` : ''}<span>${fmt$(s.team.cost)}</span></div>`;
+}
+
+function askBox(s, b) {
+  if (s.attention?.kind === 'permission')
+    return `<div class="gask gask--perm"><b>🔒 Approve in your editor</b><div>${esc(clip(s.attention.text || 'Claude is waiting for permission', 180))}</div><span class="muted-copy">Open “${esc(clip(s.title, 40))}” in VS Code to allow or deny it.</span></div>`;
+  const n = b?.needs_you;
+  if (!n) return '';
+  const opts = (n.options || []).slice(0, 4).map((o) => `<button class="tag gopt" data-opt="${esc(o)}">${esc(clip(o, 46))}</button>`).join('');
+  return `<div class="gask"><b>✋ ${esc(n.ask)}</b>${n.why ? `<div class="muted-copy">${esc(n.why)}</div>` : ''}${opts ? `<div class="gopts">${opts}</div>` : ''}
+    <div class="greply"><textarea rows="1" placeholder="Reply to the agent…" data-reply="${s.id}"></textarea><button class="btn-pop" data-send="${s.id}">Send</button></div></div>`;
+}
+
+function sessionCard(it) {
+  const s = it.s, b = it.b, st = STATUS[s.status] || STATUS.idle;
+  const goal = b?.goal || s.title, line = b?.headline || (s.status === 'running' && s.lastStep ? `${s.lastStep.tool} · ${s.lastStep.label}` : 'Summarizing…');
+  return `<div class="gcard gcard--${it.col}" data-open="#/s/${s.id}">
+    <div class="gcard__top"><span class="proj">${esc(s.projectName)}</span>${s.status === 'running' ? '<i class="dot dot--running"></i>' : ''}<span class="muted-copy">${ago(s.updatedAt)}</span><span class="cost">${fmt$(s.cost)}</span></div>
+    <div class="gcard__goal">${esc(clip(goal, 140))}</div>
+    <div class="gcard__line">${esc(clip(line, 200))}${b?.stale && s.status !== 'running' ? ' <span class="muted-copy">· updating…</span>' : ''}</div>
+    ${s.status === 'running' && s.lastStep ? `<div class="gcard__now"><span class="muted-copy">now</span> ${esc(clip(`${s.lastStep.tool} · ${s.lastStep.label}`, 70))}</div>` : ''}
+    ${teamLine(s)}
+    ${it.col === 'needs' ? askBox(s, b) : ''}
+    ${it.col === 'done' && b?.review ? `<div class="gcard__review">🔎 ${esc(clip(b.review, 180))}</div>` : ''}
+    <div class="gcard__foot">${it.col === 'done' ? `<button class="tool" data-reviewed="${s.id}">✓ Reviewed</button>` : ''}<span class="muted-copy">${esc(clip(s.title, 46))}</span></div>
+  </div>`;
+}
+
+function missionCard(it) {
+  const m = it.m;
+  const line = m.status === 'blocked' ? `Blocked: ${m.blocker?.reason || ''}` : m.status === 'review' ? `Plan ready: ${m.milestones.length} milestones. Approve to start.` : m.live?.narration || `${m.progress[0]}/${m.progress[1]} milestones`;
+  return `<div class="gcard gcard--${it.col}" data-open="#/m/${m.id}">
+    <div class="gcard__top"><span class="proj">🏁 ${esc(m.cwd.split('/').pop())}</span><span class="muted-copy">mission</span><span class="cost">${fmt$(m.cost)}</span></div>
+    <div class="gcard__goal">${esc(clip(m.title, 140))}</div>
+    <div class="gcard__line">${esc(clip(line, 200))}</div>
+    <div class="mrow__bar">${progressBar(m.progress[0], m.progress[1], m.status === 'blocked' ? '#e5534b' : '#7fc278')}</div>
+    ${it.col === 'needs' ? `<div class="gask"><b>✋ ${m.status === 'blocked' ? esc(m.blocker?.needs || 'Give a hint and resume') : 'Review the plan and press Start'}</b></div>` : ''}
+  </div>`;
+}
+
+function renderBoard() {
+  if (state.view !== 'board') return;
+  const items = boardItems();
+  // keep a half-typed reply across live re-renders
+  const typing = document.activeElement?.dataset?.reply ? { sid: document.activeElement.dataset.reply, v: document.activeElement.value } : null;
+  const drafts = new Map([...document.querySelectorAll('#sheet [data-reply]')].map((t) => [t.dataset.reply, t.value]));
+  $('#sheet').innerHTML = `<div class="board">${BCOL.map((c) => {
+    const list = items.filter((x) => x.col === c.k);
+    return `<section class="bcol bcol--${c.k}"><header><span class="eyebrow">${c.title}</span><span class="tag tag--${c.tone}">${list.length}</span></header>
+      <div class="bcol__list">${list.map((x) => (x.type === 'm' ? missionCard(x) : sessionCard(x))).join('') || `<p class="muted-copy">${c.empty}</p>`}</div></section>`;
+  }).join('')}</div>`;
+  for (const [sid, v] of drafts) { const t = document.querySelector(`#sheet [data-reply="${sid}"]`); if (t) t.value = v; }
+  if (typing) { const t = document.querySelector(`#sheet [data-reply="${typing.sid}"]`); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }
+  const need = items.filter((x) => x.col === 'needs').length;
+  $('#bellCount').textContent = need || '';
+  $('#bellBtn').classList.toggle('is-hot', need > 0);
+}
+const redrawBoard = throttle(renderBoard, 600);
+
+async function replyTo(sid, text) {
+  const s = state.sessions.get(sid);
+  if (!text.trim() || !s) return;
+  const fork = Date.now() - (s.updatedAt || 0) < 60 * 60e3; // probably still open in your editor: continue in a copy
+  try {
+    const r = await api(`/api/sessions/${sid}/command`, { method: 'POST', body: JSON.stringify({ prompt: text, mode: 'build', fork }) });
+    r.parentId = sid; r.newSessionId = null; r.tag = null; state.runs.set(r.id, r);
+    toast(fork ? 'Sent. It continues in a copy of the session (your editor keeps the original).' : 'Sent to the session.');
+  } catch (e) { toast('Could not send: ' + e.message); }
+}
+
+$('#sheet').addEventListener('click', async (ev) => {
+  const opt = ev.target.closest('[data-opt]');
+  if (opt) { const t = opt.closest('.gask, .goal-ask')?.querySelector('textarea'); if (t) { t.value = opt.dataset.opt; t.focus(); } ev.stopPropagation(); return; }
+  const send = ev.target.closest('[data-send]');
+  if (send) { const t = send.parentElement.querySelector('textarea'); await replyTo(send.dataset.send, t.value); t.value = ''; ev.stopPropagation(); return; }
+  const rv = ev.target.closest('[data-reviewed]');
+  if (rv) { ev.stopPropagation(); await api(`/api/sessions/${rv.dataset.reviewed}/reviewed`, { method: 'POST' }); return; }
+  const rf = ev.target.closest('#briefRefresh');
+  if (rf) { rf.disabled = true; rf.textContent = 'Updating…'; try { state.brief = await api(`/api/sessions/${state.sid}/brief`, { method: 'POST' }); } catch (e) { toast(e.message); } renderGoal(); return; }
+  if (ev.target.closest('textarea, button, a')) return;
+  const card = ev.target.closest('[data-open]');
+  if (card) location.hash = card.dataset.open;
+});
+$('#sheet').addEventListener('keydown', (ev) => {
+  const t = ev.target.closest('textarea[data-reply]');
+  if (t && ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { replyTo(t.dataset.reply, t.value); t.value = ''; }
+});
+
+// ---- session Goal tab
+const reloadGoal = throttle(() => loadGoal(false), 1500);
+async function loadGoal(first) {
+  const sid = state.sid;
+  try {
+    const [b, d] = await Promise.all([api(`/api/sessions/${sid}/brief`), first || !state.detail ? api(sessionApi()) : Promise.resolve(state.detail)]);
+    if (sid !== state.sid || state.tab !== 'goal') return;
+    state.brief = b; state.detail = d;
+  } catch { return; }
+  renderGoal(); renderPanel(); renderCrumbs(); renderTabs();
+  if (first && (!state.brief.brief || state.brief.stale) && state.sessions.get(sid)?.status !== 'running') {
+    api(`/api/sessions/${sid}/brief`, { method: 'POST' }).then((b) => { if (state.sid === sid) { state.brief = b; renderGoal(); } }).catch(() => {});
+  }
+}
+
+function renderGoal() {
+  if (state.view !== 'session' || state.tab !== 'goal') return;
+  const s = state.sessions.get(state.sid), rec = state.brief || {}, b = rec.brief;
+  if (!s) return;
+  if (!b) { $('#sheet').innerHTML = `<div class="goalv"><div class="goalv__goal">${esc(s.title)}</div><p class="muted-copy">Writing the brief: what this session is for, where it stands, what it needs from you…</p></div>`; return; }
+  const col = s.attention?.kind === 'permission' ? 'needs' : s.status === 'running' ? 'working' : BSTATUS[b.status] || 'stuck';
+  const label = { needs: '✋ Needs you', working: '⏳ Working', done: '✓ Done, review it', stuck: b.status === 'failed' ? '✕ Failed' : '⏸ Stopped midway' }[col];
+  const askStatus = { done: ['✓', 'green'], working: ['⏳', 'blue'], needs_you: ['✋', 'amber'], failed: ['✕', 'red'], dropped: ['–', 'gray'], superseded: ['↷', 'gray'] };
+  const team = state.detail?.subagentList || [];
+  $('#sheet').innerHTML = `<div class="goalv">
+    <div class="goalv__head"><span class="tag tag--${BCOL.find((c) => c.k === col).tone}">${label}</span><span class="muted-copy">${esc(s.projectName)} · ${fmt$(s.cost)} · ${ago(s.updatedAt)} ago</span></div>
+    <div class="goalv__goal">${esc(b.goal)}</div>
+    <div class="goalv__line">${esc(b.headline)}</div>
+    ${col === 'needs' ? `<div class="goal-ask">${askBox(s, b).replace('class="gask', 'class="gask gask--big')}</div>` : ''}
+    ${col === 'done' && b.review ? `<div class="gcard__review">🔎 Check: ${esc(b.review)}</div>` : ''}
+    ${b.next ? `<div class="goalv__next"><span class="muted-copy">next</span> ${esc(b.next)}</div>` : ''}
+    <h4>What you asked, and what happened</h4>
+    <div class="asks">${(b.asks || []).map((a) => { const [ic, tone] = askStatus[a.status] || ['•', 'gray']; return `<div class="ask"><span class="ask__ic tag tag--${tone}">${ic}</span><div><div class="ask__q">#${a.turn} ${esc(a.ask)}</div>${a.goal && a.goal !== a.ask ? `<div class="ask__g">goal: ${esc(a.goal)}</div>` : ''}${a.result ? `<div class="ask__r">${esc(a.result)}</div>` : ''}</div></div>`; }).join('') || '<p class="muted-copy">No asks yet.</p>'}</div>
+    ${(b.failing || []).length ? `<h4>What went wrong, and why</h4><div class="asks">${b.failing.map((f) => `<div class="ask"><span class="ask__ic tag tag--${f.state === 'fixed' ? 'green' : f.state === 'worked around' ? 'amber' : 'red'}">${f.state === 'fixed' ? '↺' : f.state === 'worked around' ? '~' : '✕'}</span><div><div class="ask__q">${esc(f.what)}</div><div class="ask__r">why: ${esc(f.why)} · <b>${esc(f.state)}</b></div></div></div>`).join('')}</div>` : ''}
+    ${team.length ? `<h4>Agents (${team.length}) <a class="tool" style="text-decoration:none;display:inline-flex;margin-left:8px" href="#/s/${s.id}/team">watch them live →</a></h4><div class="lanes">${team.slice().sort((a, b) => (a.status === 'running' ? 0 : 1) - (b.status === 'running' ? 0 : 1)).map((a) => {
+      const note = (b.agents || []).find((x) => x.name && (a.name || '').toLowerCase().includes(x.name.toLowerCase().slice(0, 12)));
+      return `<a class="lane lane--${a.status}" href="#/s/${s.id}/a/${a.id}"><i class="dot dot--${a.status === 'running' ? 'running' : 'idle'}" style="${a.status === 'done' ? 'background:#7fc278' : ''}"></i><div style="min-width:0"><div class="lane__t">${esc(a.name)}</div><div class="lane__s">${a.status === 'running' && a.current ? `now: ${esc(clip(`${a.current.tool} · ${a.current.label}`, 70))}` : a.status === 'done' ? `✓ ${esc(clip(note?.note || a.handback || 'handed back', 110))}` : esc(a.status)}</div></div>${a.stuck ? `<span class="tag tag--red">✕ ${a.stuck}</span>` : ''}<span class="tag">${fmt$(a.cost)}</span></a>`;
+    }).join('')}</div>` : ''}
+    <div class="goalv__foot"><span class="muted-copy">Brief written ${ago(rec.t)} ago by a small model from the transcript${rec.stale ? ' · <b>new activity since</b>' : ''}</span><button class="tool" id="briefRefresh">Refresh brief</button><a class="tool" style="text-decoration:none;display:inline-flex" href="#/s/${s.id}/steps">All steps →</a></div>
+  </div>`;
+}
+
+// ---- right panel on the board
+function boardPanel() {
+  const log = (state.alerts || []).slice(0, 12).map((a) => `<button class="qrow" data-go="${a.url}"><i class="dot dot--${a.kind === 'done' ? 'idle' : a.kind === 'failed' ? 'stalled' : 'waiting'}" style="${a.kind === 'done' ? 'background:#7fc278' : ''}"></i><span style="min-width:0"><div class="qrow__t">${esc(a.title)} · ${esc(a.project || '')}</div><div class="qrow__s">${esc(a.text || '')}</div></span><span class="muted-copy">${ago(a.t)}</span></button>`).join('');
+  const hooksOk = state.alertCfg?.hooks?.installed;
+  return card('Alerts', `<button class="tool" id="alertsOpen">Settings</button>`, `${hooksOk === false ? '<div class="risk">Claude Code hooks are off, so approval prompts may be missed. Turn them on in Settings.</div>' : ''}<div class="queue">${log || '<p class="muted-copy">When an agent needs you or finishes, it shows up here and as a desktop notification.</p>'}</div>`)
+    + crossCard();
+}
+
+// ---- toasts + alert log
+function onAttention(msg) {
+  state.alerts = [msg, ...(state.alerts || [])].slice(0, 50);
+  const el = document.createElement('div');
+  el.className = `ntoast ntoast--${msg.kind}`;
+  el.innerHTML = `<div class="ntoast__h"><b>${esc(msg.title)}</b><span>${esc(msg.project || '')}${msg.sessionTitle ? ' · ' + esc(clip(msg.sessionTitle, 34)) : ''}</span></div><div class="ntoast__t">${esc(clip(msg.text || '', 220))}</div><div class="ntoast__a"><button class="tool" data-go="${msg.url}">Open</button><button class="tool" data-x>Dismiss</button></div>`;
+  el.addEventListener('click', (ev) => {
+    const go = ev.target.closest('[data-go]');
+    if (go) location.hash = go.dataset.go;
+    if (go || ev.target.closest('[data-x]')) el.remove();
+  });
+  $('#toasts').prepend(el);
+  if (!['permission', 'needs_you', 'mission'].includes(msg.kind)) setTimeout(() => el.remove(), 12000);
+  while ($('#toasts').children.length > 5) $('#toasts').lastChild.remove();
+  if (state.view === 'board') renderPanel();
+}
+
+async function openAlerts() {
+  const c = (state.alertCfg = await api('/api/attention/settings'));
+  const h = c.hooks;
+  $('#alertsBody').innerHTML = `<div class="eyebrow">Alerts</div>
+    <p class="muted-copy">You get a desktop notification and a toast when an agent <b>needs you</b> (a question, a plan to approve, a permission prompt), <b>finishes</b> (review it) or <b>fails</b>.</p>
+    <label class="chk"><input type="checkbox" id="desk" ${c.desktop ? 'checked' : ''}/> macOS notifications</label>
+    <div class="pcard" style="margin-top:10px"><b>Claude Code hooks</b> ${h.installed ? '<span class="tag tag--green">on</span>' : '<span class="tag tag--red">off</span>'}
+      <p class="muted-copy">They tell Agent Player the moment any session (VS Code, terminal or headless) asks for permission, waits for you or stops. Each is one 1-second <code>curl</code> to this app that always exits 0, in <code>${esc(h.file)}</code>.</p>
+      ${h.installed ? '<button class="tool" id="hooksOff" type="button">Remove hooks</button>' : '<button class="btn-pop" id="hooksOn" type="button">Install hooks</button>'}</div>
+    <p class="muted-copy">Briefs written this run: ${fmt$(c.briefSpend || 0)}</p>
+    <div class="modal__actions"><button class="tool" id="testNote" type="button">Send a test</button><button value="close" class="btn-pop">Done</button></div>`;
+  $('#desk').addEventListener('change', async (e) => { state.alertCfg = await api('/api/attention/settings', { method: 'PUT', body: JSON.stringify({ desktop: e.target.checked }) }); });
+  $('#hooksOn')?.addEventListener('click', async () => { await api('/api/hooks/install', { method: 'POST' }); openAlerts(); });
+  $('#hooksOff')?.addEventListener('click', async () => { if (confirm('Remove the Agent Player hooks from your Claude Code settings?')) { await api('/api/hooks/uninstall', { method: 'POST' }); openAlerts(); } });
+  $('#testNote').addEventListener('click', () => api('/api/attention/test', { method: 'POST' }));
+  if (!$('#alerts').open) $('#alerts').showModal();
+}
+$('#alertsBtn').addEventListener('click', openAlerts);
+$('#bellBtn').addEventListener('click', () => { location.hash = '#/'; });
+
 // ---------------------------------------------------------------- timeline (moves)
 function renderTimeline() {
   const d = state.detail, el = $('#timeline');
@@ -1303,7 +1532,8 @@ function renderLegend(view) {
 // ---------------------------------------------------------------- panel
 function renderPanel() {
   const el = $('#panel');
-  if (state.view === 'floor') el.innerHTML = floorPanel();
+  if (state.view === 'board') el.innerHTML = boardPanel();
+  else if (state.view === 'floor') el.innerHTML = floorPanel();
   else if (state.view === 'mission') el.innerHTML = missionPanel();
   else if (state.view === 'repo') { el.innerHTML = repoPanel(); bindRepoPanel(); }
   else if (state.tab === 'team') el.innerHTML = teamPanel();
@@ -1533,6 +1763,7 @@ async function savePlan(milestones, budget) {
 }
 
 $('#panel').addEventListener('click', async (ev) => {
+  if (ev.target.closest('#alertsOpen')) { openAlerts(); return; }
   const go = ev.target.closest('[data-go]');
   if (go) { location.hash = go.dataset.go; return; }
   const xfb = ev.target.closest('[data-xf]');
@@ -1691,7 +1922,7 @@ $('#followBtn').addEventListener('click', () => {
 });
 $('#playbookBtn').addEventListener('click', async () => { $('#playbookText').value = (await api('/api/settings')).playbook; $('#playbook').showModal(); });
 $('#playbookSave').addEventListener('click', async (ev) => { ev.preventDefault(); await api('/api/settings', { method: 'PUT', body: JSON.stringify({ playbook: $('#playbookText').value }) }); $('#playbook').close(); });
-setInterval(() => { renderRail(); if (state.view === 'floor') renderPanel(); }, 30_000);
+setInterval(() => { renderRail(); if (state.view === 'floor') renderPanel(); if (state.view === 'board') renderBoard(); }, 30_000);
 
 window.__ap = { stage, state, bots, focusMove, selectAgent };
 boot();

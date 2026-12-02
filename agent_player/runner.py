@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import time
 import uuid
@@ -83,7 +84,7 @@ class Runner:
             # recorded with the new session; later resumes reuse the recorded text
             args += ["--append-system-prompt", playbook]
         run.proc = await asyncio.create_subprocess_exec(
-            *args, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
+            *args, cwd=cwd, stdin=asyncio.subprocess.DEVNULL, env={**os.environ, "AGENT_PLAYER_CHILD": "1"},
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=16 * 1024 * 1024,
         )
         run.status = "running"
