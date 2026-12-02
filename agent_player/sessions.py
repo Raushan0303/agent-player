@@ -75,6 +75,20 @@ def clip(s, n: int) -> str:
     return s[:n] + "…" if len(s) > n else s
 
 
+def patch_of(tool: str, inp: dict) -> str | None:
+    """Unified diff of what one edit call changed (Edit/MultiEdit exact; Write shows the new content)."""
+    import difflib
+    def ud(old, new):
+        return "\n".join(difflib.unified_diff(str(old or "").splitlines(), str(new or "").splitlines(), "before", "after", lineterm="", n=3))
+    if tool == "Edit":
+        return clip(ud(inp.get("old_string"), inp.get("new_string")), 30_000)
+    if tool == "MultiEdit":
+        return clip("\n".join(ud(e.get("old_string"), e.get("new_string")) for e in inp.get("edits") or []), 30_000)
+    if tool == "Write":
+        return clip("\n".join("+" + l for l in str(inp.get("content") or "").splitlines()), 30_000)
+    return None
+
+
 def base(p) -> str:
     return os.path.basename(str(p)) if p else ""
 
@@ -120,6 +134,87 @@ def tool_label(name: str, inp: dict) -> str:
         case "Skill":
             return inp.get("skill") or name
     return name
+
+
+ABS_PATH = re.compile(r"""(?:^|[\s=:'"(])((?:~|/(?:Users|home|srv|opt/app|workspace|var/www))/[^\s'"`;|&<>(){}$*?]+)""")
+
+
+def abs_paths(tool: str, inp: dict) -> list[str]:
+    """Absolute paths a Bash/Grep/Glob call reaches into (so `cd ../ai-agent && …` counts as touching that repo)."""
+    if tool == "Bash":
+        text = str(inp.get("command") or "")
+    elif tool in ("Grep", "Glob", "LS"):
+        text = " " + str(inp.get("path") or "")
+    else:
+        return []
+    out = []
+    for m in ABS_PATH.finditer(text):
+        p = os.path.expanduser(m.group(1)).rstrip(".,:\\/")
+        if not os.path.exists(p) and not os.path.exists(os.path.dirname(p)):
+            continue  # prose, not a path
+        if p not in out:
+            out.append(p)
+        if len(out) >= 4:
+            break
+    return out
+
+
+# ---------------------------------------------------------------- cross-repo
+HOME = str(Path.home())
+NOT_A_REPO = tuple(os.path.join(HOME, d) for d in ("Library", "Downloads", "Desktop", "Documents", "Pictures", "Movies", "Music", "Public", "Applications"))
+MARKERS = ("package.json", "pyproject.toml", "go.mod", "requirements.txt", "Cargo.toml", "pom.xml", "Gemfile", "composer.json", "CLAUDE.md", "README.md")
+KNOWN_CWDS: set[str] = set()  # folders sessions ran in; filled by SessionStore
+XR_GEN = [int(time.time())]  # per process, so caches pickled by an earlier run never match  # bumped when KNOWN_CWDS grows, so cached cross-repo views recompute
+_root_cache: dict[str, str | None] = {}
+_container_cache: dict[str, bool] = {}
+
+
+def known_cwd(cwd: str | None) -> None:
+    if cwd and cwd not in KNOWN_CWDS:
+        KNOWN_CWDS.add(cwd)
+        _root_cache.clear()
+        _container_cache.clear()
+        XR_GEN[0] += 1
+
+
+def _container(d: str) -> bool:
+    """A folder of repos (~/personal, ~/stellarframes), not a repo itself."""
+    if d not in _container_cache:
+        try:
+            kids = sum(1 for e in os.scandir(d) if e.is_dir() and (e.path in KNOWN_CWDS or os.path.exists(os.path.join(e.path, ".git"))))
+        except OSError:
+            kids = 0
+        _container_cache[d] = kids >= 2
+    return _container_cache[d]
+
+
+def repo_root(path: str) -> str | None:
+    """The project a path belongs to: nearest .git; else the deepest folder a session ran in; else the
+    shallowest folder with a README/CLAUDE.md/manifest; else the first folder under home. None for non-project paths."""
+    path = path.rstrip("/")
+    if not path.startswith(HOME + "/") or path.startswith(NOT_A_REPO) or path[len(HOME) + 1 :].startswith(".") \
+            or "/site-packages/" in path or "/node_modules/" in path:
+        return None
+    d = path if os.path.isdir(path) or not os.path.splitext(path)[1] else os.path.dirname(path)
+    if d in _root_cache:
+        return _root_cache[d]
+    chain, cur = [], d
+    while cur.startswith(HOME + "/"):
+        chain.append(cur)
+        cur = os.path.dirname(cur)
+    root = next((c for c in chain if os.path.exists(os.path.join(c, ".git"))), None)
+    root = root or next((c for c in chain if c in KNOWN_CWDS and not _container(c)), None)
+    if not root:
+        top = [c for c in reversed(chain) if not _container(c)]
+        root = next((c for c in top if any(os.path.exists(os.path.join(c, m)) for m in MARKERS)), None) or (top[0] if top else None)
+    if root and (_container(root) or root == HOME or not os.path.isdir(root)):
+        root = None
+    _root_cache[d] = root
+    return root
+
+
+def inside(path: str, folder: str | None) -> bool:
+    return bool(folder) and (path == folder or path.startswith(folder.rstrip("/") + "/"))
 
 
 def tool_detail(name: str, inp: dict) -> str:
@@ -337,7 +432,7 @@ class Session:
             if c.get("type") == "tool_use":
                 tool, inp = c.get("name"), c.get("input") or {}
                 self.tool_counts[tool] = self.tool_counts.get(tool, 0) + 1
-                fp = inp.get("file_path")
+                fp = inp.get("file_path") or inp.get("notebook_path")
                 if fp:
                     f = self.files.setdefault(fp, {"r": 0, "e": 0})
                     if tool == "Read":
@@ -349,6 +444,10 @@ class Session:
                     detail=clip(tool_detail(tool, inp), 240), ok=None, id=c.get("id"), file=fp, src=off,
                     desc=bool(tool == "Bash" and inp.get("description")),  # the agent stated its intent for this call
                 )
+                if not fp:
+                    ps = abs_paths(tool, inp)
+                    if ps:
+                        step["paths"] = ps
                 self.pending[c.get("id")] = step
                 self.last = "tool"
                 if tool in ("Agent", "Task"):
@@ -447,6 +546,7 @@ class Session:
                     st["detail"] = clip(tool_detail(st["tool"], inp) if st["tool"] in ("Bash", "Edit", "Write", "Agent", "Task") else json.dumps(inp, indent=1), 20_000)
                     if st["tool"] == "Edit":
                         st["diff"] = dict(file=inp.get("file_path"), old=clip(inp.get("old_string"), 8000), new=clip(inp.get("new_string"), 8000))
+                    st["patch"] = patch_of(st["tool"], inp)
         elif rec:
             m = (rec.get("message") or {}).get("content")
             txt = m if isinstance(m, str) else "\n".join(c.get("text", "") for c in m or [] if c.get("type") == "text")
@@ -519,6 +619,43 @@ class Session:
         agents.sort(key=lambda a: a.get("startedAt") or 0)
         return dict(lead=self.agent_card(now, lead=True), agents=agents, events=events[-400:])
 
+    def cross_repo(self) -> list[dict]:
+        """Every path this session (and its subagents) touched outside its own folder, grouped by repo.
+        Cached by step count: summary() is called for every session every few seconds."""
+        key = (len(self.steps), sum(len(x.steps) for x in self.subagents.values()), XR_GEN[0])
+        if getattr(self, "_xr_key", None) == key:
+            return self._xr
+        home = self.cwd
+        repos: dict[str, dict] = {}
+        for who, sess in [("lead", self)] + [(aid, x) for aid, x in self.subagents.items()]:
+            for st in sess.steps:
+                paths = [st["file"]] if st.get("file") else st.get("paths") or []
+                for p in paths:
+                    if not isinstance(p, str) or not p.startswith("/") or inside(p, home):
+                        continue
+                    if home and inside(home, p):
+                        continue  # an ancestor of our own folder (`cd ..`, `git -C <root>`) isn't another place
+                    root = repo_root(p)
+                    if not root:
+                        continue
+                    r = repos.setdefault(root, dict(root=root, name=base(root), e=0, r=0, x=0, last=0, files={}, runs=[]))
+                    kind = "e" if st["tool"] in EDIT_TOOLS else "r" if st["tool"] in ("Read", "Grep", "Glob", "LS") else "x"
+                    r[kind] += 1
+                    r["last"] = max(r["last"], st.get("t") or 0)
+                    op = dict(i=st["i"], agent=who, tool=st["tool"], t=st.get("t"), ok=st.get("ok"), label=st.get("label"))
+                    if st.get("file"):
+                        f = r["files"].setdefault(p, dict(path=p, rel=os.path.relpath(p, root), e=0, r=0, ops=[]))
+                        f["e" if kind == "e" else "r"] += 1
+                        f["ops"].append(op)
+                    elif len(r["runs"]) < 60:
+                        r["runs"].append(op)
+        out = sorted(repos.values(), key=lambda r: (-r["e"], -r["last"]))
+        for r in out:
+            r["sameRepo"] = bool(home and inside(home, r["root"]))
+            r["files"] = sorted(r["files"].values(), key=lambda f: (-f["e"], -f["r"], f["rel"]))
+        self._xr_key, self._xr = key, out
+        return out
+
     def summary(self, now: float | None = None) -> dict:
         now = now or time.time() * 1000
         last_tool = next((s for s in reversed(self.steps) if s.get("tool")), None)
@@ -538,6 +675,8 @@ class Session:
             team=dict(n=len(self.subagents), running=sum(1 for x in self.subagents.values() if x.agent_status(now, set()) == "running"),
                       cost=round(team_cost, 4)),
             lastStep=dict(tool=last_tool["tool"], label=last_tool["label"], ok=last_tool["ok"]) if last_tool else None,
+            xrepo=[dict(root=r["root"], name=r["name"], e=r["e"], r=r["r"], x=r["x"], files=len(r["files"]), edited=sum(1 for f in r["files"] if f["e"]),
+                        last=r["last"], sameRepo=r["sameRepo"]) for r in self.cross_repo()[:6]],
         )
         for hook in SUMMARY_HOOKS:
             hook(out)
@@ -662,7 +801,7 @@ def failure_stories(steps: list[dict], look: int = 14) -> list[dict]:
     return out
 
 
-CACHE_VERSION = 7
+CACHE_VERSION = 8
 
 
 class SessionStore:
@@ -710,6 +849,7 @@ class SessionStore:
             for off, o in s.tail.read_new():
                 s.apply(o, off)
                 n += 1
+            known_cwd(s.cwd)
             return sid if n else None
         sid = path.parent.parent.name
         s = self.sessions.get(sid)
@@ -768,6 +908,8 @@ class SessionStore:
         if ver != CACHE_VERSION or root != str(self.root):
             return False
         self.sessions, self.sub_tails = sessions, subs
+        for s in sessions.values():
+            known_cwd(s.cwd)
         return True
 
     # ---- views ------------------------------------------------------------

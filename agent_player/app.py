@@ -191,6 +191,57 @@ def get_step(sid: str, i: int):
     return st
 
 
+@app.get("/api/sessions/{sid}/xrepo")
+def get_xrepo(sid: str):
+    """Everything this session (and its subagents) touched outside its own folder, grouped by repo."""
+    s = store.get(sid)
+    if not s:
+        raise HTTPException(404, "unknown session")
+    known = _known_cwds()
+    repos = s.cross_repo()
+    for r in repos:
+        r["known"] = r["root"] in known
+    names = {aid: (x.meta.get("description") or x.meta.get("agentType") or aid[:7]) for aid, x in s.subagents.items()}
+    return dict(id=sid, home=s.cwd, homeName=os.path.basename(s.cwd or ""), repos=repos, agents=names)
+
+
+@app.get("/api/sessions/{sid}/xrepo/diff")
+def get_xrepo_diff(sid: str, path: str):
+    """The file's net change right now in its own repo (git diff vs HEAD), whatever made it.
+    Only for files this session touched, so this can't be used to read arbitrary files."""
+    import subprocess
+
+    s = store.get(sid)
+    if not s:
+        raise HTTPException(404, "unknown session")
+    repo = next((r for r in s.cross_repo() if any(f["path"] == path for f in r["files"])), None)
+    if not repo:
+        raise HTTPException(404, "this session did not touch that file")
+    root, rel = repo["root"], os.path.relpath(path, repo["root"])
+
+    def git(*a):
+        try:
+            return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True, timeout=8).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    exists = os.path.exists(path)
+    if not os.path.exists(os.path.join(root, ".git")):
+        return dict(path=path, rel=rel, root=root, git=False, state="no git", patch=None, exists=exists)
+    st = git("status", "--porcelain", "--", rel).strip()
+    state = "untracked" if st.startswith("??") else "deleted" if not exists else "modified" if st else "clean"
+    if state == "untracked":
+        try:
+            patch = "\n".join("+" + l for l in Path(path).read_text(errors="replace").splitlines()[:2000])
+        except OSError:
+            patch = ""
+    else:
+        patch = git("diff", "HEAD", "--", rel)[:60_000]
+    last = git("log", "-1", "--format=%h %ar %s", "--", rel).strip()
+    return dict(path=path, rel=rel, root=root, git=True, state=state, patch=patch, lastCommit=last, exists=exists,
+                branch=git("rev-parse", "--abbrev-ref", "HEAD").strip())
+
+
 @app.get("/api/events")
 async def events(request: Request):
     q = broker.subscribe()

@@ -96,7 +96,7 @@ function route() {
   const id = next === 'floor' ? null : next === 'repo' ? decodeURIComponent(parts[1]) : parts[1];
   const sub = next === 'session' && parts[2] === 'a' ? parts[3] || null : null;
   const hasTeam = (state.sessions.get(id)?.team?.n || 0) > 0;
-  const tab = next !== 'session' ? null : sub ? 'steps' : parts[2] === 'steps' ? 'steps' : parts[2] === 'team' || hasTeam ? 'team' : 'steps';
+  const tab = next !== 'session' ? null : sub ? 'steps' : parts[2] === 'x' ? 'xrepo' : parts[2] === 'steps' ? 'steps' : parts[2] === 'team' || hasTeam ? 'team' : 'steps';
   const key = [next, id, sub, tab].join('|');
   if (key !== state.key) {
     state.key = key;
@@ -106,9 +106,10 @@ function route() {
     $('#followBtn').hidden = true;
     Object.assign(state, { view: next, sid: next === 'session' ? id : null, mid: next === 'mission' ? id : null, sub, tab, detail: null, team: null, focus: null,
       selected: null, selMs: null, stepOpen: null, stepFull: null, selAgent: null, agentDetail: null, seenEvents: null, openEvent: null,
+      xr: null, xsel: null, xnet: null, xpatch: {},
       repo: next === 'repo' ? id : null, rmap: null, selEp: null, epStore: null, epSvc: null, epStrat: null, epFilter: '', peek: null, treeOpen: null, treeIdx: null });
     if (next === 'repo') state.project = id;
-    if (next === 'session') (tab === 'team' ? loadTeam(true) : loadSession(true));
+    if (next === 'session') (tab === 'team' ? loadTeam(true) : tab === 'xrepo' ? loadXrepo(true) : loadSession(true));
     else if (next === 'mission') { drawMission(true); renderPanel(); }
     else if (next === 'repo') { renderPanel(); loadRepo(true); }
     else { drawFloor(true); renderPanel(); }
@@ -127,7 +128,7 @@ function renderTabs() {
   el.hidden = false;
   const on = (t) => (state.tab === t && !state.sub ? 'is-on' : '');
   const team = s.team?.n ? `<button data-go="#/s/${s.id}/team" class="${on('team')}">Team · ${s.team.n} agents${s.team.running ? ` · <b>${s.team.running} working</b>` : ''}</button>` : '';
-  el.innerHTML = `<div class="seg">${team}<button data-go="#/s/${s.id}/steps" class="${on('steps')}">${team ? "Lead's steps" : 'Steps'}</button>${state.sub ? `<button class="is-on">${esc(clip(state.detail?.title || 'agent', 26))}</button>` : ''}${s.cwd ? `<button data-go="${repoHash(s.cwd)}">Repo map</button>` : ''}</div>`;
+  el.innerHTML = `<div class="seg">${team}<button data-go="#/s/${s.id}/steps" class="${on('steps')}">${team ? "Lead's steps" : 'Steps'}</button>${state.sub ? `<button class="is-on">${esc(clip(state.detail?.title || 'agent', 26))}</button>` : ''}${(s.xrepo || []).length ? `<button data-go="#/s/${s.id}/x" class="${on('xrepo')}">Other repos · ${s.xrepo.length}${xEdits(s).length ? ` · <b>✎ ${xEdits(s).reduce((a, r) => a + r.edited, 0)}</b>` : ''}</button>` : ''}${s.cwd ? `<button data-go="${repoHash(s.cwd)}">Repo map</button>` : ''}</div>`;
   el.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => { location.hash = b.dataset.go; }));
 }
 window.addEventListener('hashchange', route);
@@ -193,8 +194,10 @@ function onSessions(items) {
       const b = bots.get(s.id);
       if (b) { b.nudge(); if (s.lastStep?.ok === false) b.error(); else b.setMood(moodOf(s)); }
     }
+    xrepoPackets(prev, s);
     if (state.view === 'session' && s.id === state.sid) {
-      if (state.tab === 'team') reloadTeam();
+      if (state.tab === 'xrepo') { if (!prev || s.steps !== prev.steps) reloadXrepo(); }
+      else if (state.tab === 'team') reloadTeam();
       else if (state.sub || !prev || s.steps !== prev.steps || s.status !== prev.status) loadSession(false);
       renderTabs();
     }
@@ -270,6 +273,7 @@ function drawFloor(first) {
       };
     });
   }
+  floorArcs(scene);
   stage.setScene(scene);
   syncFloorBots();
   if (first || !stage.userCam) setTimeout(() => stage.fit(stage.boundsOf(), { pad: 30, dur: first ? 0 : 820 }), first ? 60 : 0);
@@ -656,6 +660,8 @@ function pick(id) {
   else if (id === 'lead' || id.startsWith('a:')) selectAgent(id === 'lead' ? 'lead' : id.slice(2));
   else if (id.startsWith('ms:')) { state.selMs = id.slice(3); drawMission(false); renderPanel(); }
   else if (id.startsWith('ep:')) selectEndpoint(id.slice(3));
+  else if (id.startsWith('xf:')) selectXFile(id.slice(3));
+  else if (id.startsWith('xrs:') || id.startsWith('xr:')) { const root = id.slice(id.indexOf(':') + 1); if (projectsSorted().some((p) => p.path === root)) location.hash = repoHash(root); else toast(`${short(root)} has no sessions of its own, so it has no repo map yet`); }
   else if (id.startsWith('st:')) { state.epStore = state.epStore === id.slice(3) ? null : id.slice(3); state.selEp = null; drawRepo(false); renderPanel(); }
   else if (id.startsWith('svc:')) { const f = id.slice(4).split('|')[1] || ''; state.epFilter = state.epFilter === f ? '' : f; state.selEp = null; drawRepo(false); renderPanel(); }
   else if (id.startsWith('att:')) { state.selMs = id.split(':')[1]; drawMission(false); renderPanel(); }
@@ -669,6 +675,7 @@ function hover(id) {
   if (state.view === 'session' && touches('m:')) drawSession(false, state.detail);
   if (state.view === 'mission' && touches('ms:')) drawMission(false);
   if (state.view === 'repo' && state.rmap && (touches('ep:') || touches('st:'))) drawRepo(false);
+  if (state.view === 'session' && state.tab === 'xrepo' && state.xr && (touches('xf:') || touches('xrr:'))) drawXrepo(false, state.xr);
   if (state.view === 'session' && state.tab === 'team' && touches('a:') && state.team) { drawTeam(false, state.team); }
 }
 
@@ -863,7 +870,7 @@ async function peek(where) {
 function repoPanel() {
   const d = state.rmap;
   if (!d) return card('Repo', '', '<p class="muted-copy">Reading the repo…</p>');
-  return peekCard() + epCard() + repoCard(d) + endpointsCard(d) + treeCard(d);
+  return peekCard() + epCard() + repoCard(d) + visitorsCard() + endpointsCard(d) + treeCard(d);
 }
 
 function verdict(e) {
@@ -999,6 +1006,212 @@ function epContext(e) {
   return `Context — endpoint ${e.method} ${e.path} (handler ${e.handler || '?'}). Currently: ${strat(e.strategy).say}.${flow ? '\nPath:\n' + flow : ''}${e.risks?.length ? '\nKnown risks: ' + e.risks.join('; ') : ''}\n\n`;
 }
 
+// ---------------------------------------------------------------- cross-repo: a session reaching into another repo
+//   Floor: an arc flies from the session's block to the other repo (its platform, or a ghost block), "✎ 69 edits".
+//   Session tab "Other repos": every file it touched out there, per-edit diffs, and the net git diff now, for review.
+const short = (p) => (p || '').replace(/^\/Users\/[^/]+\//, '~/');
+const xEdits = (s) => (s.xrepo || []).filter((r) => r.e > 0);
+function arcPts(a, b, h0 = 0, h1 = 10, n = 14) {
+  const d = Math.hypot(b[0] - a[0], b[1] - a[1]), H = 26 + d * 2.2, out = [];
+  for (let k = 0; k <= n; k++) { const t = k / n; out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, h0 + (h1 - h0) * t + Math.sin(Math.PI * t) * H]); }
+  return out;
+}
+// on the floor: which slab (or ghost) is this repo?
+function floorTarget(scene, root) {
+  for (const [id, e] of Object.entries(scene)) {
+    if (!id.startsWith('p:')) continue;
+    const p = id.slice(2);
+    if (p === root || root.startsWith(p + '/') || p.startsWith(root + '/')) return [(e.x0 + e.x1) / 2, (e.y0 + e.y1) / 2, 10];
+  }
+  return null;
+}
+function floorArcs(scene) {
+  state.xarcs = new Map();
+  let ghost = 0;
+  const ghosts = new Map();
+  for (const [id, e] of Object.entries(scene)) {
+    if (!id.startsWith('s:')) continue;
+    const s = state.sessions.get(id.slice(2));
+    if (!s) continue;
+    const live = s.status !== 'idle';
+    for (const r of (s.xrepo || []).filter((r) => r.e > 0 || (live && r.r > 0)).slice(0, 3)) {
+      let to = floorTarget(scene, r.root);
+      if (!to) {
+        if (!ghosts.has(r.root)) {
+          const g = { x: -9, y: 2 + ghost++ * 8 };
+          ghosts.set(r.root, g);
+          scene['xr:' + r.root] = { type: 'box', x: g.x, y: g.y, s: 4.2, h: 16, color: 'slab', glyph: 'disk', label: wrapWords(r.name, 10, 2), fs: 9.5, dim: 0.25, pick: true,
+            tags: [{ text: 'other repo', tone: 'gray', size: 9 }] };
+        }
+        const g = ghosts.get(r.root); to = [g.x, g.y, 16];
+      }
+      const pts = arcPts([e.x, e.y, e.h], to, e.h, to[2]);
+      const k = `${s.id}|${r.root}`, hot = state.hover === id || live;
+      state.xarcs.set(k, pts);
+      scene['xa:' + k] = { type: 'path', pts, color: r.e ? '#e8834d' : '#7fa7d6', width: r.e ? 2.4 : 1.8, style: r.e ? undefined : 'dashed', arrow: true,
+        opacity: hot ? 1 : 0.55, label: hot ? (r.e ? `✎ ${r.edited} file${r.edited === 1 ? '' : 's'} in ${clip(r.name, 16)}` : `reading ${clip(r.name, 16)}`) : null, tone: r.e ? 'amber' : 'blue', labelAt: 7 };
+    }
+  }
+}
+// live: when a session edits another repo again, a packet flies along its arc
+function xrepoPackets(prev, s) {
+  if (state.view !== 'floor' || !prev) return;
+  for (const r of s.xrepo || []) {
+    const was = (prev.xrepo || []).find((x) => x.root === r.root);
+    if (r.e > (was?.e || 0)) { const pts = state.xarcs?.get(`${s.id}|${r.root}`); if (pts) stage.packet(pts, { color: '#e8834d', dur: 1400 }); }
+  }
+}
+
+// ---- session tab: Other repos
+const reloadXrepo = throttle(() => loadXrepo(false), 1500);
+async function loadXrepo(first) {
+  const sid = state.sid;
+  let d;
+  try { d = await api(`/api/sessions/${sid}/xrepo`); } catch { $('#empty').hidden = false; $('#empty').textContent = 'Session not found'; return; }
+  if (sid !== state.sid || state.tab !== 'xrepo') return;
+  const prev = state.xr;
+  state.xr = d;
+  drawXrepo(first, prev);
+  renderPanel(); renderCrumbs(); renderTabs();
+}
+
+function xrLayout(d) {
+  // repos shelf-packed into a square block in front of home; home sits at the origin
+  const repos = d.repos.filter((r) => r.files.length || r.x).slice(0, 10), COLS = 5, G = 3.6, L = { repo: new Map(), file: new Map() };
+  const dims = repos.map((r) => { const n = Math.min(40, r.files.length) + (r.x ? 1 : 0); return [Math.min(COLS, Math.max(1, n)) * G + 2.4, Math.max(1, Math.ceil(n / COLS)) * G + 2.4]; });
+  const area = dims.reduce((a, [wy, dx]) => a + (wy + 5) * (dx + 5), 0), SHELF = Math.max(dims[0]?.[0] || 10, Math.sqrt(area) * 1.1);
+  let sx = 0, cy = 0, depth = 0;
+  const placed = [];
+  repos.forEach((r, k) => {
+    const [wy, dx] = dims[k];
+    if (cy > 0 && cy + wy > SHELF) { sx += depth + 5; cy = 0; depth = 0; }
+    placed.push({ r, x0: sx, y0: cy, wy, dx });
+    cy += wy + 5; depth = Math.max(depth, dx);
+  });
+  const W = sx + depth, ox = -W / 2, oy = 14; // centre the block on home, a step behind it
+  for (const p of placed) {
+    const r = p.r, files = r.files.slice(0, 40), x0 = ox + p.x0, y0 = oy + p.y0;
+    const v = { x0, x1: x0 + p.dx, y0, y1: y0 + p.wy, r };
+    L.repo.set(r.root, v);
+    files.forEach((f, k) => L.file.set(f.path, { x: x0 + 3.1 + Math.floor(k / COLS) * G, y: y0 + 3.1 + (k % COLS) * G, f, r }));
+    if (r.x) { const k = files.length; v.runs = { x: x0 + 3.1 + Math.floor(k / COLS) * G, y: y0 + 3.1 + (k % COLS) * G }; }
+  }
+  return L;
+}
+
+function drawXrepo(first, prev) {
+  const d = state.xr, scene = {}, L = xrLayout(d);
+  state.xlayout = L;
+  scene.xhome = { type: 'slab', x0: -5, x1: 5, y0: -5, y1: 5, label: `home · ${d.homeName}`, active: true, dot: '#7fc278' };
+  const s = state.sessions.get(state.sid);
+  scene.xlead = { type: 'box', x: 0, y: 0, s: 5, h: 34, color: 'orange', glyph: 'agent', label: ['session'], fs: 11, heat: s?.status === 'running' ? 0.8 : 0, tags: s?.lastStep && s.status === 'running' ? [{ text: clip(`${s.lastStep.tool} · ${s.lastStep.label}`, 30), tone: 'blue', dot: '#7fc278' }] : [] };
+  const sel = state.xsel;
+  for (const [root, v] of L.repo) {
+    const r = v.r, on = sel ? state.xlayout.file.get(sel)?.r.root === root : false;
+    scene['xrs:' + root] = { type: 'slab', x0: v.x0, x1: v.x1, y0: v.y0, y1: v.y1, label: `${clip(r.name, 20)} · ✎${r.files.filter((f) => f.e).length}/${r.files.length}`, active: on || r.e > 0, dot: r.e ? '#e8834d' : null,
+      more: r.sameRepo ? 'same git repo, other folder' : r.known ? null : 'no sessions of its own', pick: true };
+    const mid = [(v.x0 + v.x1) / 2, (v.y0 + v.y1) / 2, 10];
+    scene['xra:' + root] = { type: 'path', pts: arcPts([0, 0, 34], mid, 34, 10), color: r.e ? '#e8834d' : '#7fa7d6', width: r.e ? 2.4 : 1.8, style: r.e ? undefined : 'dashed', arrow: true, opacity: sel && !on ? 0.35 : 1 };
+    if (v.runs) scene['xrr:' + root] = { type: 'box', x: v.runs.x, y: v.runs.y, s: 2.8, h: 8, color: 'green', glyph: 'run', radius: 5, dim: 0.2, tags: state.hover === 'xrr:' + root ? [{ text: `${r.x} commands ran here`, tone: 'green', size: 9.5 }] : [] };
+  }
+  for (const [path, p] of L.file) {
+    const f = p.f, isSel = sel === path, hov = state.hover === 'xf:' + path;
+    const failed = f.ops.some((o) => o.ok === false);
+    scene['xf:' + path] = { type: 'box', x: p.x, y: p.y, s: 2.8, h: f.e ? Math.min(26, 10 + f.e * 3) : 6, color: f.e ? 'orange' : 'blue', radius: 5, pick: true, ring: isSel,
+      dim: sel && !isSel ? 0.45 : 0, dead: failed && !f.e ? 0.3 : 0, sw: 1.5,
+      tags: isSel || hov ? [{ text: `${f.e ? `✎${f.e}` : 'read'} · ${clip(f.rel, 30)}`, tone: f.e ? 'amber' : 'blue', size: 9.5 }] : [] };
+  }
+  stage.setScene(scene, { animate: true });
+  $('#empty').hidden = L.repo.size > 0;
+  $('#empty').textContent = 'This session has only worked inside its own folder.';
+  renderLegend('xrepo');
+  if (first || !stage.userCam) setTimeout(() => stage.fit(stage.boundsOf(), { pad: 40, dur: first ? 0 : 820 }), first ? 60 : 0);
+  let b = bots.get('lead');
+  if (!b) { b = new Bot(stage); bots.set('lead', b); setTimeout(() => { const t = stage.topOf('xlead'); if (t) { b.place(t); b.setMood(moodOf(s || {})); } }, first ? 950 : 300); }
+  // live: a new edit out there → packet along that repo's arc, bot nudges
+  if (prev) for (const r of d.repos) {
+    const was = prev.repos.find((x) => x.root === r.root);
+    if (r.e > (was?.e || 0) && L.repo.get(r.root)) { const v = L.repo.get(r.root); stage.packet(arcPts([0, 0, 34], [(v.x0 + v.x1) / 2, (v.y0 + v.y1) / 2, 10], 34, 10), { color: '#e8834d', dur: 1300 }); b.nudge(); }
+  }
+}
+
+async function selectXFile(path) {
+  state.xsel = state.xsel === path ? null : path;
+  state.xnet = null; state.xpatch = {};
+  drawXrepo(false, state.xr); renderPanel();
+  $('#panel').scrollTop = 0;
+  const p = state.xlayout.file.get(state.xsel), b = bots.get('lead');
+  if (p && b) {
+    b.hopTo(() => stage.topOf('xf:' + path), { arc: 46, onLand: () => b.say(p.f.e ? `edited ${p.f.e}× · ${clip(p.f.rel.split('/').pop(), 22)}` : `read ${clip(p.f.rel.split('/').pop(), 24)}`) });
+    setTimeout(() => state.xsel === path && b.hopTo(() => stage.topOf('xlead'), { arc: 46, onLand: () => b.say(null) }), 4200);
+  }
+  if (!p) return;
+  // the net change now, from git, plus each edit's own patch
+  api(`/api/sessions/${state.sid}/xrepo/diff?path=${encodeURIComponent(path)}`).then((x) => { if (state.xsel === path) { state.xnet = x; renderPanel(); } }).catch(() => {});
+  for (const o of p.f.ops.filter((o) => ['Edit', 'Write', 'MultiEdit'].includes(o.tool)).slice(-8)) {
+    const url = o.agent === 'lead' ? `/api/sessions/${state.sid}/steps/${o.i}` : `/api/sessions/${state.sid}/agents/${o.agent}/steps/${o.i}`;
+    api(url).then((st) => { if (state.xsel === path) { state.xpatch[o.agent + ':' + o.i] = st.patch || st.detail || ''; renderPanel(); } }).catch(() => {});
+  }
+}
+
+function diffHtml(patch, max = 400) {
+  if (!patch) return '<p class="muted-copy">No textual change.</p>';
+  const lines = patch.split('\n');
+  const rows = lines.slice(0, max).map((l) => `<div class="dl ${l.startsWith('+++') || l.startsWith('---') ? 'dl--h' : l.startsWith('+') ? 'dl--a' : l.startsWith('-') ? 'dl--d' : l.startsWith('@@') ? 'dl--h' : ''}">${esc(l) || ' '}</div>`).join('');
+  return `<div class="diff">${rows}${lines.length > max ? `<div class="dl dl--h">… ${lines.length - max} more lines</div>` : ''}</div>`;
+}
+
+function xrepoPanel() {
+  const d = state.xr;
+  if (!d) return '';
+  const agentName = (a) => (a === 'lead' ? 'lead' : clip(d.agents[a] || a.slice(0, 7), 22));
+  let fileCard = '';
+  const p = state.xsel && state.xlayout?.file.get(state.xsel);
+  if (p) {
+    const f = p.f, net = state.xnet;
+    const ops = f.ops.slice().reverse().map((o) => {
+      const patch = state.xpatch?.[o.agent + ':' + o.i];
+      return `<div class="xop"><div class="xop__h"><span class="tag tag--${['Edit', 'Write', 'MultiEdit'].includes(o.tool) ? 'amber' : 'blue'}">${esc(o.tool)}</span><span>${esc(agentName(o.agent))}</span>${o.ok === false ? '<b class="bad">✕ failed</b>' : ''}<span class="muted-copy">${ago(o.t)} ago · step ${o.i + 1}</span></div>
+        ${patch != null ? diffHtml(patch, 120) : ['Edit', 'Write', 'MultiEdit'].includes(o.tool) ? '<p class="muted-copy">loading diff…</p>' : ''}</div>`;
+    }).join('');
+    const netBlock = !net ? '<p class="muted-copy">checking git…</p>'
+      : !net.git ? '<p class="muted-copy">Not a git repo, so there is no baseline to compare against. The per-edit diffs below are the record.</p>'
+      : `<div class="legend-row"><span>state <b>${esc(net.state)}</b></span><span>branch <b>${esc(net.branch || '')}</b></span>${net.lastCommit ? `<span>last commit <b>${esc(clip(net.lastCommit, 60))}</b></span>` : ''}</div>
+         ${net.state === 'clean' ? '<p class="muted-copy">No uncommitted change. The edits are already committed (or were reverted).</p>' : diffHtml(net.patch, 300)}`;
+    fileCard = `<div class="card pcard" style="--slide:-8px">
+      <div class="pcard__head"><span class="tag tag--${f.e ? 'amber' : 'blue'}">${f.e ? `✎ edited ${f.e}×` : 'read only'}</span><span><a class="tool" style="text-decoration:none;display:inline-flex" href="vscode://file${encodeURI(f.path)}">Open in editor</a> <button class="tool" id="xClose">×</button></span></div>
+      <div class="ptitle" style="word-break:break-all">${esc(f.rel)}</div>
+      <div class="muted-copy">in <b>${esc(short(p.r.root))}</b> · from session in <b>${esc(d.homeName)}</b></div>
+      <div class="muted-copy" style="margin-top:10px">net change in that repo now (git)</div>${netBlock}
+      ${ops ? `<div class="muted-copy" style="margin-top:10px">what this session did, newest first</div>${ops}` : ''}
+      <div class="goal__row"><button class="tool" id="xExplain">Ask the session why</button></div>
+    </div>`;
+  }
+  const repos = d.repos.map((r) => `<div class="xrepo">
+      <div class="xrepo__h"><b>${esc(r.name)}</b>${r.sameRepo ? '<span class="tag tag--gray">same repo</span>' : ''}${r.known ? `<a class="tool" style="text-decoration:none;display:inline-flex" href="${repoHash(r.root)}">map →</a>` : ''}</div>
+      <div class="legend-row" style="margin-top:2px"><span>✎ <b>${r.files.filter((f) => f.e).length}</b> files</span><span>read <b>${r.files.filter((f) => !f.e).length}</b></span><span>commands <b>${r.x}</b></span><span>${ago(r.last)} ago</span></div>
+      <div class="xfiles">${r.files.slice(0, 60).map((f) => `<button class="trow ${state.xsel === f.path ? 'is-sel' : ''}" data-xf="${esc(f.path)}"><span class="trow__c"><i class="sdot" style="background:${f.e ? '#f3b47f' : '#a9c5e8'}"></i></span><span class="trow__n">${esc(f.rel)}</span>${f.e ? `<span class="tag tag--amber">✎${f.e}</span>` : ''}<span class="trow__m">${f.r ? f.r + ' read' : ''}</span></button>`).join('')}</div>
+    </div>`).join('');
+  const edited = d.repos.reduce((a, r) => a + r.files.filter((f) => f.e).length, 0);
+  return fileCard + card('Outside its own folder', `<span class="tag tag--amber">✎ ${edited} files</span>`, `<p class="muted-copy" style="margin:4px 0 8px">Home is <b>${esc(short(d.home))}</b>. Everything below happened in <i>other</i> repos. Click a file to review what changed.</p>${repos}`);
+}
+
+// floor: a card listing sessions that changed other repos (to review)
+function crossCard() {
+  const rows = [...state.sessions.values()].filter((s) => xEdits(s).length && (s.updatedAt || 0) > Date.now() - 3 * 864e5)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 8)
+    .map((s) => { const r = xEdits(s); return `<button class="qrow" data-go="#/s/${s.id}/x"><i class="dot dot--${s.status}"></i><span style="min-width:0"><div class="qrow__t">${esc(s.projectName)} → ${esc(r.map((x) => x.name).join(', '))}</div><div class="qrow__s">${esc(s.title)}</div></span><span class="tag tag--amber">✎ ${r.reduce((a, x) => a + x.edited, 0)}</span></button>`; });
+  return rows.length ? card('Changed other repos', `<span class="tag tag--amber">${rows.length}</span>`, `<div class="queue">${rows.join('')}</div>`) : '';
+}
+
+// repo map: who changed this repo from elsewhere
+function visitorsCard() {
+  const rows = [...state.sessions.values()].filter((s) => (s.xrepo || []).some((r) => r.root === state.repo && r.e > 0))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 8)
+    .map((s) => { const r = s.xrepo.find((x) => x.root === state.repo); return `<button class="qrow" data-go="#/s/${s.id}/x"><i class="dot dot--${s.status}"></i><span style="min-width:0"><div class="qrow__t">from ${esc(s.projectName)}</div><div class="qrow__s">${esc(s.title)} · ${ago(r.last)} ago</div></span><span class="tag tag--amber">✎ ${r.edited}</span></button>`; });
+  return rows.length ? card('Changed from other sessions', `<span class="tag tag--amber">${rows.length}</span>`, `<p class="muted-copy" style="margin:2px 0 6px">Sessions started in another folder that edited this repo. Review them before you commit.</p><div class="queue">${rows.join('')}</div>`) : '';
+}
+
 // ---------------------------------------------------------------- timeline (moves)
 function renderTimeline() {
   const d = state.detail, el = $('#timeline');
@@ -1076,6 +1289,8 @@ function renderLegend(view) {
   const tag = (css, t) => `<span class="tag"><i style="background:${css}"></i>${t}</span>`;
   $('#legend').innerHTML = view === 'floor'
     ? Object.values(STATUS).map((v) => tag(v.dot, v.text)).join('') + '<span class="tag tag--gray">height = tokens spent</span>'
+    : view === 'xrepo'
+      ? tag('#f3b47f', 'edited (taller = more edits)') + tag('#a9c5e8', 'read only') + tag('#b3d79f', 'commands ran there') + '<span class="tag tag--amber">arc = reached into another repo</span>'
     : view === 'repo'
       ? ['cache-first', 'db-every-time', 'db-write', 'external', 'disk-every-time', 'compute'].map((k) => tag(STRAT[k].css, STRAT[k].label)).join('') + '<span class="tag tag--gray">tall = writes</span><span class="tag tag--red">tinted = risks</span>'
     : view === 'team'
@@ -1092,6 +1307,14 @@ function renderPanel() {
   else if (state.view === 'mission') el.innerHTML = missionPanel();
   else if (state.view === 'repo') { el.innerHTML = repoPanel(); bindRepoPanel(); }
   else if (state.tab === 'team') el.innerHTML = teamPanel();
+  else if (state.tab === 'xrepo') {
+    el.innerHTML = xrepoPanel();
+    $('#xClose')?.addEventListener('click', () => selectXFile(state.xsel));
+    $('#xExplain')?.addEventListener('click', () => {
+      const f = state.xlayout.file.get(state.xsel);
+      send({ prompt: `You changed ${f.f.path} (in ${f.r.root}, outside this session's own folder). In at most 8 short lines: why you changed it, what exactly changed, what could break in that repo, and whether it needs a commit or a follow-up there. Do not change any files.`, mode: 'discuss', fork: true });
+    });
+  }
   else {
     const d = state.detail;
     if (!d) { el.innerHTML = ''; return; }
@@ -1122,6 +1345,7 @@ function floorPanel() {
       <span class="tag tag--${MISSION_TONE[m.status] || 'gray'}">${m.status}</span></button>`;
   const working = all.filter((s) => s.status === 'running' || s.status === 'stalled');
   return card('Needs you', `<span class="tag tag--amber">${inbox.length}</span>`, `<div class="queue">${inbox.map(row).join('') || '<p class="muted-copy">Nothing is waiting on you.</p>'}</div>`)
+    + crossCard()
     + card('Missions', `<span class="tag">${ms.length}</span>`, `<div class="queue">${missions.map(mrow).join('') || '<p class="muted-copy">No missions yet. Pick a project, choose <b>Mission</b> below, and describe the goal.</p>'}</div>`)
     + card('Working', `<span class="tag tag--green">${working.length}</span>`, `<div class="queue">${working.map((s) => row({ go: '#/s/' + s.id, dot: s.status, t: s.title, s: s.lastStep ? `${s.projectName} · ${s.lastStep.tool} · ${s.lastStep.label}` : s.projectName, tag: fmtK(s.ctx), tone: s.ctx / s.ctxWindow > 0.4 ? 'amber' : 'gray' })).join('') || '<p class="muted-copy">No agent is running.</p>'}</div>`);
 }
@@ -1311,6 +1535,8 @@ async function savePlan(milestones, budget) {
 $('#panel').addEventListener('click', async (ev) => {
   const go = ev.target.closest('[data-go]');
   if (go) { location.hash = go.dataset.go; return; }
+  const xfb = ev.target.closest('[data-xf]');
+  if (xfb) { selectXFile(xfb.dataset.xf); return; }
   const epb = ev.target.closest('[data-ep]');
   if (epb) { selectEndpoint(epb.dataset.ep, true, true); return; }
   const pk = ev.target.closest('[data-peek]');

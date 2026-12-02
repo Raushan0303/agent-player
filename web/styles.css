@@ -339,3 +339,17 @@ pre.code.err { background: #fbebe7; border-color: #ebbcb3; }
 .trow__m { color: var(--muted); font-size: 10.5px; font-weight: 600; }
 .trow .tag { font-size: 9.5px; padding: 1px 5px; }
 .srow--map { text-decoration: none; font-weight: 700; color: #1f4f80; grid-template-columns: minmax(0, 1fr); min-height: 28px; }
+
+/* ---- cross-repo review */
+.xrepo { border: 1px solid var(--line-strong); border-radius: 10px; padding: 8px 9px; margin-top: 7px; background: #fffcf7; }
+.xrepo__h { display: flex; align-items: center; gap: 7px; font-size: 12.5px; }
+.xrepo__h a { margin-left: auto; }
+.xfiles { margin-top: 5px; max-height: 220px; overflow: auto; }
+.trow.is-sel { background: var(--green); }
+.trow .sdot { width: 9px; height: 9px; display: inline-block; }
+.xop { margin-top: 8px; }
+.xop__h { display: flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 700; flex-wrap: wrap; }
+.xop__h .bad { color: #c0392b; }
+.diff { margin-top: 5px; max-height: 300px; overflow: auto; background: #fffcf7; border: 1px solid var(--line-strong); border-radius: 8px; font-size: 10.5px; line-height: 1.5; padding: 3px 0; }
+.dl { white-space: pre; padding: 0 8px; font-family: var(--font); }
+.dl--a { background: #e3f2d8; color: #24521c; } .dl--d { background: #fbe3de; color: #8f2a22; } .dl--h { color: var(--muted-2); }
