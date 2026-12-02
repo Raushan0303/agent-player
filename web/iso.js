@@ -209,7 +209,12 @@ export function renderPath(e) {
   const dash = e.style === 'dashed' ? 'stroke-dasharray="6 6"' : '';
   const col = e.color || INK;
   const arrow = e.arrow ? `marker-end="url(#${e.style === 'dashed' ? 'arrow-muted' : 'arrow'})"` : '';
-  return { body: `<path d="${smoothLine(pts, 12)}" fill="none" stroke="${col}" stroke-width="${e.width || 2}" stroke-linecap="round" stroke-linejoin="round" ${dash} ${arrow} opacity="${A((e.opacity ?? 1) * (e.alpha ?? 1))}"/>`, over: '', poly: null };
+  let over = '';
+  if (e.label) { // pill at the apex (arcs) or the middle point
+    const k = e.labelAt ?? Math.floor(pts.length / 2), [lx, ly] = pts[Math.min(pts.length - 1, k)];
+    over = `<g opacity="${A(e.opacity ?? 1)}">${pill(lx, ly - 4, e.label, { tone: e.tone || 'paper', size: e.fs || 9.5, dot: e.dot || null })}</g>`;
+  }
+  return { body: `<path d="${smoothLine(pts, 12)}" fill="none" stroke="${col}" stroke-width="${e.width || 2}" stroke-linecap="round" stroke-linejoin="round" ${dash} ${arrow} opacity="${A((e.opacity ?? 1) * (e.alpha ?? 1))}"/>`, over, poly: null };
 }
 
 export const RENDER = { box: renderBox, slab: renderSlab, path: renderPath };

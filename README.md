@@ -46,6 +46,17 @@ One control room for every Claude Code session on this machine. You can see what
   - **Trace with Claude** (read-only plan mode, about $0.50–3): follows every handler into the service and repo layers and returns keys, TTLs, tables and risks. Every `file:line` it cites is checked on disk, and a ✕ marks any that don't exist. After later commits, the map flags endpoints whose files changed.
 - **Change it…:** the dock sends the endpoint's handler and current path along with your request, e.g. "cache this in Redis for 5 minutes and clear it on writes". The new session shows up live like any other.
 
+**Other repos**: when a session reads or edits files outside its own folder, it shows.
+- **Floor:** an orange arc flies from the session's block to the repo it changed ("✎ 36 files in another-file"). A dashed blue arc means it only read there. A repo with no sessions of its own appears as a ghost block. Each new edit out there sends a packet along the arc, live.
+- **Lists:** the floor's **Changed other repos** card lists them all. A repo's map shows **Changed from other sessions**, so the receiving repo sees who touched it.
+- **Session tab "Other repos":**
+  - every file it touched, grouped on each repo's platform (orange = edited, taller = more edits; blue = read; green = commands ran there)
+  - click a file to review the **net change in that repo now** (`git diff HEAD`, or "already committed in abc123") and **every edit the session made**, as red/green diffs with step numbers and which agent did it
+  - **Ask the session why** asks it, in a read-only fork, why it changed the file and what could break
+- **What counts:** Edit, Write and Read paths, plus absolute paths inside Bash, Grep and Glob calls (so `cd ~/other-repo && …` counts). Subagents' work is included.
+  - Files are grouped by repo: nearest `.git`, else a folder you've run sessions in, else a README or manifest.
+  - Folders of repos (`~/personal`), Downloads, Desktop and dot-folders are ignored.
+
 **Session**: the agent's *moves* (one narrated intent plus its tool calls) form a staircase. That's 68 moves instead of 272 raw steps.
 - The bot hops move to move and says, in the agent's own words, what it's doing.
 - **↺ amber** = failed, then fixed (with what the detour cost). **✕ red** = still failing.
