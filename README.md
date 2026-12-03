@@ -6,9 +6,46 @@ One control room for every Claude Code session on this machine. You can see what
 ./run.sh            # → http://127.0.0.1:7777
 ```
 
+## Vesper (home, `/`)
+
+Vesper is the front door. On a desktop it's dark, in the style of an agent console; on a phone it's a light pastel app (installable, via Tailscale). The old views (floor, team, steps, repo map) live at **`/classic`**.
+- **Home:** a greeting with the Vesper mascot, plus *Today's progress*: a gauge of asks done across active sessions, and Working / Needs you / Review tiles. Below that, a one-line **Needs you** queue and *In flight*.
+- **Agents:** one hero agent with a particle "brain" whose density is how full its context is, its big numbers (context, asks done, last active) and what it's doing now. Beside it, the agent's **Activity** timeline, a **Context** split and **Depends on**. Below: cards for every other agent, then a table.
+- **Details sheet** (click anything):
+  - the path (Now → End goal → After that)
+  - the ask, with one-click options and a reply box
+  - a collapsible **⛓ dependencies** list
+  - the context X-ray and what you asked
+  - Open in Devin
+- **Ask Vesper** (⌘K anywhere opens a floating panel; also its own page): Vesper briefs you like a chief of staff, as headline → story → the ask, in English, whether you ask in Hindi, Hinglish or English.
+  - "Take me there" brings that session's Devin window to the front and remembers where you were. "Take me back" returns you; it never reopens WhatsApp or Telegram.
+  - `POST /api/vesper/ask` answers from the session briefs only, with Haiku and no tools, at about 0.3–0.7¢ a question.
+- **Briefs (schema v2)** add `task`, `after_goal`, `after_agreed`, `dependencies` and ask counts.
+- **Context X-ray:** the total is exact (input + cache read + cache write on the last reply). The split is estimated from the transcript since the last compaction (`GET /api/sessions/{id}/context`).
+
+Coming next: the native **Vesper Mac app** (Swift), modelled on OpenAI's Skydive interaction:
+- a floating glass control over every app, and the wake word "Vesper" (on-device) plus a hotkey
+- Deepgram speech in Hinglish, spoken English briefings
+- small side cards when something changes, and "take me there / take me back" by voice
+- WhatsApp and Telegram stay permanently off-limits
+
+## Goals first
+
+**Goals** (home, `#/`): every active session as one card, in plain words, in four columns: **Needs you · Working · Done, review it · Stuck or stopped**.
+- Each card shows the goal (what the conversation is for), where it stands in one line, cost, and team size.
+- **Needs you** cards say exactly what to do ("Add one DNS record at Namecheap…", "Pick route A, B or C"), with one-click options and a reply box. Permission prompts say what is waiting ("Bash: npm test") and that you approve it in your editor.
+- **Done** cards say what to check before trusting the result, and have a ✓ Reviewed button.
+- Missions appear here too: plans to approve, blockers, progress.
+
+**Goal tab** (every session opens on it): the goal, status, what it needs from you, every ask you made and what happened, what went wrong and why, and each agent's task and result. **Refresh brief** rewrites it on demand.
+
+**Briefs** are written by a small model (Haiku, no tools, nothing saved to your sessions), about 0.3–1¢ each. They refresh when a session finishes a turn, waits for you, hits a permission prompt or gets a new ask. Only sessions active in the last 48h get briefs.
+
+**Alerts:** a macOS notification and an in-app toast when an agent needs you, finishes or fails; the 🔔 shows how many need you. They're exact because of **Claude Code hooks** (Alerts → Settings to install or remove). The hooks add five events to `~/.claude/settings.json` (PermissionRequest, Notification, Stop, UserPromptSubmit, SessionEnd). Each is a 1-second `curl` to this app that always exits 0, and runs started by Agent Player skip it.
+
 ## Three levels
 
-**Floor**: all projects and sessions. Each block's colour is its state; its height is tokens spent. The right side shows:
+**Floor** (`#/floor`): all projects and sessions. Each block's colour is its state; its height is tokens spent. The right side shows:
 - **Needs you**, ranked: blocked missions, then plans to approve, then sessions whose cache is running out.
 - **Missions**: progress bar, ETA, and what the agent is saying right now.
 
