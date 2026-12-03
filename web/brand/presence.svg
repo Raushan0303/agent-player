@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+  <title>Vesper</title>
+  <defs>
+    <clipPath id="glass"><circle cx="120" cy="120" r="114"/></clipPath>
+    <radialGradient id="pearl" cx=".34" cy=".2" r=".85">
+      <stop stop-color="#fffbeb"/><stop offset=".25" stop-color="#ffddcd"/>
+      <stop offset=".5" stop-color="#f0b6bd"/><stop offset=".75" stop-color="#b99ed0"/>
+      <stop offset=".91" stop-color="#8770a8"/><stop offset="1" stop-color="#ffd3c9"/>
+    </radialGradient>
+    <linearGradient id="dusk" x1=".9" y1="0" x2=".28" y2="1">
+      <stop stop-color="#fff0d2"/><stop offset=".22" stop-color="#f5b4b5"/>
+      <stop offset=".47" stop-color="#bb82ae"/><stop offset=".73" stop-color="#7567a4"/>
+      <stop offset="1" stop-color="#c4cfff"/>
+    </linearGradient>
+    <linearGradient id="silk" x1=".3" y1=".05" x2=".64" y2=".94">
+      <stop stop-color="#fffdf8"/><stop offset=".24" stop-color="#ffebd2"/>
+      <stop offset=".46" stop-color="#ffc8c4"/><stop offset=".76" stop-color="#e7a5c8" stop-opacity=".62"/>
+      <stop offset="1" stop-color="#b37cba" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ice" x1="0" y1=".74" x2=".92" y2=".2">
+      <stop stop-color="#fffffa"/><stop offset=".3" stop-color="#d6e6ff"/>
+      <stop offset=".72" stop-color="#e1d2ff" stop-opacity=".48"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#fff"/><stop offset=".26" stop-color="#fff9df" stop-opacity=".85"/>
+      <stop offset=".6" stop-color="#ffe6d2" stop-opacity=".4"/><stop offset="1" stop-color="#ffe6d2" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="edge">
+      <stop offset=".8" stop-color="#fff2ec" stop-opacity="0"/><stop offset=".95" stop-color="#fff" stop-opacity=".28"/>
+      <stop offset=".986" stop-color="#fff4dc" stop-opacity=".58"/><stop offset="1" stop-color="#fff"/>
+    </radialGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="7"/></filter>
+    <filter id="haze" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2"/></filter>
+    <path id="fold" d="M-6 110C39 202 117 188 139 108C153 56 195 26 243 88C192 64 195 171 138 195C72 223 21 183-6 110Z"/>
+    <path id="thread" d="M1 92C31 207 118 193 156 115S212 59 240 91"/>
+  </defs>
+  <g clip-path="url(#glass)">
+    <circle cx="120" cy="120" r="114" fill="url(#pearl)"/>
+    <path d="M-8 146C24 50 102 157 171 59Q216-4 249 75L238 244H-8Z" fill="url(#dusk)" filter="url(#soft)"/>
+    <path d="M-20 136C2 71 66 68 99 128S184 184 244 83C224 168 151 244 81 141C40 81 5 124-6 162Z" fill="url(#ice)" filter="url(#haze)"/>
+    <path d="M-20 148C3 87 59 71 106 140S207 153 239 83C203 166 175 189 144 184S91 128 72 113Q26 82-20 148Z" fill="url(#ice)"/>
+    <use href="#fold" fill="url(#silk)" filter="url(#soft)" transform="translate(-5 -6)"/>
+    <use href="#fold" fill="url(#silk)"/>
+    <path d="M-5 87C35 195 101 184 139 108C109 191 31 207-5 87Z" fill="#fff4ce" opacity=".75" filter="url(#haze)"/>
+    <g fill="none" stroke="url(#ice)">
+      <use href="#thread" stroke-width="1.7"/>
+      <use href="#thread" transform="translate(1 5)" opacity=".65"/>
+      <use href="#thread" transform="translate(0 11)" opacity=".45"/>
+    </g>
+    <path d="M35 207C110 244 160 180 172 115Q197 19 234 93C230 162 133 283 35 207Z" fill="url(#silk)" opacity=".86" filter="url(#soft)"/>
+    <path d="M27 189C132 277 176 140 184 105C160 219 108 258 27 189Z" fill="#fff7ed" opacity=".8"/>
+    <ellipse cx="111" cy="142" rx="59" ry="36" fill="url(#light)" transform="rotate(-30 111 142)"/>
+    <ellipse cx="59" cy="48" rx="61" ry="33" fill="url(#light)" transform="rotate(-37 59 48)"/>
+    <ellipse cx="194" cy="87" rx="50" ry="45" fill="url(#light)" opacity=".62"/>
+    <path d="M17 83C35 21 104-10 170 22C120 4 54 35 17 83Z" fill="#fff" opacity=".68" filter="url(#haze)"/>
+    <path d="M222 72C248 136 211 208 151 224C211 186 227 124 222 72Z" fill="#ffefdd" opacity=".66" filter="url(#haze)"/>
+    <circle cx="120" cy="120" r="114" fill="url(#edge)"/>
+    <g fill="#fffaf0">
+      <circle cx="128" cy="119" r="1.4"/><circle cx="108" cy="112" r=".8"/><circle cx="159" cy="154" r="1"/>
+      <circle cx="91" cy="156" r="1.2"/><circle cx="167" cy="76" r="1"/><circle cx="79" cy="166" r=".7"/>
+      <circle cx="73" cy="67" r="1.4"/><circle cx="211" cy="106" r=".8"/><circle cx="150" cy="168" r=".7"/>
+    </g>
+  </g>
+</svg>
