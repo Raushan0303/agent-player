@@ -1,31 +1,6 @@
 import AppKit
+import MetalKit
 import SwiftUI
-
-private final class FirstClickView<Content: View>: NSHostingView<Content> {
-    var hover: ((Bool) -> Void)?
-    private var tracking: NSTrackingArea?
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        guard hover != nil, tracking == nil else { return }
-        let region = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited],
-                                    owner: self)
-        addTrackingArea(region)
-        tracking = region
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        if event.trackingArea === tracking { hover?(true) }
-        else { super.mouseEntered(with: event) }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        if event.trackingArea === tracking { hover?(false) }
-        else { super.mouseExited(with: event) }
-    }
-}
 
 @MainActor
 final class FloatingPanel: NSPanel {
@@ -33,7 +8,7 @@ final class FloatingPanel: NSPanel {
     override var canBecomeMain: Bool { false }
     var handleMouse: ((NSEvent) -> Bool)?
 
-    init<Content: View>(_ view: Content, hover: ((Bool) -> Void)? = nil) {
+    init(content: NSView) {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isReleasedWhenClosed = false
@@ -49,107 +24,125 @@ final class FloatingPanel: NSPanel {
                               .stationary, .ignoresCycle]
         acceptsMouseMovedEvents = true
         animationBehavior = .none
-        let host = FirstClickView(rootView: view)
+        contentView = content
+    }
+
+    convenience init<Content: View>(_ view: Content) {
+        let host = NSHostingView(rootView: view)
         host.sizingOptions = []
-        host.hover = hover
-        contentView = host
+        self.init(content: host)
     }
 
     override func sendEvent(_ event: NSEvent) {
         if handleMouse?(event) != true { super.sendEvent(event) }
     }
-
-    func place(_ rect: CGRect, animated: Bool = false, slide: Bool = false, opacity: CGFloat = 1) {
-        let target = rect.integral
-        let animate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if !isVisible {
-            alphaValue = animate ? 0 : opacity
-            setFrame(animate && slide ? target.offsetBy(dx: 48, dy: 0) : target, display: true)
-            orderFrontRegardless()
-        }
-        guard animate else {
-            setFrame(target, display: true)
-            alphaValue = opacity
-            return
-        }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.24
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            animator().setFrame(target, display: true)
-            animator().alphaValue = opacity
-        }
-    }
 }
 
+/// Owns the two floating surfaces: the liquid orb and the briefing panel under it.
+/// Nothing is on screen at rest; `present()` and `hide()` drive the liquid reveal.
 @MainActor
 final class Overlay {
     enum Anchor: String { case left, center, right }
+    private static let orbSize: CGFloat = 120
+    private static let captionSize = CGSize(width: 440, height: 150)
+
     private let state: OrbState
     private let orb: FloatingPanel
     private let caption: FloatingPanel
-    private let stack = CardStack()
+    private let renderer: LiquidOrbRenderer?
+    private let metal: MTKView?
     private var anchor = Anchor(rawValue: UserDefaults.standard.string(forKey: "anchor") ?? "") ?? .center
     private var screen: NSScreen?
     private var down: CGPoint?
     private var origin: CGPoint = .zero
     private var dragging = false
+    private var fallbackHide: Task<Void, Never>?
 
     var toggle: () -> Void = {}
     var menu: () -> NSMenu = { NSMenu() }
-    var focus: (Card) -> Void = { _ in }
-    var dismiss: (String) -> Void = { _ in }
 
     init(state: OrbState) {
         self.state = state
-        orb = FloatingPanel(OrbView(state: state))
-        caption = FloatingPanel(ReadoutView(state: state))
+        let made = LiquidOrb.make(state: state)
+        renderer = made.renderer
+        metal = made.metal
+        orb = FloatingPanel(content: made.view)
+        caption = FloatingPanel(BriefingView(state: state))
         caption.ignoresMouseEvents = true
         orb.handleMouse = { [weak self] event in self?.mouse(event) ?? false }
-        stack.focus = { [weak self] card in self?.focus(card) }
-        stack.dismiss = { [weak self] id in self?.dismiss(id) }
+        renderer?.onHidden = { [weak self] in self?.finishHiding() }
     }
 
-    func show(_ card: Card, expanded: Bool = false) { stack.show(card, expanded: expanded) }
-    func update(_ session: Session) { stack.update(session) }
-    func remove(_ id: String) { stack.remove(id) }
+    func present() {
+        fallbackHide?.cancel()
+        let wasVisible = state.visible && orb.isVisible
+        state.visible = true
+        metal?.isPaused = false
+        layout()
+        orb.alphaValue = 1
+        orb.orderFrontRegardless()
+        guard !wasVisible || !caption.isVisible else { return }
+        let target = captionFrame(below: orb.frame)
+        caption.setFrame(target.offsetBy(dx: 0, dy: 10), display: true)
+        caption.alphaValue = 0
+        caption.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = reduceMotion ? 0.12 : 0.42
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+            caption.animator().setFrame(target, display: true)
+            caption.animator().alphaValue = 1
+        }
+    }
+
+    func hide() {
+        guard state.visible else { return }
+        state.visible = false
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.28
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            caption.animator().alphaValue = 0
+        }
+        if renderer == nil {
+            fallbackHide = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                self?.finishHiding()
+            }
+        }
+    }
+
+    private func finishHiding() {
+        guard !state.visible else { return }
+        orb.orderOut(nil)
+        caption.orderOut(nil)
+        metal?.isPaused = true
+    }
+
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     private var bounds: CGRect {
         (screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
     }
 
-    func relayout(animated: Bool = false) {
+    func layout() {
         if !NSScreen.screens.contains(where: { $0 == screen }) { screen = NSScreen.main }
         let area = bounds
         guard !area.isEmpty else { return }
-        let width: CGFloat = 98
+        let size = Self.orbSize
         let x: CGFloat = switch anchor {
-        case .left: area.minX + 8
-        case .center: area.midX - width / 2
-        case .right: area.maxX - width - 8
+        case .left: area.minX + 16
+        case .center: area.midX - size / 2
+        case .right: area.maxX - size - 16
         }
-        let rect = CGRect(x: x, y: area.maxY - 97, width: width, height: 90)
-        orb.place(rect, animated: animated)
-        readout(at: rect, animated: animated)
-        let captionHeight: CGFloat = caption.isVisible ? 94 : 0
-        let reserve: CGFloat = anchor == .right || area.width < 1100 ? 104 + captionHeight : 12
-        stack.layout(in: CGRect(x: area.minX + 12, y: area.minY + 12,
-                                width: area.width - 24, height: area.height - reserve - 12))
+        let rect = CGRect(x: x, y: area.maxY - size + 6, width: size, height: size).integral
+        orb.setFrame(rect, display: true)
+        if caption.isVisible { caption.setFrame(captionFrame(below: rect), display: true) }
     }
 
-    func refreshReadout() {
-        let wasVisible = caption.isVisible
-        readout(at: orb.frame, animated: !wasVisible)
-        if wasVisible != caption.isVisible && !dragging { relayout() }
-    }
-
-    private func readout(at rect: CGRect, animated: Bool) {
-        guard !state.readout.isEmpty || !state.hint.isEmpty else {
-            caption.orderOut(nil)
-            return
-        }
-        let width = min(386, bounds.width)
-        let x = max(bounds.minX, min(rect.midX - width / 2, bounds.maxX - width))
-        caption.place(CGRect(x: x, y: rect.minY - 92, width: width, height: 90), animated: animated)
+    private func captionFrame(below rect: CGRect) -> CGRect {
+        let size = Self.captionSize
+        let area = bounds
+        let x = max(area.minX + 8, min(rect.midX - size.width / 2, area.maxX - size.width - 8))
+        return CGRect(x: x, y: rect.minY - size.height + 14, width: size.width, height: size.height).integral
     }
 
     private func mouse(_ event: NSEvent) -> Bool {
@@ -168,7 +161,7 @@ final class Overlay {
             dragging = true
             screen = NSScreen.screens.first { $0.frame.contains(point) } ?? screen
             orb.setFrameOrigin(CGPoint(x: origin.x + dx, y: origin.y + dy))
-            readout(at: orb.frame, animated: false)
+            caption.setFrame(captionFrame(below: orb.frame), display: true)
         case .leftMouseUp:
             guard down != nil else { return true }
             down = nil
@@ -177,10 +170,27 @@ final class Overlay {
                 let ratio = (orb.frame.midX - bounds.minX) / max(1, bounds.width)
                 anchor = ratio < 0.28 ? .left : ratio > 0.72 ? .right : .center
                 UserDefaults.standard.set(anchor.rawValue, forKey: "anchor")
-                relayout(animated: true)
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.3
+                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+                    layoutAnimated()
+                }
             } else { toggle() }
         default: return false
         }
         return true
+    }
+
+    private func layoutAnimated() {
+        let area = bounds
+        let size = Self.orbSize
+        let x: CGFloat = switch anchor {
+        case .left: area.minX + 16
+        case .center: area.midX - size / 2
+        case .right: area.maxX - size - 16
+        }
+        let rect = CGRect(x: x, y: area.maxY - size + 6, width: size, height: size).integral
+        orb.animator().setFrame(rect, display: true)
+        caption.animator().setFrame(captionFrame(below: rect), display: true)
     }
 }
