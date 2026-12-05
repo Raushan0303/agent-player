@@ -1,16 +1,50 @@
 import AppKit
 import WebKit
 
+/// Vesper's own dashboard window. Voice drives it: "le chalo" moves it to a task in
+/// place, and what you say and what Vesper is doing show live beside the orb.
 @MainActor
 final class Dashboard: NSObject, WKNavigationDelegate {
     private var window: NSWindow?
     private var web: WKWebView?
     private var previous: NSRunningApplication?
     private var visited = false
+    private var loaded = false
     var onError: (String) -> Void = { _ in }
 
+    /// What the page shows live beside the orb. Encoded as JSON for `window.vesperLive`.
+    struct Live: Encodable {
+        var phase: String
+        var heard: String?
+        var doing: String?
+        var answer: String?
+    }
+
+    var isOpen: Bool { window?.isVisible == true && window?.isMiniaturized == false }
+
     func show(id: String) throws {
-        guard let url = DashboardRoute.session(id) else { throw ServiceError.unknownProject }
+        guard DashboardRoute.session(id) != nil else { throw ServiceError.unknownProject }
+        open("#/s/" + id)
+    }
+
+    func home() {
+        open("#/")
+    }
+
+    /// The route the page is on, e.g. "#/s/<id>", or nil when the window is closed.
+    func route() async -> String? {
+        guard isOpen, loaded, let web else { return nil }
+        return try? await web.evaluateJavaScript("location.hash") as? String
+    }
+
+    func live(_ update: Live) {
+        guard isOpen, loaded, let web,
+              let data = try? JSONEncoder().encode(update), let json = String(data: data, encoding: .utf8) else { return }
+        web.evaluateJavaScript("window.vesperLive && window.vesperLive(\(json))", completionHandler: nil)
+    }
+
+    private func open(_ route: String) {
+        guard let url = URL(string: "http://127.0.0.1:7777/" + route) else { return }
         if let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previous = front
@@ -25,10 +59,14 @@ final class Dashboard: NSObject, WKNavigationDelegate {
             let page = WKWebView(frame: .zero, configuration: config)
             page.navigationDelegate = self
             page.underPageBackgroundColor = NSColor(red: 0.19, green: 0.125, blue: 0.24, alpha: 1)
-            let panel = NSWindow(contentRect: rect, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            let panel = NSWindow(contentRect: rect,
+                                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                  backing: .buffered, defer: false)
             panel.isReleasedWhenClosed = false
             panel.title = "Vesper"
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent = true
+            panel.backgroundColor = NSColor(red: 0.19, green: 0.125, blue: 0.24, alpha: 1)
             panel.appearance = NSAppearance(named: .darkAqua)
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel.contentView = page
@@ -38,7 +76,15 @@ final class Dashboard: NSObject, WKNavigationDelegate {
         guard let window, let web else { return }
         if !window.isVisible { window.setFrame(rect, display: false) }
         if window.isMiniaturized { window.deminiaturize(nil) }
-        web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+        if loaded, web.url.map(DashboardRoute.allows) == true {
+            // Already on the dashboard: move it in place, no reload.
+            let target = (try? JSONEncoder().encode(route)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"#/\""
+            web.evaluateJavaScript("window.vesperGo ? window.vesperGo(\(target)) : (location.hash = \(target))",
+                                   completionHandler: nil)
+        } else {
+            loaded = false
+            web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+        }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }
@@ -55,7 +101,6 @@ final class Dashboard: NSObject, WKNavigationDelegate {
             guard let previous, !previous.isTerminated,
                   previous.activate(options: []) else { throw ServiceError.status(404) }
             window?.orderOut(nil)
-            web?.stopLoading()
             self.previous = nil
             visited = false
         }
@@ -64,6 +109,10 @@ final class Dashboard: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url, DashboardRoute.allows(url) else { return .cancel }
         return .allow
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loaded = true
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
