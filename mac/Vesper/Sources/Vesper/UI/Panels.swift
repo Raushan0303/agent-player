@@ -57,9 +57,15 @@ final class Overlay {
     private var origin: CGPoint = .zero
     private var dragging = false
     private var fallbackHide: Task<Void, Never>?
+    private let cardHost: NSHostingView<CardView>
+    private let cardPanel: FloatingPanel
+    private let relay = CardRelay()
+    private var cardResize: Task<Void, Never>?
+    private var cardGeneration = 0
 
     var toggle: () -> Void = {}
     var menu: () -> NSMenu = { NSMenu() }
+    var onCard: (CardAction) -> Void = { _ in }
 
     init(state: OrbState) {
         self.state = state
@@ -69,9 +75,82 @@ final class Overlay {
         orb = FloatingPanel(content: made.view)
         caption = FloatingPanel(BriefingView(state: state))
         caption.ignoresMouseEvents = true
+        let host = NSHostingView(rootView: CardView(state: state, relay: relay))
+        host.sizingOptions = [.intrinsicContentSize] // place() sizes the panel from fittingSize
+        cardHost = host
+        cardPanel = FloatingPanel(content: host)
         orb.handleMouse = { [weak self] event in self?.mouse(event) ?? false }
         renderer?.onHidden = { [weak self] in self?.finishHiding() }
+        relay.handle = { [weak self] in self?.onCard($0) }
     }
+
+    // MARK: The card, where macOS shows notifications (top right)
+
+    /// Slides the card in, or resizes it after its content changed.
+    func showCard() {
+        guard state.card != nil else { hideCard(); return }
+        cardGeneration &+= 1
+        place(animated: cardPanel.isVisible)
+        // SwiftUI lays the new content out on the next pass; settle the size then.
+        cardResize?.cancel()
+        cardResize = Task { [weak self] in
+            for delay in [30, 160] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                self?.place(animated: true)
+            }
+        }
+    }
+
+    private func place(animated: Bool) {
+        cardHost.layoutSubtreeIfNeeded()
+        let size = cardHost.fittingSize
+        guard size.height > 4 else { Log.note("card not laid out yet (\(Int(size.width))x\(Int(size.height)))"); return }
+        let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
+        let frame = CGRect(x: area.maxX - size.width - 2, y: area.maxY - size.height + CardView.margin - 6,
+                           width: size.width, height: size.height).integral
+        if !cardPanel.isVisible {
+            Log.note("card in at \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))")
+            cardPanel.setFrame(frame.offsetBy(dx: 28, dy: 0), display: true)
+            cardPanel.alphaValue = 0
+            cardPanel.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = reduceMotion ? 0.12 : 0.42
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+                cardPanel.animator().setFrame(frame, display: true)
+                cardPanel.animator().alphaValue = 1
+            }
+        } else if cardPanel.frame != frame || cardPanel.alphaValue < 1 {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = animated ? 0.22 : 0
+                cardPanel.animator().setFrame(frame, display: true)
+                cardPanel.animator().alphaValue = 1
+            }
+        }
+    }
+
+    /// Slides the card away; its content clears once it's gone.
+    func hideCard() {
+        cardResize?.cancel()
+        let generation = cardGeneration
+        guard cardPanel.isVisible else { state.card = nil; return }
+        let panel = cardPanel
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.26
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().setFrame(panel.frame.offsetBy(dx: 22, dy: 0), display: true)
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, generation == self.cardGeneration else { return } // a new card arrived
+                Log.note("card out")
+                panel.orderOut(nil)
+                self.state.card = nil
+            }
+        })
+    }
+
+    /// For `--demo-card`: the panel as it is on screen.
+    var cardWindow: NSWindow { cardPanel }
 
     func present() {
         fallbackHide?.cancel()
