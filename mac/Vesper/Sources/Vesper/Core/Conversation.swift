@@ -102,6 +102,42 @@ enum VoiceCommand: Equatable {
         return .question
     }
 
+    // MARK: Ending a conversation
+
+    private static let sleep: Set<String> = [
+        "so ja", "so jao", "soja", "sojao", "so jaa", "sleep", "go to sleep", "sleep now", "bye", "bye bye", "ok bye",
+        "okay bye", "chalo bye", "good night", "goodnight", "stop listening", "band ho ja", "band ho jao",
+        "chup ho ja", "chup ho jao", "thats all", "that is all", "bas itna hi", "itna hi", "abhi ke liye bas",
+        "सो जा", "सो जाओ", "सोजा", "बाय", "बाय बाय", "गुड नाइट", "बंद हो जा", "बंद हो जाओ", "चुप हो जा",
+        "चुप हो जाओ", "बस इतना ही", "इतना ही"
+    ]
+    private static let halt: Set<String> = [
+        "stop", "ruko", "ruk", "ruk jao", "ruk ja", "bas", "bas karo", "band karo", "cancel", "wait", "hold on",
+        "रुको", "रुक", "रुक जाओ", "बस", "बस करो", "बंद करो", "स्टॉप"
+    ]
+    private static let softFillers: Set<String> = fillers.union([
+        "ab", "abhi", "now", "tum", "tu", "hey", "hi", "please", "vesper", "whisper", "visper",
+        "अब", "भाई", "तुम", "तू", "यार", "विस्पर", "वेस्पर", "प्लीज़", "ओके"
+    ])
+
+    private static func core(_ text: String) -> String {
+        text.lowercased().replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "’", with: "")
+            .split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            .filter { !softFillers.contains($0) }.joined(separator: " ")
+    }
+
+    /// "ab so ja Vesper", "bye", "stop listening": the conversation ends and the mic
+    /// goes back to listening for the name only.
+    static func isSleep(_ text: String) -> Bool {
+        sleep.contains(core(text))
+    }
+
+    /// "stop", "ruko", "bas": stops what Vesper is doing; with nothing going on, it
+    /// ends the conversation.
+    static func isHalt(_ text: String) -> Bool {
+        halt.contains(core(text))
+    }
+
     /// "bol ke batao", "read it out": the one time a silent Vesper speaks.
     static func asksToSpeak(_ text: String) -> Bool {
         let phrase = " " + text.lowercased().split { !$0.isLetter }.joined(separator: " ") + " "
