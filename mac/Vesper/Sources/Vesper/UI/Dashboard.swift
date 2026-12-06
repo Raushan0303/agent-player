@@ -44,7 +44,7 @@ final class Dashboard: NSObject, WKNavigationDelegate {
     }
 
     private func open(_ route: String) {
-        guard let url = URL(string: "http://127.0.0.1:7777/" + route) else { return }
+        guard let url = URL(string: "http://127.0.0.1:7777/" + route), Safety.allows(url) else { return }
         if let front = NSWorkspace.shared.frontmostApplication,
            front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             previous = front

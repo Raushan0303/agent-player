@@ -1,44 +1,72 @@
 import Foundation
 
-/// The model behind Vesper's actions. With ANTHROPIC_API_KEY in agent-player/.env it
-/// calls the Claude API directly (fastest); otherwise it runs the local `claude` CLI
-/// on the user's own Claude login. One call per spoken turn, never in a loop.
+/// One planner shared by push-to-talk and hands-free conversations.
 enum Brain {
+    enum Choice: String, CaseIterable, Sendable {
+        case api, max
+        var title: String { self == .api ? "Claude API (key)" : "Claude Max (subscription)" }
+    }
+
+    struct Selection: Equatable, Sendable {
+        let active: Choice
+        let missingKey: Bool
+
+        init(saved: String?, environment: String?, hasKey: Bool) {
+            let requested = [saved, environment].compactMap { $0.flatMap(Choice.init(rawValue:)) }.first
+                ?? (hasKey ? .api : .max)
+            missingKey = requested == .api && !hasKey
+            active = missingKey ? .max : requested
+        }
+    }
+
     enum Route: Sendable {
         case api(key: String, model: String)
-        case cli(path: String, model: String)
+        case max(path: String, model: String)
 
         var name: String {
             switch self {
             case .api(_, let model): "api \(model)"
-            case .cli(_, let model): "cli \(model)"
+            case .max: "max (warm claude)"
             }
         }
     }
 
-    static let defaultModel = "claude-opus-5-5"
+    static let defaultModel = "claude-haiku-5-5"
 
-    @concurrent
-    static func route() async -> Route? {
-        if let key = await Secrets.value("ANTHROPIC_API_KEY") {
-            return .api(key: key, model: await Secrets.value("VESPER_MODEL") ?? defaultModel)
+    struct Configuration {
+        let selection: Selection
+        let route: Route?
+
+        init() {
+            let settings = Secrets.settings()
+            let key = settings["ANTHROPIC_API_KEY"]
+            selection = Selection(saved: UserDefaults.standard.string(forKey: "brain"),
+                                  environment: settings["VESPER_BRAIN"], hasKey: key != nil)
+            if selection.active == .api, let key {
+                route = .api(key: key, model: settings["VESPER_MODEL"] ?? defaultModel)
+            } else {
+                let home = FileManager.default.homeDirectoryForCurrentUser.path
+                let candidates = [home + "/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+                route = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
+                    .map { .max(path: $0, model: settings["VESPER_CLI_MODEL"] ?? "haiku") }
+            }
         }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let candidates = [home + "/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
-        guard let path = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            return nil
-        }
-        return .cli(path: path, model: await Secrets.value("VESPER_CLI_MODEL") ?? "haiku")
     }
 
     static func plan(_ request: String, via route: Route) async throws -> Plan {
-        let started = Date()
-        defer { Log.note("plan via \(route.name) in \(String(format: "%.1f", Date().timeIntervalSince(started))) s") }
+        try Task.checkCancellation()
         switch route {
         case .api(let key, let model):
             return try await callAPI(request, key: key, model: model, fallbacks: supportsFallbacks(model))
-        case .cli(let path, let model):
-            return try await runCLI(path, model: model, input: Orchestrator.system + "\n\n" + request)
+        case .max(let path, let model):
+            do {
+                return try await WarmClaude.shared.plan(request, path: path, model: model)
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                Log.note("warm claude failed, using one-shot fallback")
+                return try await runCLI(path, model: model, input: Orchestrator.system + "\n\n" + request)
+            }
         }
     }
 
@@ -59,7 +87,24 @@ enum Brain {
             "messages": [["role": "user", "content": request]],
         ]
         if fallbacks { body["fallbacks"] = "default" }
+        // Haiku thinks by default; a plan this small is ready sooner without it.
+        if model.contains("haiku") { body["thinking"] = ["type": "disabled"] }
         return try JSONSerialization.data(withJSONObject: body)
+    }
+
+    /// Opens the connection to the API while they are still talking, so the first
+    /// plan doesn't pay for the TLS handshake. Listing models is free.
+    @concurrent
+    static func warm(_ route: Route) async {
+        if case .max(let path, let model) = route {
+            await WarmClaude.shared.warm(path: path, model: model)
+            return
+        }
+        guard case .api(let key, _) = route else { return }
+        var http = URLRequest(url: URL(string: "https://api.anthropic.com/v1/models?limit=1")!, timeoutInterval: 10)
+        http.setValue(key, forHTTPHeaderField: "x-api-key")
+        http.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
+        _ = try? await Transport.session.data(for: http)
     }
 
     private struct Reply: Decodable {
@@ -93,6 +138,13 @@ enum Brain {
 
     // MARK: claude CLI (no key needed; slower)
 
+    static var childEnvironment: [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        environment["AGENT_PLAYER_CHILD"] = "1"
+        environment.removeValue(forKey: "ANTHROPIC_API_KEY")
+        return environment
+    }
+
     private final class Running: @unchecked Sendable {
         let process = Process()
     }
@@ -109,23 +161,27 @@ enum Brain {
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = ["-p", "Follow the instructions on stdin. Reply with the JSON only.",
                              "--model", model, "--output-format", "json", "--tools", "",
-                             "--no-session-persistence", "--json-schema", Orchestrator.schema]
-        var environment = ProcessInfo.processInfo.environment
-        environment["AGENT_PLAYER_CHILD"] = "1" // Agent Player must not list this run as a session.
-        process.environment = environment
+                             "--no-session-persistence", "--json-schema", Orchestrator.schema,
+                             // No MCP servers, plugins, hooks or skills: 1.5 s less to start.
+                             "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands"]
+        process.environment = childEnvironment
         process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         let stdin = Pipe(), stdout = Pipe()
+        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
         let deadline = Task.detached {
-            try? await Task.sleep(for: .seconds(60))
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
             if running.process.isRunning { running.process.terminate() }
         }
         defer { deadline.cancel() }
         let output: Data = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
             try process.run()
-            stdin.fileHandleForWriting.write(Data(input.utf8))
+            defer { if process.isRunning { process.terminate() } }
+            try Task.checkCancellation()
+            try stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
             try? stdin.fileHandleForWriting.close()
             let data = stdout.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()

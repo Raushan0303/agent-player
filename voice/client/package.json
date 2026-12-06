@@ -1,0 +1,12 @@
+{
+  "name": "vesper-voice-client",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": { "build": "esbuild src/main.js --bundle --format=iife --minify --outfile=dist/vesper-voice.js" },
+  "dependencies": {
+    "@pipecat-ai/client-js": "^1.19.0",
+    "@pipecat-ai/small-webrtc-transport": "^1.12.0"
+  },
+  "devDependencies": { "esbuild": "^0.28.2" }
+}
