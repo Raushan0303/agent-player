@@ -55,7 +55,25 @@ final class Assistant {
     private var connecting: Task<Void, Never>?
     private var batch = BriefingBatcher()
     private var index = SessionIndex()
-    private var history: [Message] = []
+    // The conversation, saved on this Mac so a restart within the hour keeps the thread.
+    private var store = HistoryStore.standard
+    /// `Vesper --turn` reads what happens through this.
+    var observe: ((String) -> Void)?
+    var idle: Bool { work == nil && computing == nil }
+    private var lines: [HistoryStore.Line] = []
+    private var history: [Message] { lines.map { Message(role: $0.role, text: $0.text) } }
+    // The hybrid's instant half: the screen moves on the words alone, before any model call.
+    private var instant = InstantGate()
+    private var instantDone: (action: Instant, sessionID: String?)?
+    private var appNames: Set<String> = []
+    // The computer agent works in the background; a new request steers it.
+    private let hands = MacTools()
+    private var computing: Task<Void, Never>?
+    private var computerTask: String?
+    private var lastComputer: (task: String, reply: String, at: TimeInterval)?
+    private var heldReply: String?
+    private var watchdog: NSObjectProtocol?
+    private var computeID = 0
     private var conversation = Conversation()
     private var turnSource = Summon.manual
     private var said: String?          // the sentence being planned; more words join it
@@ -75,7 +93,19 @@ final class Assistant {
     }
     private static let cancelled = "Cancelled. Nothing was sent."
 
+    /// A voice assistant has to answer at once. Without this, macOS naps an
+    /// accessory app with nothing on screen, and its Claude processes with it:
+    /// a warm planner then sat on an open connection for 30 seconds.
+    private var awake: NSObjectProtocol?
+
+    private func stayAwake() {
+        guard awake == nil else { return }
+        awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                      reason: "Vesper answers voice requests")
+    }
+
     func start() {
+        stayAwake()
         state.quiet = !(UserDefaults.standard.object(forKey: "speakAloud") as? Bool ?? true)
         activateBrain()
         details.onUpdate = { [weak self] in self?.updateCard($0) }
@@ -95,6 +125,14 @@ final class Assistant {
         input.onLevel = { [weak self] in self?.state.level = $0 }
         input.onError = { [weak self] issue in self?.failed(issue) }
         input.onNotice = { [weak self] in self?.notice($0) }
+        lines = store.load()
+        loadAppNames()
+        if let agent = ComputerAgent.Configuration() { Task { await ComputerAgent.shared.warm(agent) } }
+        watchdog = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let id = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier ?? ""
+            MainActor.assumeIsolated { self?.activated(id) }
+        }
         rest()
 
         feed = Task { [weak self] in
@@ -112,6 +150,32 @@ final class Assistant {
         refreshing?.cancel()
         connecting?.cancel()
         Task { await WarmClaude.shared.stop() }
+        computing?.cancel()
+        Task { await ComputerAgent.shared.shutdown() }
+        if let watchdog { NSWorkspace.shared.notificationCenter.removeObserver(watchdog) }
+    }
+
+    /// `Vesper --turn "settings khol"`: the whole turn pipeline with no microphone,
+    /// no sound and a throwaway history.
+    func startHeadless() {
+        stayAwake()
+        VoiceInput.off = true
+        state.quiet = true
+        store = HistoryStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("vesper-turn-\(UUID().uuidString).json"))
+        activateBrain()
+        details.onUpdate = { [weak self] in self?.updateCard($0) }
+        dashboard.onError = { [weak self] in self?.showAnswer($0) }
+        loadAppNames()
+        if let agent = ComputerAgent.Configuration() { Task { await ComputerAgent.shared.warm(agent) } }
+        prefetch()
+    }
+
+    func typed(_ text: String) {
+        instant.reset()
+        instantDone = nil
+        turnSource = .push(now)
+        prefetch()
+        startTurn(text, named: true, push: true)
     }
 
     // MARK: Settings
@@ -184,11 +248,12 @@ final class Assistant {
     }
 
     private func stopCurrent() -> Bool {
+        let stoppedComputer = stopComputer()
         guard work != nil || state.phase == .speaking || state.phase == .thinking || state.card?.sending != nil else {
-            return false
+            if stoppedComputer { notice("ठीक है, रोक दिया।"); settle() }
+            return stoppedComputer
         }
         interrupt()
-        readout("")
         settle()
         return true
     }
@@ -198,13 +263,15 @@ final class Assistant {
         case .press(let time):
             if calling {
                 call.say("interrupt", [:])
+                firstWords = nil
                 interrupt(keepSend: true)
                 phase(.listening)
             } else {
                 interrupt(keepSend: true)
+                instant.reset()
+                instantDone = nil
                 pushActive = true
                 turnSource = .push(time)
-                readout("")
                 phase(.listening)
                 overlay.present()
                 input.listen(.push(time), credential: credentials.deepgram, projects: index.projects)
@@ -242,12 +309,14 @@ final class Assistant {
     }
 
     private func begin(_ source: Summon) {
-        if now - sessionEnded > 15 * 60 { history.removeAll() }
+        if let last = lines.last, Date().timeIntervalSince1970 - last.at > 30 * 60 {
+            lines.removeAll()
+            store.save([])
+        }
         turnSource = source
         interrupt()
         state.session = true
         state.lingering = false
-        readout("")
         phase(.listening)
         overlay.present()
         input.listen(source, credential: credentials.deepgram, projects: index.projects, continuous: true)
@@ -269,7 +338,6 @@ final class Assistant {
         interrupt()
         if keepCard, state.card != nil {
             finishSession()
-            readout("")
             settle()
         } else { rest() }
         if let text { notice(text) }
@@ -291,7 +359,6 @@ final class Assistant {
         linger?.cancel()
         state.lingering = false
         phase(.idle)
-        readout("")
         if state.hint.isEmpty { overlay.hide() }
         overlay.hideCard()
         input.monitor(wake: wakeEnabled)
@@ -315,8 +382,9 @@ final class Assistant {
         guard !pushActive else { return }
         switch source {
         case .interruption:
-            if state.phase == .speaking || work != nil || state.card?.sending != nil {
+            if state.phase == .speaking || work != nil || state.card?.sending != nil || computing != nil {
                 interrupt()
+                stopComputer()
                 swallowHalt = true
                 settle()
             }
@@ -336,6 +404,7 @@ final class Assistant {
 
     private func prefetch() {
         if let route = brain.route { Task { await Brain.warm(route) } }
+        if let agent = ComputerAgent.Configuration() { Task { await ComputerAgent.shared.warm(agent) } }
         prefetchLikely()
         guard now - indexUpdated > 10, refreshing == nil else { return }
         let version = indexUpdated
@@ -357,6 +426,9 @@ final class Assistant {
 
     private func interim(_ words: String) {
         for session in index.subjects(words) { details.prefetch(session) }
+        // Only a deliberate Fn turn moves the screen mid-sentence; the open mic can hear the room.
+        guard pushActive, let action = instant.interim(instantReading(words)) else { return }
+        fire(action)
     }
 
     private func transcript(_ update: Transcript) {
@@ -372,6 +444,7 @@ final class Assistant {
             guard let words = firstText(update.text) else { releasedAt = nil; settle(); return }
             if VoiceCommand.isHalt(words) {
                 cancelPendingSend()
+                if stopComputer() { notice("ठीक है, रोक दिया।") }
                 settle()
                 return
             }
@@ -418,6 +491,10 @@ final class Assistant {
     private func startTurn(_ words: String, named: Bool, released: TimeInterval? = nil, push: Bool = false) {
         let arrived = now
         interrupt(keepSend: push)
+        if !push {
+            instant.reset()
+            instantDone = nil
+        }
         said = push ? nil : words
         saidNamed = named
         let id = turn
@@ -448,9 +525,20 @@ final class Assistant {
             settle()
             return
         }
+        // The hybrid: the screen moves now. A bare command ("doubt wala khol", "settings khol")
+        // is answered without Claude; anything more goes to Claude, told what is already done.
+        let reading = instantReading(text)
+        if let action = instant.final(reading) { fire(action) }
+        if let reading, reading.pure, let done = instantDone, done.action == reading.action {
+            timing?.planned = now
+            remember("user", text)
+            respond(reading.action.acknowledgement())
+            return
+        }
         // Local commands are instantaneous. Questions, including short project questions,
         // need the same context and spoken story as longer turns.
         let local = Self.quick(command, words: words) && !VoiceCommand.needsExplanation(text, command: command)
+            && instantDone == nil
         if !local, let route = brain.route {
             do {
                 try await orchestrate(text, via: route, named: named)
@@ -540,7 +628,9 @@ final class Assistant {
         let date = Date()
         let sessions = Orchestrator.catalogue(Array(index.sessions.values), including: Set(loaded.keys), now: date)
         let request = Orchestrator.request(text, sessions: sessions, screen: screen,
-                                           history: history, named: named, details: loaded, now: date)
+                                           history: history, named: named, details: loaded, now: date,
+                                           done: instantDone.map { $0.action.done($0.sessionID) },
+                                           computer: computerStatus)
         let result = try await Brain.plan(request, via: route)
         try Task.checkCancellation()
         timing?.planned = now
@@ -549,6 +639,8 @@ final class Assistant {
             return
         }
         let plan = result.focused(on: namedSubjects).restricted(to: sessions)
+        observe?("PLAN: " + plan.actions.map { [$0.type, index.sessions[$0.session_id]?.projectName].compactMap { $0 }.joined(separator: " ") }
+            .joined(separator: ", ") + (plan.say.isEmpty ? "" : " | say"))
         let did = plan.actions.compactMap { step -> String? in
             guard step.kind != nil else { return nil }
             return [step.type, index.sessions[step.session_id]?.projectName].compactMap { $0 }.joined(separator: " ")
@@ -589,6 +681,9 @@ final class Assistant {
                 if !startSending(need, text: message) { return }
             case .dismiss?:
                 closeCard()
+            case .computer?:
+                guard let request = firstText(step.text) else { continue }
+                compute(request)
             case .speak?, nil: break
             }
         }
@@ -632,6 +727,7 @@ final class Assistant {
     }
 
     private func respond(_ text: String, force: Bool = false) {
+        if let words = firstText(text) { observe?("SAY: " + words) }
         if timing?.planned == nil { timing?.planned = now }
         guard let words = firstText(text), force || !state.quiet else {
             timing?.log(audio: nil)
@@ -664,7 +760,11 @@ final class Assistant {
 
     private func settle() {
         guard !pushActive else { return }
-        readout("")
+        if let held = heldReply, work == nil {
+            heldReply = nil
+            speakComputer(held)
+            return
+        }
         if state.session {
             if !calling { input.unmute() }
             phase(botTalking ? .speaking : .listening)
@@ -678,7 +778,7 @@ final class Assistant {
             // Push-to-talk doesn't open a hands-free conversation in the background.
             phase(.idle)
             state.lingering = state.card != nil
-            input.monitor(wake: wakeEnabled, stopOnly: state.card?.sending != nil)
+            input.monitor(wake: wakeEnabled, stopOnly: state.card?.sending != nil || computing != nil)
             fadeCard()
             return
         }
@@ -764,8 +864,7 @@ final class Assistant {
             if case .ordinal(let index) = choice, card.needs.indices.contains(index) {
                 focus(card.needs[index])
                 respond("ये रहा काम।")
-            }
-            else { respond("कौन सा project खोलूँ?") }
+            } else { respond("कौन सा project खोलूँ?") }
             return
         }
         guard let need = focused else {
@@ -783,6 +882,7 @@ final class Assistant {
 
     @discardableResult
     private func startSending(_ need: NeedCard, text: String) -> Bool {
+        guard index.sessions[need.id] != nil else { showAnswer(ServiceError.unknownProject.explanation); return false }
         guard !Safety.requestsAppControl(text) else { showAnswer(Safety.refusal); return false }
         guard state.card?.sending == nil else { showAnswer("A message is already counting down."); return false }
         linger?.cancel()
@@ -800,6 +900,7 @@ final class Assistant {
             do {
                 try await API.reply(to: need.id, text: text, fork: need.forks)
                 sent[need.id, default: []].append(SentMessage(text: text, date: Date()))
+                remember("assistant", "[sent to \(need.project), id=\(need.id)] \(text.prefix(240))")
                 updateCard(need.id)
                 if state.card?.sending == nil {
                     state.card?.hint = nil
@@ -822,6 +923,7 @@ final class Assistant {
         sending = nil
         state.card?.sending = nil
         state.card?.hint = Self.cancelled
+        remember("assistant", Self.cancelled)
         overlay.showCard()
         phase(state.phase)
         Log.note("send cancelled")
@@ -858,6 +960,156 @@ final class Assistant {
             closeCard()
             settle()
         }
+    }
+
+    // MARK: Instant actions
+
+    private func loadAppNames() {
+        Task.detached(priority: .utility) { [weak self] in
+            var names = Set(MacTools.installedApps().compactMap { name, url in
+                Safety.blocked(bundleID: MacTools.bundleID(of: url)) ? nil : name
+            })
+            names.formUnion(MacTools.aliases.keys)
+            let found = names
+            await MainActor.run { self?.appNames = found }
+        }
+    }
+
+    private func instantReading(_ text: String) -> Instant.Reading? {
+        guard !Safety.requestsAppControl(text) else { return nil }
+        return Instant.read(text, projects: index.projects, apps: appNames)
+    }
+
+    private func fire(_ action: Instant) {
+        var sessionID: String?
+        switch action {
+        case .task(let project):
+            guard let need = need(for: project) else { return }
+            focus(need)
+            sessionID = need.id
+        case .open(let project):
+            guard let need = need(for: project), (try? openTask(need.id)) != nil else { return }
+            sessionID = need.id
+        case .pending:
+            showQueue()
+        case .dashboard:
+            dashboard.home()
+        case .app(let name):
+            Task { [hands] in
+                do { _ = try await hands.openApp(name) } catch { Log.note("instant open failed: \(name)") }
+            }
+        }
+        instantDone = (action, sessionID)
+        Log.note("instant: \(action)")
+        observe?("INSTANT: \(action)")
+    }
+
+    // MARK: The computer agent
+
+    private var computerStatus: String? {
+        if let computerTask, computing != nil { return "busy with: \(computerTask)" }
+        if let last = lastComputer, now - last.at < 600 { return "idle; last did: \(last.task) → \(last.reply.prefix(200))" }
+        return nil
+    }
+
+    /// Hands a request to the computer agent. A request while one runs steers it:
+    /// the agent interrupts itself and follows the newest words.
+    private func compute(_ request: String) {
+        guard let configuration = ComputerAgent.Configuration() else {
+            notice("Claude CLI नहीं मिला, computer का काम नहीं हो सकता।")
+            return
+        }
+        computeID &+= 1
+        let id = computeID
+        computing?.cancel()
+        computerTask = request
+        heldReply = nil
+        Log.note("computer: \(request.prefix(160))")
+        observe?("COMPUTER: " + request)
+        computing = Task { [weak self] in
+            await ComputerAgent.shared.warm(configuration)
+            do {
+                let reply = try await ComputerAgent.shared.run(request) { step in
+                    Task { @MainActor in self?.computerStepped(step, id: id) }
+                }
+                self?.computed(reply, request: request, id: id)
+            } catch is CancellationError {
+            } catch {
+                self?.computeFailed(error, request: request, id: id)
+            }
+        }
+        computerStepped("Working", id: id)
+    }
+
+    private func computerStepped(_ step: String, id: Int) {
+        guard id == computeID, computing != nil else { return }
+        // The step is for logs only: the pill just says "Working".
+        observe?("  step: " + step)
+        Log.note("computer step: \(step)")
+        overlay.present()
+        if !pushActive, work == nil, state.phase != .speaking { phase(.working) }
+    }
+
+    private func computed(_ reply: String, request: String, id: Int) {
+        guard id == computeID else { return }
+        computing = nil
+        computerTask = nil
+        lastComputer = (request, reply, now)
+        observe?("COMPUTER DONE")
+        remember("assistant", "[computer did: \(request.prefix(160))] \(reply)")
+        Log.note("computer done")
+        deliver(reply)
+    }
+
+    private func computeFailed(_ error: Error, request: String, id: Int) {
+        guard id == computeID else { return }
+        computing = nil
+        computerTask = nil
+        observe?("COMPUTER FAILED: \(error)")
+        let text = switch error {
+        case ComputerAgent.Failure.timedOut: "बहुत time लग रहा था, इसलिए रोक दिया।"
+        case ComputerAgent.Failure.unavailable: "Claude अभी चल नहीं पाया, फिर से बोलना।"
+        default: "वो काम पूरा नहीं हो पाया।"
+        }
+        Log.note("computer failed: \(error)")
+        remember("assistant", "[computer failed: \(request.prefix(160))] \(text)")
+        deliver(text)
+    }
+
+    /// The agent's answer never talks over you or over another reply.
+    private func deliver(_ reply: String) {
+        if pushActive || work != nil { heldReply = reply; return }
+        speakComputer(reply)
+    }
+
+    private func speakComputer(_ reply: String) {
+        guard let words = firstText(reply) else { settle(); return }
+        if state.quiet { notice(words); settle(); return }
+        timing = nil
+        respond(words)
+    }
+
+    @discardableResult
+    private func stopComputer() -> Bool {
+        guard computing != nil else { return false }
+        computeID &+= 1
+        computing?.cancel()
+        computing = nil
+        computerTask = nil
+        heldReply = nil
+        observe?("COMPUTER STOPPED")
+        Task { await ComputerAgent.shared.stop() }
+        remember("assistant", "[computer stopped by the user]")
+        Log.note("computer stopped")
+        return true
+    }
+
+    /// WhatsApp or Telegram in front: the agent stops before it can type or click into it.
+    private func activated(_ bundleID: String) {
+        guard Safety.blocked(bundleID: bundleID), computing != nil else { return }
+        stopComputer()
+        Log.note("computer stopped: a blocked app came to the front")
+        notice("WhatsApp/Telegram सामने आया, इसलिए computer का काम रोक दिया।")
     }
 
     // MARK: The voice call
@@ -1003,12 +1255,11 @@ final class Assistant {
         }
         interrupt()
         if state.card != nil { // A follow-up that came to nothing: keep the card.
-            readout("")
             settle()
             if issue != .timeout { notice(issue.message) }
             return
         }
-        if issue == .timeout && state.readout.isEmpty {
+        if issue == .timeout {
             rest() // Woken by mistake: fade away silently.
             return
         }
@@ -1036,7 +1287,7 @@ final class Assistant {
     }
 
     private func notice(_ text: String) {
-        Log.note("notice: \(text)")
+        observe?("NOTICE: " + text)
         hideNotice?.cancel()
         state.hint = text
         overlay.present()
@@ -1048,17 +1299,14 @@ final class Assistant {
         }
     }
 
-    private func readout(_ text: String) {
-        state.readout = text.replacingOccurrences(of: "\n", with: " ")
-    }
-
     private func explain(_ error: Error) -> String {
         (error as? ServiceError ?? .unavailable).explanation
     }
 
     private func remember(_ role: String, _ text: String) {
-        history.append(Message(role: role, text: text))
-        history = Array(history.suffix(16))
+        lines.append(.init(role: role, text: HistoryStore.clean(text), at: Date().timeIntervalSince1970))
+        lines = Array(lines.suffix(HistoryStore.limit))
+        store.save(lines)
     }
 
     // MARK: Session feed and proactive cards

@@ -225,7 +225,7 @@ final class VoiceCall: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNavigat
             if active { active = false; onEvent(.ended(nil)) }
         case "error":
             let text = body["message"] as? String ?? "unknown"
-            Log.note("call error: \(text)")
+            Log.note("voice call reported an error")
             if active, text.hasPrefix("connect") { active = false; onEvent(.ended("I couldn’t start the voice call.")) }
         default: break
         }

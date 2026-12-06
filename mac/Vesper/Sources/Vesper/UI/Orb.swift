@@ -252,36 +252,96 @@ private struct MeshOrb: View {
     }
 }
 
-// MARK: - Briefing panel: the one quiet surface for what Vesper hears and says
+// MARK: - Status: one word under the orb, like Skydive's "Listening · Working"
 
+/// What you said is never shown. A Liquid Glass capsule says what Vesper is doing in
+/// one word; a rare message ("WhatsApp नहीं खोल सकती") comes as a small notification.
 struct BriefingView: View {
     let state: OrbState
 
     var body: some View {
-        let text = state.hint.isEmpty ? state.readout : state.hint
-        VStack(alignment: .leading, spacing: 7) {
-            Text(state.label.uppercased())
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .tracking(1.6)
-                .foregroundStyle(.white.opacity(0.5))
-            if !text.isEmpty {
-                Text(text)
-                    .font(.system(size: 15.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(Theme.cream.opacity(0.96))
-                    .lineSpacing(2.5)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .contentTransition(.opacity)
+        let notice = state.hint
+        let word = state.status
+        ZStack(alignment: .top) {
+            if !notice.isEmpty {
+                NoticeCard(text: notice)
+                    .transition(.asymmetric(insertion: .scale(scale: 0.9, anchor: .top).combined(with: .opacity), removal: .opacity))
+            } else if let word {
+                StatusCapsule(word: word, phase: state.phase)
+                    .transition(.scale(scale: 0.85, anchor: .top).combined(with: .opacity))
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 15)
-        .frame(width: text.isEmpty ? nil : 404, alignment: .leading)
-        .vesperGlass(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .opacity(text.isEmpty && state.phase != .listening && state.phase != .thinking ? 0 : 1)
-        .animation(.smooth(duration: 0.35), value: text)
-        .animation(.smooth(duration: 0.35), value: state.label)
+        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: notice)
+        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: word)
+        .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, 8)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct StatusCapsule: View {
+    let word: String
+    let phase: Phase
+
+    var body: some View {
+        HStack(spacing: 7) {
+            symbol
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(phase.tint)
+                .frame(width: 16)
+            Text(word)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .contentTransition(.opacity)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 32)
+        .glassEffect(.regular, in: Capsule())
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private var symbol: some View {
+        switch phase {
+        case .listening, .idle: Image(systemName: "waveform").symbolEffect(.variableColor.iterative, options: .repeating)
+        case .thinking: Image(systemName: "sparkle").symbolEffect(.pulse, options: .repeating)
+        case .working: Image(systemName: "circle.dotted").symbolEffect(.rotate, options: .repeating)
+        case .speaking: Image(systemName: "speaker.wave.2.fill").symbolEffect(.variableColor.iterative, options: .repeating)
+        }
+    }
+}
+
+/// Like a notification banner: the orb as the app icon, "Vesper", one or two lines.
+private struct NoticeCard: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            Group {
+                if let image = PearlOrb.image {
+                    Image(nsImage: image).resizable().interpolation(.high)
+                } else {
+                    Circle().fill(Theme.iris.gradient)
+                }
+            }
+            .frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Vesper")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.95))
+                Text(text)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .lineLimit(2)
+                    .lineSpacing(1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(width: 340)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }

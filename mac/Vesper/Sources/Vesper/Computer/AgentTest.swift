@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 
@@ -20,10 +21,29 @@ enum AgentTest {
     static func run(_ requests: String, writingTo path: String) async -> Bool {
         let steps = Steps()
         var ok = true
+        if requests.hasPrefix("!tree") {
+            // `--agent-test "!tree System Settings" out.txt`: what read_window sees.
+            let app = String(requests.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            let appName = app.hasPrefix("!") ? String(app.dropFirst()).trimmingCharacters(in: .whitespaces) : app
+            if let running = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == appName }) {
+                running.activate()
+                try? await Task.sleep(for: .milliseconds(600))
+            }
+            let tools = MacTools()
+            let text = (requests.hasPrefix("!tree!") ? try? tools.raw(app: String(app.dropFirst()).trimmingCharacters(in: .whitespaces))
+                        : try? tools.tree(app: app.isEmpty ? nil : app, query: nil)) ?? "read failed"
+            try? text.write(toFile: path, atomically: true, encoding: .utf8)
+            return true
+        }
         if let configuration = ComputerAgent.Configuration() {
             steps.add("model \(configuration.model), effort \(configuration.effort), accessibility \(AXIsProcessTrusted())")
             await ComputerAgent.shared.warm(configuration)
             for request in requests.components(separatedBy: "|||").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+                if request.hasPrefix("!wait") {
+                    try? await Task.sleep(for: .seconds(Double(request.dropFirst(5).trimmingCharacters(in: .whitespaces)) ?? 5))
+                    steps.add("(waited)")
+                    continue
+                }
                 steps.add("USER: \(request)")
                 do {
                     let reply = try await ComputerAgent.shared.run(request) { steps.add("  step: \($0)") }

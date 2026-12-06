@@ -29,6 +29,8 @@ enum Summon {
 
 @MainActor
 final class VoiceInput {
+    /// `Vesper --turn`: the microphone never opens.
+    static var off = false
     var onSummon: (Summon) -> Void = { _ in }
     var onTranscript: (Transcript) -> Void = { _ in }
     var onError: (VoiceIssue) -> Void = { _ in }
@@ -113,6 +115,7 @@ final class VoiceInput {
     }
 
     func monitor(wake: Bool, speaking text: String? = nil, followUp: Bool = false, stopOnly: Bool = false) {
+        guard !Self.off else { return }
         Log.note("monitor wake=\(wake) speaking=\(text != nil) followUp=\(followUp)")
         reset()
         wakeEnabled = wake
@@ -202,6 +205,7 @@ final class VoiceInput {
     /// open, every pause hands over what was said, and it runs until reset or the
     /// room has been quiet for five minutes. The name is no longer needed.
     func listen(_ source: Summon, credential: Task<String?, Never>, projects: [String], continuous: Bool = false, resuming: Bool = false) {
+        guard !Self.off else { return }
         Log.note("listen \(source)\(continuous ? " (conversation)" : "")")
         let saved = recent
         let heard = wake.heardTime
@@ -433,6 +437,7 @@ final class VoiceInput {
     /// Vesper is about to talk. The speakers reach the mic, so until `unmute()` only a
     /// stop word that isn't in the reply counts.
     func mute(during reply: String) {
+        guard !Self.off else { return }
         guard conversing else { return }
         muted = reply
         endpoint?.cancel()
@@ -441,6 +446,7 @@ final class VoiceInput {
     }
 
     func unmute() {
+        guard !Self.off else { return }
         guard conversing, muted != nil else { return }
         muted = nil
         // The reply's last words are still on their way back from Deepgram.

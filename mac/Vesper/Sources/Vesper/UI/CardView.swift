@@ -9,25 +9,63 @@ final class CardRelay {
     var handle: (CardAction) -> Void = { _ in }
 }
 
-/// The card's ink on plum glass: cream text, amber for what needs you.
+/// Ink on dark Liquid Glass, as on an iPhone notification: white, two greys, amber for "needs you".
 private enum Ink {
-    static let primary = Theme.cream
-    static let body = Theme.cream.opacity(0.86)
-    static let muted = Theme.cream.opacity(0.6)
-    static let amber = Color(red: 1.0, green: 0.79, blue: 0.5)
-    static let amberFill = Color(red: 0.94, green: 0.58, blue: 0.15).opacity(0.24)
-    static let fill = Color.white.opacity(0.075)
-    static let stroke = Color.white.opacity(0.16)
-    static let mint = Color(red: 0.58, green: 0.9, blue: 0.74)
+    static let primary = Color.white
+    static let body = Color.white.opacity(0.86)
+    static let muted = Color.white.opacity(0.55)
+    static let amber = Color(red: 1.0, green: 0.73, blue: 0.36)
+    static let fill = Color.white.opacity(0.12)
+    static let mint = Color(red: 0.45, green: 0.88, blue: 0.62)
 }
 
-/// The top-right card, where macOS shows notifications. Same language as the
-/// dashboard: plum Liquid Glass, cream ink, an amber tag, glass option chips.
+/// Words cut down for a glance: the first clause, never the explanation after it.
+enum Glance {
+    static func clause(_ text: String, words: Int = 14) -> String {
+        var line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        for mark in [": ", " — ", " – ", "; ", ". ", " (", ", or ", ", and ", " because ", " until "] {
+            if let range = line.range(of: mark), line.distance(from: line.startIndex, to: range.lowerBound) >= 14 {
+                line = String(line[..<range.lowerBound])
+            }
+        }
+        let parts = line.split(separator: " ")
+        if parts.count > words { line = parts.prefix(words).joined(separator: " ") + "…" }
+        return line.trimmingCharacters(in: CharacterSet(charactersIn: " .,;:"))
+    }
+
+    private static let filler: Set<String> = ["the", "a", "an", "them", "it", "your", "this", "that", "my"]
+
+    /// A button label of one to three words: "Approve: ship it" → "Approve",
+    /// "Paste the drafted message to them yourself" → "Paste drafted message".
+    static func button(_ option: String) -> String {
+        // "Reply 'send it' and I file it…", "Say 'go' to start…": the words to say are the button.
+        let lower = option.lowercased()
+        if lower.hasPrefix("reply") || lower.hasPrefix("say"),
+           let quoted = option.range(of: #"['‘"“][^'’"”]{1,20}['’"”]"#, options: .regularExpression) {
+            let inner = option[quoted].dropFirst().dropLast()
+            return inner.prefix(1).uppercased() + inner.dropFirst()
+        }
+        var lead = option.split(separator: ":", maxSplits: 1).first.map(String.init) ?? option
+        lead = lead.filter { !"'\"‘’“”".contains($0) }
+        for mark in [" and ", " or ", " to ", ", ", " — ", " ("] {
+            if let range = lead.range(of: mark), lead.distance(from: lead.startIndex, to: range.lowerBound) >= 4 {
+                lead = String(lead[..<range.lowerBound])
+            }
+        }
+        var words = lead.split(whereSeparator: \.isWhitespace).map(String.init)
+        if words.count > 3 { words = [words[0]] + words.dropFirst().filter { !filler.contains($0.lowercased()) } }
+        let label = words.prefix(3).joined(separator: " ")
+        return label.count > 24 ? String(label.prefix(23)) + "…" : label
+    }
+}
+
+/// The top-right card, where macOS shows notifications: Liquid Glass and SF Pro,
+/// one sentence and at most two buttons. Everything else is on the dashboard.
 struct CardView: View {
-    /// ImageRenderer can't draw Liquid Glass, so snapshots fall back to a plum fill.
+    /// ImageRenderer can't draw Liquid Glass, so snapshots fall back to a dark fill.
     nonisolated(unsafe) static var snapshotting = false
 
-    static let width: CGFloat = 364
+    static let width: CGFloat = 356
     static let margin: CGFloat = 14 // room for the shadow inside the panel
 
     let state: OrbState
@@ -48,52 +86,32 @@ struct CardView: View {
     private func content(_ card: VesperCard) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             switch card.mode {
-            case .peek:
-                peek(card)
-            case .queue:
-                HStack {
-                    Text(card.title).font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.primary)
-                    Spacer()
-                    closeButton
-                }
-                ForEach(Array(card.needs.enumerated()), id: \.element.id) { index, need in
-                    queueRow(index, need)
-                }
-            case .overview:
-                if let need = card.needs.first { overview(need, expanded: card.expanded) }
+            case .peek: peek(card)
+            case .queue: queue(card)
+            case .overview: if let need = card.needs.first { overview(need) }
             }
             footer(card)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, card.mode == .peek ? 14 : 16)
-        .frame(width: card.mode == .peek ? Self.width - 30 : Self.width, alignment: .leading)
+        .padding(16)
+        .frame(width: card.mode == .peek ? Self.width - 24 : Self.width, alignment: .leading)
         .background { glass }
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
-            .strokeBorder(LinearGradient(colors: [.white.opacity(0.42), .white.opacity(0.08)],
-                                         startPoint: .top, endPoint: .bottom), lineWidth: 1))
-        .shadow(color: Color(red: 0.114, green: 0.059, blue: 0.149).opacity(0.34), radius: 18, y: 10)
+        .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
         .animation(.smooth(duration: 0.3), value: card)
     }
 
     @ViewBuilder
     private var glass: some View {
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
         if Self.snapshotting {
-            shape.fill(LinearGradient(colors: [Color(red: 0.33, green: 0.24, blue: 0.4), Color(red: 0.22, green: 0.15, blue: 0.29)],
-                                      startPoint: .topLeading, endPoint: .bottomTrailing))
+            shape.fill(Color(white: 0.13).opacity(0.94))
         } else {
-            ZStack {
-                Color.clear.glassEffect(.regular.tint(Theme.ink.opacity(0.6)), in: shape)
-                shape.fill(LinearGradient(colors: [Color(red: 0.36, green: 0.24, blue: 0.45).opacity(0.42),
-                                                   Color(red: 0.19, green: 0.125, blue: 0.24).opacity(0.5)],
-                                          startPoint: .topLeading, endPoint: .bottomTrailing))
-            }
+            Color.clear.glassEffect(.regular, in: shape)
         }
     }
 
     private var closeButton: some View {
         Button { relay.handle(.close) } label: {
-            Image(systemName: "xmark").font(.system(size: 10.5, weight: .bold))
+            Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold))
                 .foregroundStyle(Ink.muted).frame(width: 22, height: 22)
                 .background(Ink.fill, in: Circle())
         }
@@ -101,192 +119,121 @@ struct CardView: View {
         .help("Close")
     }
 
-    /// The slide-in: one glance at what needs you, without opening anything.
-    private func peek(_ card: VesperCard) -> some View {
-        let line = card.needs.count == 1 ? card.needs[0].ask : card.needs.map(\.project).joined(separator: " · ")
-        return HStack(alignment: .top, spacing: 11) {
-            if let image = PearlOrb.image {
-                Image(nsImage: image).resizable().interpolation(.high).frame(width: 34, height: 34)
-                    .shadow(color: Theme.needsDot.opacity(0.25), radius: 6)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(card.title).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Text("now").font(.system(size: 11)).foregroundStyle(Ink.muted)
-                }
-                Text(line)
-                    .font(.system(size: 12.5)).foregroundStyle(Ink.body)
-                    .lineSpacing(1.5).lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { if let first = card.needs.first { relay.handle(.focus(first)) } }
-    }
-
-    private func avatar(_ need: NeedCard, size: CGFloat = 24) -> some View {
+    private func avatar(_ need: NeedCard, size: CGFloat) -> some View {
         Text(need.initials)
-            .font(.system(size: size * 0.42, weight: .bold)).foregroundStyle(.white)
+            .font(.system(size: size * 0.38, weight: .semibold)).foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background(Theme.avatar(need.project), in: RoundedRectangle(cornerRadius: size / 3, style: .continuous))
+            .background(Theme.avatar(need.project).gradient, in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
     }
 
-    /// "kya pending hai": one line per agent, what it is waiting for.
-    private func queueRow(_ index: Int, _ need: NeedCard) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            avatar(need, size: 28)
+    private func status(_ need: NeedCard) -> some View {
+        let waiting = need.signal == .needsYou
+        return HStack(spacing: 5) {
+            Circle().fill(waiting ? Ink.amber : Ink.muted).frame(width: 6, height: 6)
+            Text([need.signal.rawValue, need.age].filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.system(size: 12.5)).foregroundStyle(waiting ? Ink.amber : Ink.muted).lineLimit(1)
+        }
+    }
+
+    /// The slide-in: who, and the one line that matters.
+    private func peek(_ card: VesperCard) -> some View {
+        let first = card.needs.first
+        let line = card.needs.count == 1 ? Glance.clause(first?.ask ?? "", words: 10)
+            : card.needs.map(\.project).joined(separator: " · ")
+        return HStack(spacing: 11) {
+            if let first, card.needs.count == 1 { avatar(first, size: 34) }
+            else if let image = PearlOrb.image { Image(nsImage: image).resizable().interpolation(.high).frame(width: 34, height: 34) }
             VStack(alignment: .leading, spacing: 2) {
-                Text([need.project, need.age].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.muted).lineLimit(1)
-                Text(need.ask)
-                    .font(.system(size: 12.5)).foregroundStyle(Ink.body)
-                    .lineSpacing(1.5).lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(card.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
+                Text(line).font(.system(size: 13)).foregroundStyle(Ink.body).lineLimit(1)
             }
             Spacer(minLength: 0)
-            Text("\(index + 1)")
-                .font(.system(size: 11, weight: .bold)).foregroundStyle(Ink.amber)
-                .frame(width: 20, height: 20)
-                .background(Ink.amberFill, in: Circle())
         }
-        .padding(10)
-        .background(Ink.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.stroke, lineWidth: 0.5))
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .onTapGesture { relay.handle(.focus(need)) }
+        .contentShape(Rectangle())
+        .onTapGesture { if let first { relay.handle(.focus(first)) } }
     }
 
-    private func tag(_ signal: Signal) -> some View {
-        let needs = signal == .needsYou
-        return HStack(spacing: 5) {
-            Circle().fill(needs ? Theme.needsDot : Ink.muted).frame(width: 6, height: 6)
-            Text(signal.rawValue).font(.system(size: 11, weight: .semibold))
-        }
-        .foregroundStyle(needs ? Ink.amber : Ink.muted)
-        .padding(.horizontal, 9).padding(.vertical, 4)
-        .background(needs ? Ink.amberFill : Ink.fill, in: Capsule())
-    }
-
-    private func caption(_ text: String) -> some View {
-        Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.muted)
-    }
-
-    private func line(_ text: String, limit: Int = 1) -> some View {
-        Text(text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
-            .font(.system(size: 12.5)).foregroundStyle(Ink.body)
-            .lineSpacing(2).lineLimit(limit).fixedSize(horizontal: false, vertical: true)
-            .help(text)
-    }
-
-    private func sentLines(_ messages: [SentMessage]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
-                HStack {
-                    line(message.text)
-                    Spacer(minLength: 0)
-                    caption(message.age).fixedSize()
-                }
+    /// "kya pending hai": one row per agent.
+    private func queue(_ card: VesperCard) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(card.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.primary)
+                Spacer()
+                closeButton
             }
+            ForEach(Array(card.needs.enumerated()), id: \.element.id) { index, need in
+                if index > 0 { Divider().overlay(Ink.fill) }
+                HStack(spacing: 10) {
+                    avatar(need, size: 30)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(need.project).font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
+                        Text(Glance.clause(need.ask, words: 8)).font(.system(size: 12.5)).foregroundStyle(Ink.muted).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Text(need.age).font(.system(size: 12)).foregroundStyle(Ink.muted)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { relay.handle(.focus(need)) }
+            }
+        }
+    }
+
+    /// One task: who, its state, one sentence, and the decision as buttons.
+    private func overview(_ need: NeedCard) -> some View {
+        let task = need.content
+        let waiting = need.signal == .needsYou
+        let line = waiting ? firstText(task.ask, need.ask) : firstText(task.now, task.task, need.ask)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                avatar(need, size: 36)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(need.project).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
+                    status(need)
+                }
+                Spacer(minLength: 0)
+                closeButton
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { relay.handle(.open(need.id)) }
+            .help("Open on the dashboard")
+            if let line {
+                Text(Glance.clause(line))
+                    .font(.system(size: 15)).foregroundStyle(Ink.body)
+                    .lineSpacing(1.5).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .help(line)
+            }
+            actions(need, review: task.review)
         }
     }
 
     @ViewBuilder
-    private func overview(_ need: NeedCard, expanded: Bool) -> some View {
-        let task = need.content
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 7) {
-                Button { relay.handle(.open(need.id)) } label: {
-                    HStack(spacing: 6) {
-                        avatar(need, size: 23)
-                        Text(need.project).font(.system(size: 16, weight: .semibold))
-                            .tracking(-0.2).foregroundStyle(Ink.primary).lineLimit(1)
-                        Image(systemName: "arrow.up.right").font(.system(size: 10)).foregroundStyle(Ink.muted)
-                    }
-                }.buttonStyle(.plain).help("Open task on dashboard")
-                Spacer(minLength: 0)
-                tag(need.signal).fixedSize()
-                if !need.age.isEmpty { caption(need.age).fixedSize() }
-                closeButton
-            }
-            if let title = task.task {
-                Text(title).font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.primary)
-                    .lineLimit(1).help(title)
-            }
-        }
-        if let now = task.now, now != task.task {
-            VStack(alignment: .leading, spacing: 3) {
-                caption("Now")
-                line(now, limit: 2)
-            }
-        }
-        if !task.sent.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                caption("You sent")
-                if task.sent.count <= 3 {
-                    sentLines(task.sent)
-                } else {
-                    ScrollView { sentLines(task.sent) }.frame(height: 60)
+    private func actions(_ need: NeedCard, review: URL?) -> some View {
+        let options = Array(need.options.prefix(2))
+        if !options.isEmpty {
+            HStack(spacing: 8) {
+                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                    button(Self.chip(option), primary: index == 0) { relay.handle(.choose(need, option)) }.help(option)
                 }
             }
-        }
-        if task.ask != nil || !need.options.isEmpty {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("Needs you").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Ink.amber)
-                if let ask = task.ask {
-                    Text(ask).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.amber)
-                        .lineSpacing(2).lineLimit(3).fixedSize(horizontal: false, vertical: true).help(ask)
-                }
-                if !need.options.isEmpty {
-                    ForEach(Array(stride(from: 0, to: need.options.count, by: 2)), id: \.self) { start in
-                        HStack(spacing: 6) {
-                            ForEach(Array(need.options.dropFirst(start).prefix(2).enumerated()), id: \.offset) { _, option in
-                                Button { relay.handle(.choose(need, option)) } label: {
-                                    Text(Self.chip(option)).font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(Ink.primary).lineLimit(1)
-                                        .padding(.horizontal, 11).padding(.vertical, 5)
-                                        .background(Ink.fill, in: Capsule())
-                                        .overlay(Capsule().stroke(Ink.stroke, lineWidth: 1))
-                                }.buttonStyle(.plain).help(option)
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Ink.amberFill.opacity(0.52), in: RoundedRectangle(cornerRadius: 15))
-        }
-        if !task.dependencies.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                Button { relay.handle(.dependencies) } label: {
-                    HStack(spacing: 6) {
-                        caption("Waiting on · \(task.dependencies.count)")
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.muted)
-                    }
-                }.buttonStyle(.plain)
-                if expanded {
-                    ForEach(Array(task.dependencies.enumerated()), id: \.offset) { _, dependency in line(dependency) }
-                }
+        } else if let review {
+            HStack(spacing: 8) {
+                button("Review", primary: true) { relay.handle(.review(need, review)) }.help(review.absoluteString)
+                button("Open task", primary: false) { relay.handle(.open(need.id)) }
             }
         }
-        if let url = task.review {
-            HStack {
-                caption("Review")
-                line((url.host ?? "") + (url.path == "/" ? "" : url.path))
-                Spacer(minLength: 0)
-                Button("Open") { relay.handle(.review(need, url)) }
-                    .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.ink)
-                    .padding(.horizontal, 12).padding(.vertical, 5).background(Ink.primary, in: Capsule())
-                    .help(url.absoluteString)
-            }
+    }
+
+    private func button(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(primary ? Color.black : Ink.primary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background(primary ? AnyShapeStyle(Color.white.opacity(0.92)) : AnyShapeStyle(Ink.fill), in: Capsule())
+                .contentShape(Capsule())
         }
-        if let next = task.next {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                caption("Next")
-                line(next)
-            }
-        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -294,33 +241,26 @@ struct CardView: View {
         if let sending = card.sending {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Sending to \(sending.need.project) in 4s")
-                        .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
+                    Text("Sending to \(sending.need.project)…")
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
                     Spacer(minLength: 0)
                     Button("Cancel") { relay.handle(.cancel) }
                         .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.amber)
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.amber)
                 }
-                line(sending.text, limit: 3)
                 Countdown(sending: sending)
-                Text("Say “ruko” to stop it.").font(.system(size: 11)).foregroundStyle(Ink.muted)
             }
         } else if let sent = card.sent {
             Label(sent, systemImage: "checkmark.circle.fill")
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Ink.mint)
         } else if let hint = card.hint {
-            Text(hint).font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.amber)
+            Text(hint).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.amber).lineLimit(1)
         }
     }
 
     /// The short label for an option: "go: start them, after …" shows as "go".
-    nonisolated static func chip(_ option: String) -> String {
-        let lead = option.split(separator: ":", maxSplits: 1).first.map(String.init) ?? option
-        let text = lead.trimmingCharacters(in: .whitespaces)
-        return text.count > 34 ? String(text.prefix(33)) + "…" : text
-    }
-
+    nonisolated static func chip(_ option: String) -> String { Glance.button(option) }
 }
 
 /// The few seconds before an answer goes to an agent, drawn as a draining bar.

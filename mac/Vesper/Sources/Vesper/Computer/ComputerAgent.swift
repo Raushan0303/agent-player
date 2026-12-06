@@ -122,7 +122,7 @@ actor ComputerAgent {
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = Log.childErrors
         do { try process.run() } catch {
             Log.note("computer agent could not start")
             return
@@ -130,7 +130,7 @@ actor ComputerAgent {
         let token = UUID(), stdout = output.fileHandleForReading
         let reader = Task.detached { [weak self] in
             do {
-                for try await line in stdout.bytes.lines {
+                for await line in PipeLines.stream(stdout) {
                     try Task.checkCancellation()
                     await self?.read(line, from: token)
                 }
@@ -207,7 +207,7 @@ actor ComputerAgent {
                                       "request": ["subtype": "interrupt"]]
         guard var data = try? JSONSerialization.data(withJSONObject: request) else { return }
         data.append(10)
-        DispatchQueue.global(qos: .userInitiated).async { [input = child.input] in try? input.write(contentsOf: data) }
+        DispatchQueue.global(qos: .userInitiated).async { [input = child.input, data] in try? input.write(contentsOf: data) }
     }
 
     /// Steering: stop the turn in flight and wait for it to wind down, so the new
@@ -240,6 +240,7 @@ actor ComputerAgent {
     private func read(_ line: String, from token: UUID) {
         guard token == child?.token,
               let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return }
+        if Log.file != nil { Log.note("agent line: \(line.prefix(400))") }
         switch event["type"] as? String {
         case "assistant":
             guard let turn, let message = event["message"] as? [String: Any],

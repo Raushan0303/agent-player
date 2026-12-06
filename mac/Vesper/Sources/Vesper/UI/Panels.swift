@@ -151,6 +151,8 @@ final class Overlay {
 
     /// For `--demo-card`: the panel as it is on screen.
     var cardWindow: NSWindow { cardPanel }
+    /// For `--demo-ui`: the status panel under the orb.
+    var captionWindow: NSWindow { caption }
 
     func present() {
         fallbackHide?.cancel()

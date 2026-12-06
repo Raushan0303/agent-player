@@ -154,7 +154,11 @@ enum Choice: Equatable {
 
     func pick(from options: [String]) -> String? {
         switch self {
-        case .affirm: options.first(where: { ["approve", "yes", "go", "accept"].contains(NeedCard.lead($0)) }) ?? options.first
+        case .affirm:
+            options.first(where: {
+                let word = NeedCard.lead($0).split(separator: " ").first
+                return ["approve", "yes", "go", "accept"].contains(word ?? "")
+            }) ?? options.first
         case .ordinal(let index): options.indices.contains(index) ? options[index] : nil
         case .word(let word): options.first { NeedCard.lead($0) == word }
         }

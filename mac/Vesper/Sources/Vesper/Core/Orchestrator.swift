@@ -7,6 +7,7 @@ struct Plan: Decodable, Sendable, Equatable {
         enum Kind: String, Sendable {
             case showPending = "show_pending", showTask = "show_task", openTask = "open_task"
             case openURL = "open_url", openDashboard = "open_dashboard", goBack = "go_back", send, speak, dismiss
+            case computer
         }
         let type: String
         let session_id: String
@@ -28,7 +29,8 @@ struct Plan: Decodable, Sendable, Equatable {
             default: true
             }
         }
-        return Plan(say: say, actions: Array(valid.prefix(3)))
+        let hasTask = valid.contains { $0.kind == .showTask || $0.kind == .openTask }
+        return Plan(say: say, actions: Array(valid.filter { !hasTask || $0.kind != .showPending }.prefix(3)))
     }
 
     /// A single named subject must not be widened into the pending queue, even if
@@ -37,7 +39,8 @@ struct Plan: Decodable, Sendable, Equatable {
         guard subjects.count == 1, let session = subjects.first,
               !actions.isEmpty || firstText(say) != nil else { return self }
         let show = Step(type: "show_task", session_id: session.id, text: "")
-        var steps = actions.map { $0.kind == .showPending || $0.kind == .showTask ? show : $0 }
+        var steps = actions.filter { $0.kind != .showPending }
+            .map { $0.kind == .showTask ? show : $0 }
         if steps.allSatisfy({ $0.kind == .speak || $0.kind == .openURL }) { steps.insert(show, at: 0) }
         return Plan(say: say, actions: steps)
     }
@@ -81,6 +84,13 @@ enum Orchestrator {
     The user can cancel for four seconds. Don't claim it has already been sent. \
     If the target or decision is unclear ask which, without sending anything.
     - speak: explicitly requested speech ("bol ke batao"). dismiss: close the card ("bas", "chhodo").
+    - computer(text): anything to do on this Mac or the web outside the agent sessions: open or use \
+    apps, System Settings, files, the browser, typing, music, reminders, mail and so on, and any request \
+    for a suggestion, opinion or plan that needs real thought or a look at the screen. Vesper's computer \
+    agent does it and speaks the result itself, so say "". text: the request in clear English with every \
+    specific, resolved from RECENT ("haan bhej do" after the agent asked → "Yes, go ahead and send it"). \
+    While COMPUTER is busy, corrections and follow-ups ("nahi, light wala", "ruk, pehle save kar", \
+    "aur volume kam kar") are computer too. Questions about the sessions in SESSIONS are never computer.
 
     Rules:
     - "(said your name)" includes deliberate push-to-talk and is always addressed to you. Otherwise \
@@ -98,7 +108,7 @@ enum Orchestrator {
     "say":{"type":"string","description":"Spoken Hinglish acknowledgement or answer."},\
     "actions":{"type":"array","items":{"type":"object","additionalProperties":false,\
     "required":["type","session_id","text"],"properties":{\
-    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss"]},\
+    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss","computer"]},\
     "session_id":{"type":"string"},"text":{"type":"string"}}}}}}
     """
 
@@ -118,7 +128,8 @@ enum Orchestrator {
     }
 
     static func request(_ said: String, sessions: [Session], screen: Screen, history: [Message],
-                        named: Bool = false, details: [String: SessionDetails] = [:], now: Date = Date()) -> String {
+                        named: Bool = false, details: [String: SessionDetails] = [:], now: Date = Date(),
+                        done: String? = nil, computer: String? = nil) -> String {
         let live = catalogue(sessions, including: Set(details.keys), now: now)
         var parts = ["SESSIONS (newest first):"]
         parts += live.isEmpty ? ["(no active sessions)"] : live.map(line)
@@ -131,6 +142,14 @@ enum Orchestrator {
             parts.append("")
             parts.append("RECENT:")
             parts += history.suffix(10).map { "\($0.role == "user" ? "USER" : "VESPER"): \($0.text.prefix(400))" }
+        }
+        if let computer {
+            parts.append("")
+            parts.append("COMPUTER: \(computer)")
+        }
+        if let done {
+            parts.append("")
+            parts.append("ALREADY DONE ON SCREEN: \(done). Don't do it again; answer what they asked or do the rest.")
         }
         parts.append("")
         parts.append("USER NOW\(named ? " (said your name)" : ""): \(said)")

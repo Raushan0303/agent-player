@@ -103,9 +103,13 @@ enum VoiceCommand: Equatable {
         if numbered.count == 1, let index = ordinals[numbered[0]] { return .choose(.ordinal(index)) }
 
         let target = mentioned(text, projects: projects)
-        // "video-studio ko bolo …", "usko bolo …", "tell video-studio to …"
+        // "video-studio ko bolo …", "usko bolo …", "tell video-studio to …". "mere ko batao",
+        // "mujhko batao" ask Vesper herself.
+        let me: Set<String> = ["mere", "mera", "mujh", "mujhe", "hum", "ham", "humko", "hamko", "mujhko", "मेरे", "मुझ", "हम", "मुझको", "हमको"]
         if let say = words.indices.first(where: { index in
-            tell.contains(words[index]) && index > 0 && (words[index - 1].hasSuffix("ko") || words[index - 1] == "को"
+            tell.contains(words[index]) && index > 0 && !me.contains(words[index - 1])
+                && !(index > 1 && ["ko", "को"].contains(words[index - 1]) && me.contains(words[index - 2]))
+                && (words[index - 1].hasSuffix("ko") || words[index - 1] == "को"
                 || ["usko", "isko", "unko", "ise", "use", "se"].contains(words[index - 1]))
         }) {
             let rest = words[(say + 1)...].drop { ["do", "ki", "ke", "that", "दो", "कि"].contains($0) }

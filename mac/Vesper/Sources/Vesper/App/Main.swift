@@ -10,6 +10,13 @@ struct VesperMain {
         if CommandLine.arguments.contains("--selftest") {
             exit(SelfTest.run() ? EXIT_SUCCESS : EXIT_FAILURE)
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--turn"), index + 2 < CommandLine.arguments.count {
+            let turns = CommandLine.arguments[index + 1], path = CommandLine.arguments[index + 2]
+            let application = NSApplication.shared
+            application.setActivationPolicy(.accessory)
+            Task { @MainActor in exit(await TurnTest.run(turns, writingTo: path) ? EXIT_SUCCESS : EXIT_FAILURE) }
+            application.run()
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--agent-test"), index + 2 < CommandLine.arguments.count {
             // `open -n Vesper.app --args --agent-test "settings khol" out.txt`: one request to the
             // computer agent as Vesper.app itself, so its Accessibility permission applies.
@@ -48,6 +55,13 @@ struct VesperMain {
             let application = NSApplication.shared
             application.setActivationPolicy(.accessory)
             Task { @MainActor in exit(await CardDemo.run(into: folder) ? EXIT_SUCCESS : EXIT_FAILURE) }
+            application.run()
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--demo-ui"), index + 1 < CommandLine.arguments.count {
+            let folder = CommandLine.arguments[index + 1]
+            let application = NSApplication.shared
+            application.setActivationPolicy(.accessory)
+            Task { @MainActor in exit(await CardDemo.ui(into: folder) ? EXIT_SUCCESS : EXIT_FAILURE) }
             application.run()
         }
         if CommandLine.arguments.contains("--call-test") {
