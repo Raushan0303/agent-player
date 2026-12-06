@@ -1,15 +1,21 @@
 import AppKit
 
-/// Vesper's conversation loop, Skydive-style: answers are cards, voice only when asked.
-///
-/// hidden ──"Vesper…" / ⌥⌥──▶ listening ──words──▶ thinking ──▶ card (top right)
-///    ▲                                                            │
-///    └──── the card slides away ◀── lingering (follow-ups need no name) ◀┘
-///
-/// A task that needs you slides in as a small card (peek). "kya hai" opens it in place,
-/// "le chalo" opens the task page, "kya pending hai" lists every open question, "go" or
-/// "ok karo" answers the agent, "video-studio ko bolo …" instructs one. Anything sent to
-/// an agent waits four seconds on screen first; any word, Esc Esc or Cancel stops it.
+/// Latency measured at key-up, transcript delivery, plan completion and playback start.
+private struct TurnTiming {
+    let released: TimeInterval
+    let words: TimeInterval
+    var planned: TimeInterval?
+    var brain: String
+
+    func log(audio: TimeInterval?) {
+        guard let planned else { return }
+        func ms(_ value: Double) -> Int { max(0, Int(value * 1000)) }
+        let last = audio.map { "\(ms($0 - planned)) ms" } ?? "none"
+        Log.note("turn: release→words \(ms(words - released)) ms, words→plan \(ms(planned - words)) ms (\(brain)), plan→first audio \(last)")
+    }
+}
+
+/// Both input modes share one planner, one speaker at a time and one visible send countdown.
 @MainActor
 final class Assistant {
     let state = OrbState()
@@ -19,28 +25,61 @@ final class Assistant {
     private lazy var speaker = Speaker(credentials: credentials)
     private let keys = HotKeys()
     private let dashboard = Dashboard()
+    private let voiceServer = VoiceServer()
+    private let call = VoiceCall()
+    // A conversation on the Pipecat call (agent-player/voice). The app hears the
+    // first sentence itself while the call connects, then hands the mic over.
+    private var calling = false
+    private var callReady = false
+    private var handedOver = false
+    private var firstWords: String?
+    private var botTalking = false
+    private var callIdle: Task<Void, Never>?
+    private var thinkingTimeout: Task<Void, Never>?
     private var feed: Task<Void, Never>?
     private var work: Task<Void, Never>?
     private var hideNotice: Task<Void, Never>?
     private var briefing: Task<Void, Never>?
     private var linger: Task<Void, Never>?
     private var sending: Task<Void, Never>?
+    private var brain = Brain.Configuration()
+    var activeBrain: Brain.Choice { brain.selection.active }
+    var fnEnabled: Bool { keys.fnEnabled }
+    private var pushActive = false
+    private var releasedAt: TimeInterval?
+    private var timing: TurnTiming?
+    private let details = DetailCache()
+    private var sent: [String: [SentMessage]] = [:]
+    private var indexUpdated: TimeInterval = -.infinity
+    private var refreshing: Task<Void, Never>?
+    private var connecting: Task<Void, Never>?
     private var batch = BriefingBatcher()
     private var index = SessionIndex()
     private var history: [Message] = []
     private var conversation = Conversation()
     private var turnSource = Summon.manual
+    private var said: String?          // the sentence being planned; more words join it
+    private var saidNamed = false
+    private var turn = 0
+    private var swallowHalt = false     // the "ruko" that already stopped a send or a reply
+    private var sessionEnded: TimeInterval = -.infinity
+    private var reconnects: [TimeInterval] = []
     private(set) var wakeEnabled = !UserDefaults.standard.bool(forKey: "disableWake")
     var voice = Voice.selected(UserDefaults.standard.string(forKey: "voiceID")) {
         didSet { UserDefaults.standard.set(voice.rawValue, forKey: "voiceID") }
     }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
-    private var busy: Bool { state.phase != .idle || state.lingering }
+    private var busy: Bool {
+        if state.session { return state.phase != .listening || state.card != nil }
+        return state.phase != .idle || state.lingering
+    }
     private static let cancelled = "Cancelled. Nothing was sent."
 
     func start() {
-        // Like Skydive: answers appear as text. Vesper talks only when asked to.
-        state.quiet = !UserDefaults.standard.bool(forKey: "speakAloud")
+        state.quiet = !(UserDefaults.standard.object(forKey: "speakAloud") as? Bool ?? true)
+        activateBrain()
+        details.onUpdate = { [weak self] in self?.updateCard($0) }
+        keys.onFn = { [weak self] in self?.fn($0) }
         overlay.toggle = { [weak self] in self?.toggle() }
         overlay.onCard = { [weak self] in self?.cardAction($0) }
         keys.toggle = { [weak self] in self?.toggle() }
@@ -48,6 +87,8 @@ final class Assistant {
         _ = keys.install() // ⌃⌥Space, a quiet backup. Voice is the primary way in.
         keys.installDoubleOption() // ⌥ ⌥ opens Vesper.
         dashboard.onError = { [weak self] in self?.showAnswer($0) }
+        call.onEvent = { [weak self] in self?.callEvent($0) }
+        voiceServer.start()
 
         input.onSummon = { [weak self] in self?.summoned($0) }
         input.onTranscript = { [weak self] in self?.transcript($0) }
@@ -66,9 +107,47 @@ final class Assistant {
         for task in [feed, work, briefing, hideNotice, linger, sending] { task?.cancel() }
         input.stop()
         speaker.stop()
+        call.stop()
+        voiceServer.stop()
+        refreshing?.cancel()
+        connecting?.cancel()
+        Task { await WarmClaude.shared.stop() }
     }
 
     // MARK: Settings
+
+    func toggleFn() { keys.fnEnabled.toggle() }
+
+    private func activateBrain() {
+        Log.note("brain: \(brain.route?.name ?? "max (claude unavailable)")")
+        if brain.selection.missingKey, !UserDefaults.standard.bool(forKey: "missingAPIShown") {
+            UserDefaults.standard.set(true, forKey: "missingAPIShown")
+            notice("Claude API needs a key in .env. Using Claude Max.")
+        }
+        if let route = brain.route, activeBrain == .max {
+            Task { await Brain.warm(route) }
+        } else {
+            Task { await WarmClaude.shared.stop() }
+        }
+    }
+
+    func selectBrain(_ choice: Brain.Choice, spoken: Bool = false) {
+        UserDefaults.standard.set(choice.rawValue, forKey: "brain")
+        brain = Brain.Configuration()
+        activateBrain()
+        if !spoken { interrupt(keepSend: true) }
+        if calling && activeBrain != .api {
+            endCall()
+            resumeConversation()
+        }
+        if spoken {
+            let reply = brain.selection.missingKey ? "API key नहीं है, Max पर हूँ।"
+                : activeBrain == .api ? "ठीक है, API पर हूँ।" : "ठीक है, Max पर हूँ।"
+            respond(reply, force: true)
+        } else if !pushActive, state.session || state.phase != .idle || state.card != nil {
+            settle()
+        }
+    }
 
     func toggleWake() {
         wakeEnabled.toggle()
@@ -80,23 +159,135 @@ final class Assistant {
         state.quiet.toggle()
         UserDefaults.standard.set(!state.quiet, forKey: "speakAloud")
         guard state.quiet, state.phase == .speaking else { return }
-        interrupt()
+        if calling { call.say("interrupt", [:]) }
+        interrupt(keepSend: true)
         settle()
     }
 
     // MARK: Turn flow
 
     func toggle() {
-        if state.phase == .listening { stop() } else { listen(.manual) }
+        if pushActive { cancelPush() }
+        else if state.session { goToSleep() }
+        else { begin(.manual) }
     }
 
     func stop() {
-        interrupt()
-        rest()
+        if calling { call.say("interrupt", [:]) }
+        if pushActive {
+            cancelPendingSend()
+            cancelPush()
+            return
+        }
+        if stopCurrent() { return }
+        if state.session { goToSleep(notice: nil) } else { rest() }
     }
 
-    /// Back to the resting state: invisible, mic open only for the wake word.
+    private func stopCurrent() -> Bool {
+        guard work != nil || state.phase == .speaking || state.phase == .thinking || state.card?.sending != nil else {
+            return false
+        }
+        interrupt()
+        readout("")
+        settle()
+        return true
+    }
+
+    private func fn(_ event: FnHold.Event) {
+        switch event {
+        case .press(let time):
+            if calling {
+                call.say("interrupt", [:])
+                interrupt(keepSend: true)
+                phase(.listening)
+            } else {
+                interrupt(keepSend: true)
+                pushActive = true
+                turnSource = .push(time)
+                readout("")
+                phase(.listening)
+                overlay.present()
+                input.listen(.push(time), credential: credentials.deepgram, projects: index.projects)
+                prefetch()
+            }
+            let defaults = UserDefaults.standard
+            if !defaults.bool(forKey: "fnTipShown"),
+               let usage = defaults.persistentDomain(forName: "com.apple.HIToolbox")?["AppleFnUsageType"],
+               let value = Int(String(describing: usage)), value != 0 {
+                defaults.set(true, forKey: "fnTipShown")
+                notice("Fn also opens the emoji picker. In System Settings › Keyboard, set “Press 🌐 key to” to “Do Nothing”.")
+            }
+        case .release(let time):
+            guard pushActive else { return }
+            releasedAt = time
+            phase(.thinking)
+            input.releasePush()
+        case .cancel:
+            if pushActive { cancelPush() }
+        }
+    }
+
+    private func cancelPush() {
+        pushActive = false
+        releasedAt = nil
+        input.discardPush()
+        if state.session { resumeConversation() }
+        settle()
+    }
+
+    private func resumeConversation() {
+        guard state.session, !calling else { return }
+        input.listen(.manual, credential: credentials.deepgram, projects: index.projects,
+                     continuous: true, resuming: true)
+    }
+
+    private func begin(_ source: Summon) {
+        if now - sessionEnded > 15 * 60 { history.removeAll() }
+        turnSource = source
+        interrupt()
+        state.session = true
+        state.lingering = false
+        readout("")
+        phase(.listening)
+        overlay.present()
+        input.listen(source, credential: credentials.deepgram, projects: index.projects, continuous: true)
+        prefetch()
+        connectIfReady()
+    }
+
+    private func connectIfReady() {
+        guard state.session, !pushActive, !calling, activeBrain == .api else { return }
+        connecting?.cancel()
+        connecting = Task { [weak self] in
+            guard let self, await voiceServer.check(), voiceServer.ready, !Task.isCancelled,
+                  activeBrain == .api, state.session, !calling, !pushActive, state.phase == .listening else { return }
+            startCall()
+        }
+    }
+
+    private func goToSleep(notice text: String? = "Sleeping. Say “Vesper” when you need me.", keepCard: Bool = false) {
+        interrupt()
+        if keepCard, state.card != nil {
+            finishSession()
+            readout("")
+            settle()
+        } else { rest() }
+        if let text { notice(text) }
+    }
+
+    private func finishSession() {
+        if calling { endCall() }
+        guard state.session else { return }
+        sessionEnded = now
+        state.session = false
+        sent.removeAll()
+        if activeBrain == .max { Task { await WarmClaude.shared.replace() } }
+    }
+
     private func rest() {
+        finishSession()
+        said = nil
+        swallowHalt = false
         linger?.cancel()
         state.lingering = false
         phase(.idle)
@@ -106,166 +297,443 @@ final class Assistant {
         input.monitor(wake: wakeEnabled)
     }
 
-    private func interrupt() {
+    private func interrupt(keepSend: Bool = false) {
+        turn &+= 1
+        speaker.stop()
         work?.cancel()
         work = nil
+        connecting?.cancel()
+        said = nil
+        timing = nil
+        releasedAt = nil
         linger?.cancel()
         state.lingering = false
-        speaker.stop()
-        cancelPendingSend()
+        if !keepSend { cancelPendingSend() }
     }
 
     private func summoned(_ source: Summon) {
-        Log.note("summoned \(source) phase=\(state.phase) lingering=\(state.lingering)")
+        guard !pushActive else { return }
         switch source {
-        case .interruption: guard state.phase == .speaking else { return }
+        case .interruption:
+            if state.phase == .speaking || work != nil || state.card?.sending != nil {
+                interrupt()
+                swallowHalt = true
+                settle()
+            }
+            return
         case .followUp: guard state.lingering else { return }
-        case .manual, .wake: break
+        case .manual, .wake: if state.session { return }
+        case .push: return
         }
-        listen(source)
+        begin(source)
     }
 
-    private func listen(_ source: Summon) {
-        turnSource = source
-        interrupt()
-        readout("")
-        phase(.listening)
-        overlay.present()
-        input.listen(source, credential: credentials.deepgram, projects: index.projects)
+    // MARK: Context gathered during recording
+
+    private var cardID: String? {
+        state.card?.mode == .queue ? nil : state.card?.needs.first?.id
+    }
+
+    private func prefetch() {
+        if let route = brain.route { Task { await Brain.warm(route) } }
+        prefetchLikely()
+        guard now - indexUpdated > 10, refreshing == nil else { return }
+        let version = indexUpdated
+        refreshing = Task { [weak self] in
+            guard let self else { return }
+            defer { refreshing = nil }
+            guard let sessions = try? await API.sessions(), !Task.isCancelled, indexUpdated == version else { return }
+            receive(.sessions(sessions, full: true))
+            prefetchLikely()
+        }
+    }
+
+    private func prefetchLikely() {
+        let ids = [cardID, conversation.sessionID].compactMap { $0 } + pendingNeeds().map(\.id)
+        for id in Set(ids) {
+            if let session = index.sessions[id] { details.prefetch(session) }
+        }
+    }
+
+    private func interim(_ words: String) {
+        for session in index.subjects(words) { details.prefetch(session) }
     }
 
     private func transcript(_ update: Transcript) {
-        guard state.phase == .listening else { return }
-        readout(update.text)
-        guard update.final else { return }
-        let text = update.text
-        phase(.thinking)
-        input.monitor(wake: wakeEnabled) // Saying the name again restarts the turn.
-        work = Task { [weak self] in await self?.handle(text) }
-    }
-
-    private func handle(_ text: String) async {
-        let card = state.card
-        let focused = card?.mode == .queue ? nil : card?.needs.first
-        let command = VoiceCommand.interpret(text, sessionID: focused?.id ?? conversation.sessionID,
-                                             options: focused?.options ?? [], projects: index.projects)
-        // Without the name, a one- or two-word scrap ("Hello.") is more likely the room.
-        let words = text.split { !$0.isLetter && !$0.isNumber }.count
-        let unaddressed = if case .followUp = turnSource { command == .question && words < 3 } else { false }
-        guard VoiceCommand.readable(text), !unaddressed else {
-            Log.note("ignored \(unaddressed ? "short follow-up" : "unreadable") turn")
-            if state.card != nil { settle() } else { stop() }
+        if !update.final { interim(update.text) }
+        if pushActive && state.card?.sending != nil && VoiceCommand.isHalt(update.text) {
+            cancelPendingSend()
+        }
+        if pushActive {
+            guard update.final else { return }
+            pushActive = false
+            if state.session { resumeConversation() }
+            else { input.monitor(wake: wakeEnabled, stopOnly: true) }
+            guard let words = firstText(update.text) else { releasedAt = nil; settle(); return }
+            if VoiceCommand.isHalt(words) {
+                cancelPendingSend()
+                settle()
+                return
+            }
+            startTurn(words, named: true, released: releasedAt, push: true)
             return
         }
-        Log.note("command \(command)")
+        if calling { firstSentence(update); return }
+        if state.session && input.conversing { heard(update); return }
+        guard state.phase == .listening, update.final else { return }
+        finishSession()
+        input.monitor(wake: wakeEnabled)
+        startTurn(update.text, named: update.named)
+    }
+
+    private func heard(_ update: Transcript) {
+        if state.card?.sending != nil, cancelPendingSend() { swallowHalt = true }
+        if !update.final, VoiceCommand.isHalt(update.text), work != nil {
+            _ = stopCurrent()
+            swallowHalt = true
+        }
+        guard update.final else { return }
+        let text = update.text
+        if VoiceCommand.isSleep(text) { goToSleep(); return }
+        if VoiceCommand.isHalt(text) {
+            if swallowHalt || stopCurrent() {
+                swallowHalt = false
+                if calling { phase(.listening) }
+                return
+            }
+            goToSleep()
+            return
+        }
+        swallowHalt = false
+        var words = text, named = update.named
+        if let previous = said, work != nil, state.phase == .thinking, VoiceCommand.brainChoice(text) == nil {
+            words = previous + " " + text
+            named = named || saidNamed
+        }
+        let lastVoice = input.lastSpeech
+        let endpoint = !calling && lastVoice > 0 && now - lastVoice < 5 ? lastVoice : nil
+        startTurn(words, named: named, released: releasedAt ?? endpoint)
+    }
+
+    private func startTurn(_ words: String, named: Bool, released: TimeInterval? = nil, push: Bool = false) {
+        let arrived = now
+        interrupt(keepSend: push)
+        said = push ? nil : words
+        saidNamed = named
+        let id = turn
+        timing = TurnTiming(released: released ?? arrived, words: arrived, brain: "local")
+        phase(.thinking)
+        work = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await handle(words, named: named)
+            guard turn == id else { return }
+            said = nil
+            work = nil
+        }
+    }
+
+    private func handle(_ text: String, named: Bool) async {
+        let card = state.card
+        let last = conversation.sessionID.flatMap { index.sessions[$0] }.map(enriched)
+        let focused = card?.mode == .queue ? nil : card?.needs.first ?? last
+        let command = VoiceCommand.interpret(text, sessionID: focused?.id ?? conversation.sessionID,
+                                             options: focused?.options ?? [], projects: index.projects)
+        let words = text.split { !$0.isLetter && !$0.isNumber }.count
+        if case .brain(let choice) = command {
+            selectBrain(choice, spoken: true)
+            return
+        }
+        guard !Safety.requestsAppControl(text) else { notice(Safety.refusal); settle(); return }
+        guard named || (VoiceCommand.readable(text) && !(state.session && command == .question && words < 2)) else {
+            settle()
+            return
+        }
+        // Local commands are instantaneous. Questions, including short project questions,
+        // need the same context and spoken story as longer turns.
+        let local = Self.quick(command, words: words) && !VoiceCommand.needsExplanation(text, command: command)
+        if !local, let route = brain.route {
+            do {
+                try await orchestrate(text, via: route, named: named)
+                return
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                Log.note("planner unavailable, using local commands")
+            }
+        }
+        guard !Task.isCancelled else { return }
+        timing?.planned = now
+        if command != .dismiss && command != .speak { remember("user", text) }
         do {
             switch command {
+            case .brain: break
             case .dismiss:
-                if card?.hint == Self.cancelled { settle() } else { stop() }
+                closeCard()
+                respond("ठीक है, बंद कर रही हूँ।")
             case .back:
-                phase(.working)
                 try await dashboard.back()
                 try Task.checkCancellation()
-                stop()
+                closeCard()
+                respond("वापस ले चलती हूँ।")
             case .show(let id):
                 try openTask(id)
+                respond("ठीक है, खोल रही हूँ।")
             case .expand:
-                if let card, card.mode == .peek, card.needs.count > 1 { showQueue(card.needs) }
-                else if let focused { focus(focused) }
-                else { showQueue() }
+                if let focused { focus(focused); respond("ये रहा काम।") }
+                else if let id = conversation.sessionID, let session = index.sessions[id] {
+                    focus(NeedCard(session: session))
+                    respond("ये रहा काम।")
+                } else { showQueue(); respond(queueReply) }
             case .speak:
-                speakCard()
+                respond(firstText(conversation.story) ?? "किस काम के बारे में?", force: true)
             case .pending:
                 showQueue()
+                respond(queueReply)
             case .project(let name):
-                if let need = need(for: name) { focus(need) } else { try await answer(text, act: true) }
+                guard let need = need(for: name) else { throw ServiceError.unknownProject }
+                focus(need)
+                respond("ठीक है, \(need.project) खोल रही हूँ।")
             case .choose(let choice):
                 choose(choice, card: card, focused: focused)
-            case .instruct(let project, let words):
-                let target = project.flatMap(need(for:)) ?? focused
-                    ?? conversation.sessionID.flatMap { index.sessions[$0] }.map(NeedCard.init)
-                guard let target else {
-                    hint("Which task? Say “video-studio ko bolo …”.")
-                    return
-                }
-                startSending(target, text: words)
+            case .instruct:
+                // A failed plan must not turn an ambiguous instruction into an automatic send.
+                respond("Instruction समझ नहीं पाई, फिर बोलना।")
             case .question:
-                try await answer(text, act: true)
+                respond("अभी जवाब नहीं मिल पाया।")
             }
         } catch {
             if !Task.isCancelled { showAnswer(explain(error)) }
         }
     }
 
-    private func answer(_ question: String, act: Bool) async throws {
-        let response = try await API.ask(question, history: history)
+    nonisolated static func quick(_ command: VoiceCommand, words: Int) -> Bool {
+        switch command {
+        case .brain: true
+        case .instruct, .question: false
+        case .dismiss, .speak, .choose, .back: words <= 5
+        case .show, .expand, .pending, .project: words <= 6
+        }
+    }
+
+    func openDashboard() { dashboard.home() }
+
+    // MARK: Orchestrating
+
+    private func orchestrate(_ text: String, via route: Brain.Route, named: Bool) async throws {
+        timing?.brain = activeBrain.rawValue
+        let namedSubjects = index.subjects(text)
+        let subjects = namedSubjects.isEmpty
+            ? index.subjects("", cardID: cardID, lastID: conversation.sessionID) : namedSubjects
+        async let context = details.load(subjects)
+        let screen = await screen()
+        var loaded = await context
         try Task.checkCancellation()
-        if act {
-            switch response.action {
-            case .focus, .open:
-                if let id = response.session_ids.first {
-                    phase(.working)
-                    try dashboard.show(id: id)
-                }
-            case .back:
-                phase(.working)
-                try await dashboard.back()
-            case .none: break
+        // A revision can change while the request is being assembled. Never hand the
+        // planner stale options or links. The index still supplies a minimal brief.
+        for subject in subjects {
+            guard let current = index.sessions[subject.id] else { loaded[subject.id] = nil; continue }
+            if loaded[subject.id] == nil || current.updatedAt != subject.updatedAt {
+                loaded[subject.id] = SessionDetails(project: current.projectName, task: current.current?.task,
+                                                    now: current.current?.headline, links: SessionDetails
+                                                        .reviewLinks(current.current?.review).map(\.absoluteString))
             }
+        }
+        let date = Date()
+        let sessions = Orchestrator.catalogue(Array(index.sessions.values), including: Set(loaded.keys), now: date)
+        let request = Orchestrator.request(text, sessions: sessions, screen: screen,
+                                           history: history, named: named, details: loaded, now: date)
+        let result = try await Brain.plan(request, via: route)
+        try Task.checkCancellation()
+        timing?.planned = now
+        guard result.actions.contains(where: { $0.kind != nil }) || firstText(result.say) != nil else {
+            settle()
+            return
+        }
+        let plan = result.focused(on: namedSubjects).restricted(to: sessions)
+        let did = plan.actions.compactMap { step -> String? in
+            guard step.kind != nil else { return nil }
+            return [step.type, index.sessions[step.session_id]?.projectName].compactMap { $0 }.joined(separator: " ")
+        }
+        remember("user", text)
+        remember("assistant", plan.say + (did.isEmpty ? "" : " [did: \(did.joined(separator: ", "))]"))
+        try await execute(plan, context: loaded)
+    }
+
+    private func execute(_ plan: Plan, context: [String: SessionDetails]) async throws {
+        let explicit = plan.actions.contains { $0.kind == .speak }
+        var reply = plan.say
+        for step in plan.actions.prefix(3) {
             try Task.checkCancellation()
+            let need = index.sessions[step.session_id].map(NeedCard.init)
+            switch step.kind {
+            case .showPending?:
+                showQueue()
+            case .showTask?:
+                if let need { focus(need) }
+            case .openTask?:
+                if let need { try openTask(need.id) }
+            case .openURL?:
+                guard let need, let url = URL(string: step.text),
+                      context[need.id]?.safeLinks.contains(url) == true else {
+                    reply = "Review link नहीं मिला।"
+                    continue
+                }
+                openReview(url)
+            case .openDashboard?:
+                dashboard.home()
+            case .goBack?:
+                try await dashboard.back()
+                try Task.checkCancellation()
+                closeCard()
+            case .send?:
+                guard let need, let message = firstText(step.text) else { continue }
+                if !startSending(need, text: message) { return }
+            case .dismiss?:
+                closeCard()
+            case .speak?, nil: break
+            }
         }
-        remember("user", question)
-        remember("assistant", response.answer)
-        conversation.remember(response.answer, ids: response.session_ids)
-        let needs = response.session_ids.compactMap { index.sessions[$0] }.map(NeedCard.init)
-            .sorted { ($0.signal == .needsYou ? 0 : 1) < ($1.signal == .needsYou ? 0 : 1) }
-        present(VesperCard(mode: .answer, answer: response.answer, needs: Array(needs.prefix(3))),
-                aloud: VoiceCommand.asksToSpeak(question))
+        if let id = cardID { conversation.remember(reply, ids: [id]) }
+        else if let id = plan.actions.first(where: { !$0.session_id.isEmpty })?.session_id {
+            conversation.remember(reply, ids: [id])
+        }
+        respond(reply, force: explicit)
     }
 
-    // MARK: Cards
+    private func openReview(_ url: URL) {
+        guard Safety.allows(url) else { return }
+        NSWorkspace.shared.open(url)
+    }
 
-    /// Puts a card up at the top right and keeps listening for a follow-up.
-    private func present(_ card: VesperCard, aloud: Bool = false) {
+    /// What is on screen, so "isko", "it" and "there" mean something to the model.
+    private func screen() async -> Orchestrator.Screen {
+        var screen = Orchestrator.Screen()
+        if let card = state.card {
+            if card.mode == .queue {
+                screen.card = "pending list: " + card.needs.enumerated()
+                    .map { "\($0.offset + 1). \($0.element.project) (id=\($0.element.id))" }.joined(separator: ", ")
+            } else if let need = card.needs.first {
+                screen.card = "\(need.project)'s task (id=\(need.id))"
+            }
+        }
+        if let route = await dashboard.route() {
+            screen.dashboard = route.hasPrefix("#/s/") ? "task page id=\(route.dropFirst(4))" : "home, all tasks"
+        }
+        return screen
+    }
+
+    // MARK: Cards and playback
+
+    private func present(_ card: VesperCard) {
+        // A second Fn turn can change the subject while a send is still counting down.
+        var card = card
+        if let pending = state.card?.sending { card.sending = pending }
         state.card = card
-        readout("")
         overlay.showCard()
-        if aloud || !state.quiet { speak(card.spoken) } else { settle() }
     }
 
-    /// The card stays, the orb goes, and a follow-up needs no name until it fades.
-    private func settle() {
-        overlay.hide()
-        let seconds: Double = switch state.card?.mode {
-        case .peek: 15
-        case .queue, .overview: 30
-        case .answer: 20
-        case nil: Conversation.followUpSeconds
+    private func respond(_ text: String, force: Bool = false) {
+        if timing?.planned == nil { timing?.planned = now }
+        guard let words = firstText(text), force || !state.quiet else {
+            timing?.log(audio: nil)
+            timing = nil
+            settle()
+            return
         }
-        lingerForFollowUp(seconds: seconds)
+        if timing?.brain == "local" { remember("assistant", words) }
+        if calling {
+            call.say("speak", ["text": words])
+            expectAnswer()
+            fadeCard()
+            return
+        }
+        linger?.cancel()
+        state.lingering = false
+        overlay.present()
+        phase(.speaking)
+        if state.session { input.mute(during: words) }
+        else { input.monitor(wake: wakeEnabled, speaking: words) }
+        speaker.say(words, voice: voice, started: { [weak self] in self?.firstAudio() }) { [weak self] in
+            self?.settle()
+        }
+    }
+
+    private func firstAudio() {
+        timing?.log(audio: now)
+        timing = nil
+    }
+
+    private func settle() {
+        guard !pushActive else { return }
+        readout("")
+        if state.session {
+            if !calling { input.unmute() }
+            phase(botTalking ? .speaking : .listening)
+            overlay.present()
+            fadeCard()
+            connectIfReady()
+            return
+        }
+        if state.hint.isEmpty { overlay.hide() }
+        if case .push = turnSource {
+            // Push-to-talk doesn't open a hands-free conversation in the background.
+            phase(.idle)
+            state.lingering = state.card != nil
+            input.monitor(wake: wakeEnabled, stopOnly: state.card?.sending != nil)
+            fadeCard()
+            return
+        }
+        lingerForFollowUp(seconds: state.card == nil ? Conversation.followUpSeconds : 30)
+    }
+
+    private func fadeCard() {
+        linger?.cancel()
+        guard let mode = state.card?.mode else { return }
+        linger = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(mode == .peek ? 20 : 45)) } catch { return }
+            guard let self, state.phase == .listening || state.phase == .idle, !pushActive,
+                  state.card?.sending == nil else { return }
+            state.lingering = false
+            overlay.hideCard()
+        }
+    }
+
+    private func closeCard() {
+        guard state.card?.sending == nil else { return }
+        linger?.cancel()
+        overlay.hideCard()
     }
 
     private func showAnswer(_ text: String) {
-        present(VesperCard(mode: .answer, answer: text))
-    }
-
-    private func hint(_ text: String) {
-        guard state.card != nil else { showAnswer(text); return }
-        state.card?.hint = text
-        state.card?.sent = nil
-        overlay.showCard()
+        notice(text)
         settle()
     }
 
-    /// "kya hai": one task opened in place, with its options and what waits on you.
-    private func focus(_ need: NeedCard) {
-        conversation.remember(need.ask, ids: [need.id])
-        present(VesperCard(mode: .overview, answer: "", needs: [need]))
+    private func enriched(_ session: Session) -> NeedCard {
+        NeedCard(session: session, details: details.cached(session), sent: sent[session.id] ?? [])
     }
 
-    /// "kya pending hai": the latest open question of every project, newest first.
-    private func showQueue(_ given: [NeedCard]? = nil) {
-        present(VesperCard(mode: .queue, answer: "", needs: given ?? pendingNeeds()))
+    private func updateCard(_ id: String) {
+        guard state.card?.mode == .overview, cardID == id, let session = index.sessions[id] else { return }
+        let need = enriched(session)
+        if state.card?.needs.first != need {
+            state.card?.needs = [need]
+            overlay.showCard()
+        }
+    }
+
+    private func focus(_ need: NeedCard) {
+        guard let session = index.sessions[need.id] else { return }
+        details.prefetch(session)
+        conversation.remember("ये रहा \(need.project) का काम।", ids: [need.id])
+        present(VesperCard(mode: .overview, needs: [enriched(session)]))
+    }
+
+    private var queueReply: String {
+        state.card?.needs.isEmpty == true ? "अभी कुछ pending नहीं है।" : "ये रहे pending काम।"
+    }
+
+    private func showQueue() {
+        present(VesperCard(mode: .queue, needs: pendingNeeds()))
     }
 
     private func pendingNeeds() -> [NeedCard] {
@@ -282,123 +750,222 @@ final class Assistant {
     private func need(for project: String) -> NeedCard? {
         let sessions = index.sessions.values.filter { $0.projectName == project }
         let newest: (Session, Session) -> Bool = { ($0.updatedAt ?? 0) < ($1.updatedAt ?? 0) }
-        let best = sessions.filter { $0.signal == .needsYou }.max(by: newest) ?? sessions.max(by: newest)
-        return best.map(NeedCard.init)
+        return sessions.max(by: newest).map(enriched)
     }
 
-    /// "le chalo": the task's page on the dashboard, with its overview kept on the card.
     private func openTask(_ id: String) throws {
-        phase(.working)
+        guard let session = index.sessions[id] else { throw ServiceError.unknownProject }
         try dashboard.show(id: id)
-        guard let session = index.sessions[id] else { settle(); return }
-        var card = VesperCard(mode: .overview, answer: "", needs: [NeedCard(session: session)])
-        card.hint = "Opened on the dashboard. “wapas le chalo” brings you back."
-        conversation.remember(card.needs[0].ask, ids: [id])
-        present(card)
-    }
-
-    private func speakCard() {
-        guard let text = firstText(state.card?.spoken, conversation.story) else { return }
-        speak(text)
-    }
-
-    private func speak(_ text: String) {
-        linger?.cancel()
-        state.lingering = false
-        overlay.present()
-        phase(.speaking)
-        input.monitor(wake: wakeEnabled, speaking: text)
-        speaker.say(text, voice: voice) { [weak self] in self?.settle() }
+        focus(NeedCard(session: session))
     }
 
     private func choose(_ choice: Choice, card: VesperCard?, focused: NeedCard?) {
         if let card, card.mode == .queue {
-            if case .ordinal(let index) = choice, card.needs.indices.contains(index) { focus(card.needs[index]) }
-            else { hint("Say a project’s name or “pehla” to open one.") }
+            if case .ordinal(let index) = choice, card.needs.indices.contains(index) {
+                focus(card.needs[index])
+                respond("ये रहा काम।")
+            }
+            else { respond("कौन सा project खोलूँ?") }
             return
         }
         guard let need = focused else {
-            hint("Nothing is open to answer. Ask “kya pending hai”.")
+            respond("किस task का जवाब दूँ?")
             return
         }
         guard let option = choice.pick(from: need.options) else {
-            hint(need.options.isEmpty
-                 ? "This one needs your own words: “\(need.project) ko bolo …”, or “le chalo”."
-                 : "Say which one: " + need.options.prefix(3).map { "“\(CardView.chip($0))”" }.joined(separator: " or ") + ".")
+            respond(need.options.isEmpty ? "Agent को क्या बोलूँ?" : "कौन सा option भेजूँ?")
             return
         }
-        startSending(need, text: option)
+        if startSending(need, text: option) { respond("ठीक है, भेज रही हूँ।") }
     }
 
     // MARK: Answering an agent
 
-    /// Shows what will be sent, waits four seconds, then answers the agent. Any word,
-    /// Esc Esc or Cancel during the wait stops it.
-    private func startSending(_ need: NeedCard, text: String) {
-        guard !Safety.requestsAppControl(text) else {
-            hint(Safety.refusal)
-            return
-        }
+    @discardableResult
+    private func startSending(_ need: NeedCard, text: String) -> Bool {
+        guard !Safety.requestsAppControl(text) else { showAnswer(Safety.refusal); return false }
+        guard state.card?.sending == nil else { showAnswer("A message is already counting down."); return false }
         linger?.cancel()
-        var card = VesperCard(mode: .overview, answer: "", needs: [need])
-        card.sending = .init(need: need, text: text, seconds: 4)
-        state.card = card
-        readout("")
+        focus(need)
+        state.card?.sending = .init(need: need, text: text, seconds: 4)
         overlay.showCard()
-        overlay.hide()
-        phase(.idle)
-        state.lingering = true
-        input.monitor(wake: wakeEnabled, followUp: true) // "ruko" cancels
         _ = keys.enableEscape(true)
-        sending?.cancel()
         sending = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             guard let self, state.card?.sending != nil else { return }
             sending = nil
             state.card?.sending = nil
             state.card?.hint = "Sending…"
-            _ = keys.enableEscape(false)
-            Log.note("sending a reply to \(need.project)")
+            phase(state.phase)
             do {
                 try await API.reply(to: need.id, text: text, fork: need.forks)
-                state.card?.hint = nil
-                state.card?.sent = need.forks ? "Sent to \(need.project). It carries on in a copy of the session."
-                    : "Sent to \(need.project)."
+                sent[need.id, default: []].append(SentMessage(text: text, date: Date()))
+                updateCard(need.id)
+                if state.card?.sending == nil {
+                    state.card?.hint = nil
+                    state.card?.sent = need.forks ? "Sent to a copy of \(need.project)." : "Sent to \(need.project)."
+                }
+                dashboard.live(.init(phase: "idle", doing: "Sent to \(need.project)"))
             } catch {
-                state.card?.hint = "I couldn’t send that. Say “le chalo” to answer it on the dashboard."
+                state.card?.hint = "Couldn’t send to \(need.project). Try the dashboard."
             }
             overlay.showCard()
-            settle()
+            if !pushActive && work == nil && state.phase != .speaking { settle() }
         }
+        return true
     }
 
-    private func cancelPendingSend() {
+    @discardableResult
+    private func cancelPendingSend() -> Bool {
+        guard state.card?.sending != nil else { return false }
         sending?.cancel()
         sending = nil
-        guard state.card?.sending != nil else { return }
         state.card?.sending = nil
         state.card?.hint = Self.cancelled
         overlay.showCard()
-        _ = keys.enableEscape(false)
+        phase(state.phase)
         Log.note("send cancelled")
+        return true
     }
 
     private func cardAction(_ action: CardAction) {
         switch action {
+        case .dependencies:
+            state.card?.expanded.toggle()
+            overlay.showCard()
+        case .review(let need, let url):
+            guard need.content.review == url, cardID == need.id else { return }
+            openReview(url)
         case .open(let id):
-            interrupt()
-            do { try openTask(id) } catch { showAnswer(explain(error)) }
+            interrupt(keepSend: true)
+            do { try openTask(id); settle() } catch { showAnswer(explain(error)) }
         case .focus(let need):
-            interrupt()
+            interrupt(keepSend: true)
             focus(need)
+            settle()
         case .choose(let need, let option):
-            interrupt()
-            startSending(need, text: option)
+            interrupt(keepSend: true)
+            if startSending(need, text: option) { settle() }
         case .cancel:
             cancelPendingSend()
-            settle()
+            if !pushActive && work == nil {
+                if calling { call.say("interrupt", [:]) }
+                speaker.stop()
+                settle()
+            }
         case .close:
-            stop()
+            interrupt()
+            closeCard()
+            settle()
+        }
+    }
+
+    // MARK: The voice call
+
+    private func startCall() {
+        Log.note("conversation on the voice call")
+        calling = true
+        callReady = false
+        handedOver = false
+        firstWords = nil
+        botTalking = false
+        call.start(mic: false)
+        restartCallIdle()
+    }
+
+    private func endCall() {
+        Log.note("voice call over")
+        calling = false
+        callReady = false
+        botTalking = false
+        callIdle?.cancel()
+        thinkingTimeout?.cancel()
+        call.stop()
+    }
+
+    /// Before the call is up the app hears the first sentence ("Vesper, kya pending
+    /// hai") itself. Nothing is shown: the user asked for no words on screen.
+    private func firstSentence(_ update: Transcript) {
+        guard update.final, !handedOver else { return }
+        if VoiceCommand.isSleep(update.text) { goToSleep(); return }
+        firstWords = [firstWords, update.text].compactMap { $0 }.joined(separator: " ")
+        Log.note("first sentence heard before the call was up")
+        handOver()
+    }
+
+    /// The call takes the mic once it is ready and no sentence is half said.
+    private func handOver() {
+        guard calling, callReady, !handedOver, !input.midSentence else { return }
+        handedOver = true
+        input.stop()
+        call.mic(true)
+        if let words = firstWords {
+            heard(Transcript(text: words, final: true, named: true))
+        } else {
+            phase(.listening)
+        }
+        firstWords = nil
+        Log.note("mic handed to the voice call")
+    }
+
+    private func callEvent(_ event: VoiceCall.Event) {
+        guard calling else { return }
+        switch event {
+        case .ready:
+            Log.note("voice call ready")
+            callReady = true
+            handOver()
+        case .userSpeaking(let speaking):
+            restartCallIdle()
+            if speaking {
+                if botTalking || work != nil || state.card?.sending != nil { swallowHalt = true }
+                prefetch()
+                interrupt()
+                phase(.listening)
+            } else if !botTalking {
+                releasedAt = now
+                phase(.thinking)
+                expectAnswer()
+            }
+        case .botSpeaking(let speaking):
+            botTalking = speaking
+            thinkingTimeout?.cancel()
+            if speaking { firstAudio() }
+            if work == nil { phase(speaking ? .speaking : .listening) }
+        case .heard(let text, _):
+            restartCallIdle()
+            interim(text)
+            if VoiceCommand.isHalt(text) { call.say("interrupt", [:]); cancelPendingSend() }
+        case .action(let data):
+            if data["action"] == "turn", let text = firstText(data["text"]) {
+                heard(Transcript(text: WakeWord.removingName(text), final: true, named: WakeWord.matches(text)))
+            } else if data["action"] == "show_pending" {
+                showQueue()
+            }
+        case .ended(let problem):
+            endCall()
+            guard state.session else { return }
+            goToSleep(notice: problem ?? "Sleeping. Say “Vesper” when you need me.")
+        }
+    }
+
+    /// The orb says "Thinking" only while an answer is on its way.
+    private func expectAnswer() {
+        thinkingTimeout?.cancel()
+        thinkingTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            guard let self, calling, state.phase == .thinking else { return }
+            if work == nil { phase(.listening) }
+        }
+    }
+
+    /// Five quiet minutes end the call, as they end the app's own conversation.
+    private func restartCallIdle() {
+        callIdle?.cancel()
+        callIdle = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(300)) } catch { return }
+            guard let self, calling else { return }
+            goToSleep(notice: VoiceIssue.idle.message)
         }
     }
 
@@ -419,6 +986,21 @@ final class Assistant {
 
     private func failed(_ issue: VoiceIssue) {
         Log.note("failed \(issue)")
+        if pushActive {
+            cancelPush()
+            if issue != .timeout { notice(issue.message) }
+            return
+        }
+        if state.session {
+            switch issue {
+            case .timeout: goToSleep(notice: nil, keepCard: true) // Woken by mistake: nothing was said.
+            case .recognition where reconnect():
+                Log.note("conversation: reconnecting")
+                input.listen(.manual, credential: credentials.deepgram, projects: index.projects, continuous: true)
+            default: goToSleep(notice: issue.message)
+            }
+            return
+        }
         interrupt()
         if state.card != nil { // A follow-up that came to nothing: keep the card.
             readout("")
@@ -434,10 +1016,23 @@ final class Assistant {
         notice(issue.message)
     }
 
+    /// A dropped stream comes back, twice a minute at most.
+    private func reconnect() -> Bool {
+        reconnects = reconnects.filter { now - $0 < 60 } + [now]
+        return reconnects.count <= 2
+    }
+
     private func phase(_ next: Phase) {
-        if next != state.phase { Log.note("phase \(state.phase) -> \(next)") }
+        if next != state.phase {
+            Log.note("phase \(state.phase) -> \(next)")
+            dashboard.live(.init(phase: next.rawValue.lowercased()))
+        }
         state.phase = next
-        _ = keys.enableEscape(next == .listening || next == .speaking)
+        // Esc is taken from every app while registered, so a long conversation only
+        // holds it while there is something to stop.
+        let escape = pushActive || state.card?.sending != nil || next == .speaking
+            || next == .thinking || next == .working || (!state.session && next == .listening)
+        _ = keys.enableEscape(escape)
     }
 
     private func notice(_ text: String) {
@@ -463,7 +1058,7 @@ final class Assistant {
 
     private func remember(_ role: String, _ text: String) {
         history.append(Message(role: role, text: text))
-        history = Array(history.suffix(10))
+        history = Array(history.suffix(16))
     }
 
     // MARK: Session feed and proactive cards
@@ -475,7 +1070,13 @@ final class Assistant {
         case .attention(let note):
             queue(BriefingItem(session: note.sessionId.flatMap { index.sessions[$0] }, note: note))
         case .sessions(let sessions, let full):
+            indexUpdated = now
             let changed = index.merge(sessions, full: full)
+            if let id = cardID, state.card?.mode == .overview, let session = index.sessions[id],
+               state.card?.needs.first?.updatedAt != session.updatedAt {
+                details.prefetch(session)
+                updateCard(id)
+            }
             // No announcement at launch; the first snapshot is only the baseline.
             if batch.startup(sessions, full: full, now: now, canSpeak: !busy) != nil { return }
             for session in sessions where !session.signal.warrantsBriefing { batch.remove(session.id) }
@@ -504,6 +1105,8 @@ final class Assistant {
         remember("assistant", story.text)
         conversation.remember(story.text, ids: story.sessionIDs)
         let needs = story.sessionIDs.compactMap { index.sessions[$0] }.map(NeedCard.init)
-        present(VesperCard(mode: .peek, answer: story.text, needs: Array(needs.prefix(4))))
+        guard !needs.isEmpty else { return }
+        present(VesperCard(mode: .peek, needs: Array(needs.prefix(4))))
+        settle()
     }
 }

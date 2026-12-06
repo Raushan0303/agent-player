@@ -1,0 +1,503 @@
+import AVFoundation
+import Foundation
+
+struct PreRoll {
+    /// Long enough for a whole sentence that ends with the name ("what's left, Vesper?").
+    static let seconds: TimeInterval = 8
+    private var frames: [AudioFrame] = []
+    private(set) var duration: TimeInterval = 0
+
+    mutating func append(_ frame: AudioFrame) {
+        if let last = frames.last, frame.time - last.time > last.duration + 0.3 { self = PreRoll() }
+        frames.append(frame)
+        duration += frame.duration
+        while duration > Self.seconds + 0.001, let oldest = frames.first {
+            duration -= oldest.duration
+            frames.removeFirst()
+        }
+    }
+
+    func audio(since start: TimeInterval? = nil) -> [AudioFrame] {
+        guard let start else { return frames }
+        return frames.filter { $0.time + $0.duration > start }
+    }
+}
+
+enum Summon {
+    case manual, push(TimeInterval), wake(TimeInterval?), interruption, followUp
+}
+
+@MainActor
+final class VoiceInput {
+    var onSummon: (Summon) -> Void = { _ in }
+    var onTranscript: (Transcript) -> Void = { _ in }
+    var onError: (VoiceIssue) -> Void = { _ in }
+    var onNotice: (String) -> Void = { _ in }
+    var onLevel: (Float) -> Void = { _ in }
+
+    private let mic = Microphone()
+    private let apple = AppleSpeech() // Dictation fallback when there is no Deepgram key.
+    private let wake = WakeListener()
+    private var deepgram: DeepgramSTT?
+    private var setup: Task<Void, Never>?
+    private var timer: Task<Void, Never>?
+    private var endpoint: Task<Void, Never>?
+    private var turnStart: TimeInterval?
+    private var recent = PreRoll()
+    private var pending: [AudioFrame] = []
+    private var stripWake = false
+    private var speaking: String?
+    private var stopOnly = false
+    private var followUp = false
+    private var wakeEnabled = false
+    private var voicedDuration: TimeInterval = 0
+    private var armedAt: TimeInterval = 0
+    private(set) var lastSpeech: TimeInterval = 0
+    private var lastText = ""
+    private var ending = false
+    private var pushToTalk = false
+    private var holdingAudio = false
+    // A conversation: one stream stays open and every pause is a turn (see listen).
+    private(set) var conversing = false
+    private var muted: String?
+    private var deafUntil: TimeInterval = 0
+    private var consumed = ""
+    private var lastRaw = ""
+    private var lastNamed = false
+    private var idle: Task<Void, Never>?
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    init() {
+        mic.onNotice = { [weak self] in self?.onNotice($0) }
+        mic.onFailure = { [weak self] in self?.onError(.device) }
+    }
+
+    private func reset() {
+        setup?.cancel()
+        timer?.cancel()
+        endpoint?.cancel()
+        wake.stop()
+        apple.stop()
+        deepgram?.stop()
+        deepgram = nil
+        turnStart = nil
+        speaking = nil
+        stopOnly = false
+        followUp = false
+        wakeEnabled = false
+        pending.removeAll()
+        stripWake = false
+        voicedDuration = 0
+        lastText = ""
+        lastSpeech = 0
+        ending = false
+        pushToTalk = false
+        holdingAudio = false
+        conversing = false
+        muted = nil
+        deafUntil = 0
+        consumed = ""
+        lastRaw = ""
+        idle?.cancel()
+        onLevel(0)
+    }
+
+    func stop() {
+        reset()
+        mic.stop()
+        recent = PreRoll()
+    }
+
+    private func startMic() throws {
+        try mic.start { [weak self] frame in self?.receive(frame) }
+    }
+
+    func monitor(wake: Bool, speaking text: String? = nil, followUp: Bool = false, stopOnly: Bool = false) {
+        Log.note("monitor wake=\(wake) speaking=\(text != nil) followUp=\(followUp)")
+        reset()
+        wakeEnabled = wake
+        let authorized = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        speaking = authorized ? text : nil
+        self.stopOnly = authorized && stopOnly
+        self.followUp = authorized && followUp
+        // The speakers' last syllable and room echo arrive after playback ends; don't count them.
+        armedAt = AVAudioTime.seconds(forHostTime: mach_absolute_time()) + 0.45
+        guard wake || speaking != nil || self.followUp || self.stopOnly else { mic.stop(); return }
+        setup = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await Microphone.authorize()
+                try Task.checkCancellation()
+                if speaking != nil || self.followUp || self.stopOnly { try startMic() }
+                try await AppleSpeech.authorize()
+                try Task.checkCancellation()
+                try armWake()
+            } catch {
+                guard !Task.isCancelled else { return }
+                if speaking == nil && !self.followUp { mic.stop() }
+                let issue = error as? VoiceIssue ?? .device
+                Log.note("monitor failed: \(issue) \(error)")
+                onNotice(issue.message)
+                if issue == .device || issue == .localModel { rearm(after: 30) }
+            }
+        }
+    }
+
+    /// The on-device listener serves three jobs: the name, a follow-up right after a
+    /// reply (actual words, not just sound, so room noise can't open a turn), and "stop".
+    private func armWake() throws {
+        wake.start { [weak self] result in
+            guard let self else { return }
+            guard let result else {
+                wake.stop()
+                rearm(after: 2)
+                return
+            }
+            if stopOnly, VoiceCommand.isHalt(result.text) {
+                onSummon(.interruption)
+            } else if wakeEnabled, WakeWord.matches(result.text) {
+                Log.note("wake word matched")
+                onSummon(.wake(wake.wakeTime))
+            } else if followUp, firstText(result.text) != nil, (wake.heardTime ?? .infinity) >= armedAt {
+                Log.note("follow-up words")
+                onSummon(.followUp)
+            } else if let speaking, Self.isInterruption(result.text, during: speaking) {
+                onSummon(.interruption)
+            }
+        }
+        do { try startMic() } catch {
+            wake.stop()
+            throw error
+        }
+        rearm(after: 900) // A fresh analyzer now and then keeps memory flat.
+    }
+
+    // Without VoiceProcessingIO the laptop speakers are audible to the mic, and the
+    // reply's own words come back ("7" is heard as "seven"). Only a clear stop word
+    // that isn't in the reply cuts Vesper off; "Vesper, …" starts a new turn anyway.
+    nonisolated static let stopWords: Set<String> = [
+        "stop", "wait", "ruko", "ruk", "bas", "enough", "chup", "pause", "cancel", "quiet", "hold", "skip", "रुको", "रुक", "बस", "चुप", "स्टॉप"
+    ]
+
+    nonisolated static func isInterruption(_ heard: String, during reply: String) -> Bool {
+        let spoken = Set(reply.lowercased().split { !$0.isLetter }.map(String.init))
+        return heard.lowercased().split { !$0.isLetter }.map(String.init)
+            .contains { stopWords.contains($0) && !spoken.contains($0) }
+    }
+
+    private func rearm(after seconds: Double) {
+        timer?.cancel()
+        timer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard let self, wakeEnabled || followUp || speaking != nil || stopOnly else { return }
+            do { try armWake() } catch {
+                Log.note("rearm failed: \(error)")
+                if speaking == nil && !followUp { mic.stop() }
+                rearm(after: 30)
+            }
+        }
+    }
+
+    /// Opens a turn. With `continuous` it is a conversation instead: the stream stays
+    /// open, every pause hands over what was said, and it runs until reset or the
+    /// room has been quiet for five minutes. The name is no longer needed.
+    func listen(_ source: Summon, credential: Task<String?, Never>, projects: [String], continuous: Bool = false, resuming: Bool = false) {
+        Log.note("listen \(source)\(continuous ? " (conversation)" : "")")
+        let saved = recent
+        let heard = wake.heardTime
+        reset()
+        conversing = continuous
+        let start = mic.beginTurn()
+        switch source {
+        case .manual:
+            turnStart = start
+        case .push(let press):
+            pushToTalk = true
+            holdingAudio = true
+            // Open the socket immediately but keep a tap's PCM local.
+            timer = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(max(0, press + 0.25 - ProcessInfo.processInfo.systemUptime))) }
+                catch { return }
+                self?.commitHold()
+            }
+            turnStart = press - 0.3
+            pending = saved.audio(since: turnStart)
+        case .wake(let time):
+            stripWake = true
+            if continuous {
+                // The name may end the sentence ("what's left, Vesper?"): keep what came before it too.
+                let name = time ?? start - 1
+                pending = saved.audio(since: max(heard ?? name, name - 6) - 0.2)
+            } else {
+                pending = saved.audio(since: (time ?? start - 2) - 0.08)
+            }
+        case .interruption:
+            pending = saved.audio(since: start - 0.95)
+        case .followUp:
+            // The local recognizer reports words ~1 s after they start; replay from there.
+            pending = saved.audio(since: (heard ?? start - 1.5) - 0.2)
+        }
+        if continuous { stripWake = true } // The name can come anywhere; it is dropped from the words.
+        // Consume already delivered audio once, then queue live frames during setup.
+        if turnStart == nil { turnStart = start - 2 }
+        setup = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await Microphone.authorize()
+                try Task.checkCancellation()
+                try startMic()
+                let key = await credential.value
+                try Task.checkCancellation()
+                if let key {
+                    deepgram = DeepgramSTT(key: key, projects: projects, stripWake: stripWake,
+                                           continuous: conversing, pushToTalk: pushToTalk) { [weak self] in
+                        self?.result($0)
+                    }
+                } else {
+                    conversing = false // Apple dictation hears one turn at a time.
+                    if !UserDefaults.standard.bool(forKey: "didShowAppleHint") {
+                        UserDefaults.standard.set(true, forKey: "didShowAppleHint")
+                        onNotice("Using Apple Speech. Add DEEPGRAM_API_KEY to agent-player/.env for Hinglish.")
+                    }
+                    try await AppleSpeech.authorize()
+                    try Task.checkCancellation()
+                    try startDictation(projects)
+                }
+                if !holdingAudio { drainPending() }
+                if pushToTalk {
+                    if ending { finalizePush() }
+                    return
+                }
+                if conversing {
+                    restartIdle(after: resuming ? 300 : 30) // Woken by mistake: nothing is said, it goes back to sleep.
+                    return
+                }
+                // A follow-up that was only noise ends quietly; a real question gets 45 s.
+                let quiet: Double = if case .wake = source { 8 } else if case .manual = source { 8 } else { 5 }
+                timer = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(quiet)) } catch { return }
+                    guard let self else { return }
+                    if lastText.isEmpty {
+                        Log.note("turn: no words after \(quiet) s")
+                        onError(.timeout)
+                        return
+                    }
+                    do { try await Task.sleep(for: .seconds(45 - quiet)) } catch { return }
+                    onError(.timeout)
+                }
+            } catch {
+                Log.note("listen setup failed: \(error)")
+                if !Task.isCancelled { onError(error as? VoiceIssue ?? .device) }
+            }
+        }
+    }
+
+    private func drainPending() {
+        guard deepgram != nil || apple.active else { return }
+        for frame in pending { forward(frame) }
+        pending.removeAll()
+    }
+
+    private func commitHold() {
+        guard holdingAudio else { return }
+        holdingAudio = false
+        drainPending()
+    }
+
+    func releasePush() {
+        guard pushToTalk, !ending else { return }
+        ending = true
+        commitHold()
+        finalizePush()
+        endpoint = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+            self?.finishPush()
+        }
+    }
+
+    private func finalizePush() {
+        deepgram?.finalize()
+        if apple.active { apple.finish() }
+    }
+
+    private func finishPush() {
+        guard pushToTalk else { return }
+        let words = lastText
+        reset()
+        onTranscript(Transcript(text: words, final: true, named: true))
+    }
+
+    func discardPush() {
+        if pushToTalk { reset() }
+    }
+
+    private func startDictation(_ projects: [String]) throws {
+        try apple.start(wake: false, projects: projects) { [weak self] update in
+            guard let self else { return }
+            guard stripWake, let update else { result(update); return }
+            let text = WakeWord.removingInvocation(update.text)
+            if !text.isEmpty {
+                result(Transcript(text: text, final: update.final))
+            } else if update.final {
+                stripWake = false
+                do { try startDictation(projects) } catch { onError(.recognition) }
+            }
+        }
+    }
+
+    private func receive(_ frame: AudioFrame) {
+        recent.append(frame)
+        if let turnStart {
+            guard frame.time >= turnStart, !ending else { return }
+            onLevel(min(1, frame.rms * 18))
+            if frame.rms > 0.012 { lastSpeech = now }
+            if holdingAudio || (deepgram == nil && !apple.active) {
+                if pending.count < 350 { pending.append(frame) }
+            } else { forward(frame) }
+            return
+        }
+        // Loudness fallback for "stop" only when the local recognizer isn't running.
+        if frame.time >= armedAt, speaking != nil && !wake.active {
+            voicedDuration = frame.rms > 0.065 ? voicedDuration + frame.duration : 0
+            if voicedDuration >= 0.15 {
+                onSummon(.interruption)
+                return
+            }
+        }
+        if wake.active { wake.append(frame) }
+    }
+
+    private func forward(_ frame: AudioFrame) {
+        if let deepgram { deepgram.append(frame.data) }
+        else { apple.append(frame) }
+    }
+
+    private func result(_ update: Transcript?) {
+        guard turnStart != nil else { return }
+        if pushToTalk {
+            guard let update else {
+                if ending { finishPush() } else { onError(.recognition) }
+                return
+            }
+            if let text = firstText(update.text) { lastText = text }
+            if ending && update.final { finishPush() }
+            else { onTranscript(Transcript(text: lastText, final: false, named: true)) }
+            return
+        }
+        if conversing { heard(update); return }
+        guard let update else {
+            if ending, !lastText.isEmpty { onTranscript(Transcript(text: lastText, final: true)) }
+            else { onError(.recognition) }
+            return
+        }
+        guard let text = firstText(update.text) else {
+            if update.final { onError(.timeout) }
+            return
+        }
+        let changed = text != lastText
+        lastText = text
+        onTranscript(update)
+        guard !update.final, !ending else { return }
+        if deepgram != nil {
+            // Fallback for rooms where Deepgram never hears a pause: same words for 3 s ends the turn.
+            guard changed else { return }
+            endpoint?.cancel()
+            endpoint = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard let self, turnStart != nil, !ending else { return }
+                Log.note("turn closed: no new words for 3 s")
+                ending = true
+                onTranscript(Transcript(text: lastText, final: true))
+            }
+            return
+        }
+        endpoint?.cancel()
+        endpoint = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(1150))
+                guard let self else { return }
+                while now - lastSpeech < 0.85 { try await Task.sleep(for: .milliseconds(150)) }
+                ending = true
+                apple.finish()
+                try await Task.sleep(for: .seconds(2))
+                onTranscript(Transcript(text: lastText, final: true))
+            } catch { return }
+        }
+    }
+
+    // MARK: Conversation
+
+    /// Words of a sentence that hasn't ended yet.
+    var midSentence: Bool { conversing && !lastText.isEmpty }
+
+    /// Vesper is about to talk. The speakers reach the mic, so until `unmute()` only a
+    /// stop word that isn't in the reply counts.
+    func mute(during reply: String) {
+        guard conversing else { return }
+        muted = reply
+        endpoint?.cancel()
+        lastText = ""
+        deepgram?.flush()
+    }
+
+    func unmute() {
+        guard conversing, muted != nil else { return }
+        muted = nil
+        // The reply's last words are still on their way back from Deepgram.
+        deafUntil = now + 1.2
+        lastText = ""
+        consumed = ""
+        deepgram?.flush()
+    }
+
+    private func restartIdle(after seconds: Double) {
+        idle?.cancel()
+        idle = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            guard let self, conversing else { return }
+            Log.note("conversation: quiet for \(Int(seconds)) s")
+            onError(seconds < 60 ? .timeout : .idle)
+        }
+    }
+
+    private func heard(_ update: Transcript?) {
+        guard let update else {
+            Log.note("conversation: stream ended")
+            onError(.recognition)
+            return
+        }
+        if let muted {
+            if Self.isInterruption(update.text, during: muted) { onSummon(.interruption) }
+            return
+        }
+        guard now >= deafUntil || VoiceCommand.isHalt(update.text) else { deepgram?.flush(); return }
+        // After a turn closed on silence alone, Deepgram still holds those words: skip them.
+        var text = Substring(update.text)
+        if !consumed.isEmpty {
+            if text.hasPrefix(consumed) { text = text.dropFirst(consumed.count) }
+            if update.final { consumed = "" }
+        }
+        lastRaw = update.final ? "" : update.text
+        guard let words = firstText(String(text.drop { $0.isWhitespace || $0.isPunctuation })) else { return }
+        restartIdle(after: 300)
+        endpoint?.cancel()
+        if update.final {
+            lastText = ""
+            onTranscript(Transcript(text: words, final: true, named: update.named))
+            return
+        }
+        lastText = words
+        lastNamed = update.named
+        onTranscript(Transcript(text: words, final: false, named: update.named))
+        // Rooms where Deepgram never hears a pause: the same words for 2.5 s end the turn.
+        endpoint = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+            guard let self, conversing, muted == nil, !lastText.isEmpty else { return }
+            Log.note("conversation: no new words for 2.5 s")
+            consumed = lastRaw
+            let said = lastText
+            lastText = ""
+            onTranscript(Transcript(text: said, final: true, named: lastNamed))
+        }
+    }
+}
