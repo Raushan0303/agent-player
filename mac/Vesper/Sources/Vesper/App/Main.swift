@@ -1,0 +1,70 @@
+import AppKit
+
+@main
+struct VesperMain {
+    @MainActor
+    static func main() {
+        // The computer agent's PreToolUse hook and its Mac tools run as this binary.
+        if CommandLine.arguments.contains("--guard") { Guard.run() }
+        if CommandLine.arguments.contains("--mac-tools") { MacServer.run() }
+        if CommandLine.arguments.contains("--selftest") {
+            exit(SelfTest.run() ? EXIT_SUCCESS : EXIT_FAILURE)
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--agent-test"), index + 2 < CommandLine.arguments.count {
+            // `open -n Vesper.app --args --agent-test "settings khol" out.txt`: one request to the
+            // computer agent as Vesper.app itself, so its Accessibility permission applies.
+            let request = CommandLine.arguments[index + 1], path = CommandLine.arguments[index + 2]
+            Task { @MainActor in exit(await AgentTest.run(request, writingTo: path) ? EXIT_SUCCESS : EXIT_FAILURE) }
+            RunLoop.main.run()
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--snapshot-card"), index + 1 < CommandLine.arguments.count {
+            let path = CommandLine.arguments[index + 1]
+            Task { @MainActor in exit(await CardSnapshot.write(to: path) ? EXIT_SUCCESS : EXIT_FAILURE) }
+            RunLoop.main.run()
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--plan"), index + 1 < CommandLine.arguments.count {
+            // `Vesper --plan "kya pending hai"`: what Vesper would do, without doing it.
+            let said = CommandLine.arguments[index + 1]
+            Task { @MainActor in
+                guard let route = Brain.Configuration().route, let sessions = try? await API.sessions() else { exit(EXIT_FAILURE) }
+                let request = Orchestrator.request(said, sessions: sessions, screen: .init(), history: [])
+                do {
+                    let plan = try await Brain.plan(request, via: route)
+                    print("say:", plan.say)
+                    for step in plan.actions {
+                        let project = sessions.first { $0.id == step.session_id }?.projectName ?? ""
+                        print("  \(step.type) \(project) \(step.text)")
+                    }
+                    exit(EXIT_SUCCESS)
+                } catch {
+                    print("failed:", error)
+                    exit(EXIT_FAILURE)
+                }
+            }
+            RunLoop.main.run()
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--demo-card"), index + 1 < CommandLine.arguments.count {
+            let folder = CommandLine.arguments[index + 1]
+            let application = NSApplication.shared
+            application.setActivationPolicy(.accessory)
+            Task { @MainActor in exit(await CardDemo.run(into: folder) ? EXIT_SUCCESS : EXIT_FAILURE) }
+            application.run()
+        }
+        if CommandLine.arguments.contains("--call-test") {
+            // `open -n Vesper.app --args --call-test` against a server started with
+            // VESPER_VOICE_SELFTEST=1: the call connects, Vesper speaks once (muted), an action arrives.
+            let application = NSApplication.shared
+            application.setActivationPolicy(.accessory)
+            Task { @MainActor in exit(await CallTest.run() ? EXIT_SUCCESS : EXIT_FAILURE) }
+            application.run()
+        }
+        if let index = CommandLine.arguments.firstIndex(of: "--snapshot-orb"), index + 1 < CommandLine.arguments.count {
+            exit(OrbSnapshot.write(to: CommandLine.arguments[index + 1]) ? EXIT_SUCCESS : EXIT_FAILURE)
+        }
+        let application = NSApplication.shared
+        let delegate = AppDelegate()
+        application.setActivationPolicy(.accessory)
+        application.delegate = delegate
+        withExtendedLifetime(delegate) { application.run() }
+    }
+}

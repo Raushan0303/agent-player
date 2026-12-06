@@ -1,0 +1,138 @@
+import AppKit
+
+/// `Vesper --mac-tools`: an MCP server on stdio that gives the computer agent
+/// MacTools. It runs inside Vesper's binary, so macOS attributes its
+/// Accessibility and Screen Recording use to Vesper.
+@MainActor
+enum MacServer {
+    static let tools: [[String: Any]] = [
+        tool("read_window", "Read the focused window of the frontmost app (or of a named running app) as an outline of its controls and text. Numbers in [brackets] are handles for press, set_value and focus; they reset on every read, so read again after anything changes. Use `find` to list only lines containing a word.",
+             ["app": string("Running app name, e.g. System Settings. Default: frontmost app."),
+              "find": string("Only lines containing this text, case-insensitive.")]),
+        tool("press", "Press a button, checkbox, switch, tab, menu item or popup, or select a row, by its [handle] from read_window.",
+             ["id": integer("Handle from the latest read_window.")], required: ["id"]),
+        tool("set_value", "Set the value of a text field, search field or slider by its [handle].",
+             ["id": integer("Handle."), "value": string("New value.")], required: ["id", "value"]),
+        tool("focus", "Put keyboard focus on an element by its [handle].", ["id": integer("Handle.")], required: ["id"]),
+        tool("type_text", "Type text into whatever has keyboard focus in the frontmost app.",
+             ["text": string("Text to type.")], required: ["text"]),
+        tool("press_keys", "Press a key or shortcut in the frontmost app, e.g. return, esc, tab, cmd+t, cmd+shift+n, down.",
+             ["keys": string("Key combination joined with +.")], required: ["keys"]),
+        tool("click", "Click at a point in screen coordinates (points, origin top-left), e.g. from a screenshot.",
+             ["x": number("X in points."), "y": number("Y in points."),
+              "count": integer("1 for a click, 2 for a double click."), "right": boolean("Right click.")], required: ["x", "y"]),
+        tool("scroll", "Scroll the frontmost window, or at a point. Positive amount scrolls down.",
+             ["amount": integer("Lines; negative scrolls up."), "x": number("Optional X."), "y": number("Optional Y.")], required: ["amount"]),
+        tool("open_app", "Open or bring forward an installed app by name, e.g. System Settings, Chrome, Notes, Finder.",
+             ["name": string("App name or bundle id.")], required: ["name"]),
+        tool("open_link", "Open a web page in the default browser, a file:// path, a mailto: draft or a System Settings pane (x-apple.systempreferences:com.apple.Keyboard-Settings.extension).",
+             ["url": string("The link.")], required: ["url"]),
+        tool("running_apps", "List open apps; * marks the frontmost.", [:]),
+        tool("screenshot", "See the main display. Use when read_window can't describe something visual. Coordinates in the image are screen points unless a scale is given.", [:]),
+    ]
+
+    private static func tool(_ name: String, _ description: String, _ properties: [String: Any], required: [String] = []) -> [String: Any] {
+        ["name": name, "description": description,
+         "inputSchema": ["type": "object", "properties": properties, "required": required]]
+    }
+    private static func string(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
+    private static func integer(_ d: String) -> [String: Any] { ["type": "integer", "description": d] }
+    private static func number(_ d: String) -> [String: Any] { ["type": "number", "description": d] }
+    private static func boolean(_ d: String) -> [String: Any] { ["type": "boolean", "description": d] }
+
+    private static let hands = MacTools()
+    private static var queue: Task<Void, Never>?
+
+    static func run() -> Never {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        Thread.detachNewThread {
+            while let line = readLine(strippingNewline: true) {
+                guard !line.isEmpty else { continue }
+                Task { @MainActor in enqueue(line) }
+            }
+            exit(0)
+        }
+        RunLoop.main.run()
+        exit(0)
+    }
+
+    /// One call at a time: two clicks must never interleave.
+    private static func enqueue(_ line: String) {
+        let previous = queue
+        queue = Task { @MainActor in
+            await previous?.value
+            await handle(line)
+        }
+    }
+
+    private static func handle(_ line: String) async {
+        guard let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              let method = message["method"] as? String else { return }
+        let id = message["id"]
+        let params = message["params"] as? [String: Any] ?? [:]
+        switch method {
+        case "initialize":
+            let version = params["protocolVersion"] as? String ?? "2025-06-18"
+            reply(id, ["protocolVersion": version, "capabilities": ["tools": [:]],
+                       "serverInfo": ["name": "vesper-mac", "version": "1.0"]])
+        case "tools/list":
+            reply(id, ["tools": tools])
+        case "tools/call":
+            let name = params["name"] as? String ?? ""
+            let arguments = params["arguments"] as? [String: Any] ?? [:]
+            reply(id, await call(name, arguments))
+        case "ping":
+            reply(id, [:])
+        default:
+            if id != nil { send(["jsonrpc": "2.0", "id": id!, "error": ["code": -32601, "message": "Unknown method"]]) }
+        }
+    }
+
+    static func call(_ name: String, _ a: [String: Any]) async -> [String: Any] {
+        func text(_ s: String, error: Bool = false) -> [String: Any] {
+            ["content": [["type": "text", "text": s]], "isError": error]
+        }
+        func int(_ key: String) -> Int? { (a[key] as? NSNumber)?.intValue ?? (a[key] as? String).flatMap { Int($0) } }
+        func double(_ key: String) -> Double? { (a[key] as? NSNumber)?.doubleValue ?? (a[key] as? String).flatMap { Double($0) } }
+        func str(_ key: String) -> String? { a[key] as? String }
+        // The hook already refuses these by name. This catches the same words
+        // reaching a tool by another route.
+        let raw = (try? JSONSerialization.data(withJSONObject: a)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        if Guard.mentionsBlockedApp(raw) { return text(Safety.refusal, error: true) }
+        do {
+            switch name {
+            case "read_window": return text(try hands.tree(app: str("app"), query: str("find")))
+            case "press": return text(try await hands.press(int("id") ?? -1))
+            case "set_value": return text(try await hands.setValue(int("id") ?? -1, str("value") ?? ""))
+            case "focus": return text(try hands.focus(int("id") ?? -1))
+            case "type_text": return text(try await hands.type(str("text") ?? ""))
+            case "press_keys": return text(try await hands.key(str("keys") ?? ""))
+            case "click":
+                guard let x = double("x"), let y = double("y") else { return text("x and y are required.", error: true) }
+                return text(try await hands.click(x: x, y: y, count: int("count") ?? 1, right: a["right"] as? Bool ?? false))
+            case "scroll": return text(try await hands.scroll(dy: int("amount") ?? 5, x: double("x"), y: double("y")))
+            case "open_app": return text(try await hands.openApp(str("name") ?? ""))
+            case "open_link": return text(try await hands.openURL(str("url") ?? ""))
+            case "running_apps": return text(hands.runningApps())
+            case "screenshot":
+                let shot = try await hands.screenshot()
+                return ["content": [["type": "image", "data": shot.png.base64EncodedString(), "mimeType": "image/png"],
+                                    ["type": "text", "text": shot.note]], "isError": false]
+            default: return text("Unknown tool \(name).", error: true)
+            }
+        } catch {
+            return text(String(describing: error), error: true)
+        }
+    }
+
+    private static func reply(_ id: Any?, _ result: [String: Any]) {
+        guard let id else { return }
+        send(["jsonrpc": "2.0", "id": id, "result": result])
+    }
+
+    private static func send(_ message: [String: Any]) {
+        guard var data = try? JSONSerialization.data(withJSONObject: message) else { return }
+        data.append(10)
+        FileHandle.standardOutput.write(data)
+    }
+}
