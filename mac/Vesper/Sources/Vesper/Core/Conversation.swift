@@ -1,6 +1,7 @@
 import Foundation
 
 enum VoiceCommand: Equatable {
+    case brain(Brain.Choice)
     case dismiss, back, show(String), expand, speak, pending, choose(Choice)
     case project(String), instruct(project: String?, text: String), question
 
@@ -26,27 +27,53 @@ enum VoiceCommand: Equatable {
                                                      "why", "when", "which", "who", "क्या", "कैसे", "कितना", "कब", "क्यों", "कौन"]
     private static let tell: Set<String> = ["bolo", "bol", "kaho", "batao", "बोलो", "बोल", "कहो"]
 
-    /// The words of `text` with project names folded in: "video studio" → "video-studio".
+    /// Match whole tokens, including joined or spaced names and an unambiguous first
+    /// component ("doubt wala" → "doubt-platform"). Prefer the longest match at each position.
+    static func mentions(_ text: String, projects: [String]) -> [(name: String, at: Int)] {
+        func tokens(_ name: String) -> [String] {
+            name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        }
+        let words = tokens(text)
+        let names = projects.map { ($0, tokens($0)) }.filter { !$0.1.isEmpty }
+        let prefixes = Dictionary(grouping: names, by: { $0.1[0] })
+        var found: [(name: String, at: Int)] = []
+        var i = 0
+        while i < words.count {
+            var best: (name: String, length: Int)?
+            for (name, parts) in names {
+                let length = words[i...].starts(with: parts) ? parts.count : words[i] == parts.joined() ? 1 : 0
+                if length > (best?.length ?? 0) { best = (name, length) }
+            }
+            if best == nil, words[i].count >= 4, let matches = prefixes[words[i]], matches.count == 1 {
+                best = (matches[0].0, 1)
+            }
+            if let best, !found.contains(where: { $0.name == best.name }) { found.append((best.name, i)) }
+            i += best?.length ?? 1
+        }
+        return found
+    }
+
     static func mentioned(_ text: String, projects: [String]) -> (name: String, at: Int)? {
-        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-        var best: (name: String, at: Int, length: Int)?
-        for name in projects {
-            let parts = name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-            guard !parts.isEmpty else { continue }
-            let joined = parts.joined()
-            for start in words.indices {
-                let spaced = start + parts.count <= words.count && Array(words[start..<start + parts.count]) == parts
-                if spaced || words[start] == joined, parts.count > (best?.length ?? 0) {
-                    best = (name, start, spaced ? parts.count : 1)
-                }
+        mentions(text, projects: projects).first
+    }
+
+    static func brainChoice(_ text: String) -> Brain.Choice? {
+        let phrase = core(text).replacingOccurrences(of: "a p i", with: "api")
+            .replacingOccurrences(of: "एपीआई", with: "api").replacingOccurrences(of: "मैक्स", with: "max")
+            .replacingOccurrences(of: "सब्सक्रिप्शन", with: "subscription")
+            .replacingOccurrences(of: "पे", with: "pe").replacingOccurrences(of: "चल", with: "chal")
+        for name in ["api", "max", "subscription"] {
+            if ["switch to \(name)", "\(name) pe chal", "\(name) par chal"].contains(phrase) {
+                return name == "api" ? .api : .max
             }
         }
-        return best.map { ($0.name, $0.at) }
+        return nil
     }
 
     /// `options` are the open card's choices, so "go" or "hold" can pick one.
     static func interpret(_ text: String, sessionID: String?, options: [String] = [], projects: [String] = []) -> Self {
         let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        if let choice = brainChoice(text) { return .brain(choice) }
         let full = words.joined(separator: " ")
         let phrase = words.filter { !fillers.contains($0) }.joined(separator: " ")
         switch phrase {
@@ -64,7 +91,9 @@ enum VoiceCommand: Equatable {
             return .expand
         default: break
         }
-        if asksToSpeak(text), words.count <= 5 { return .speak }
+        if asksToSpeak(text), words.count <= 5, !words.contains(where: { $0.hasSuffix("ko") || $0 == "को" }) {
+            return .speak
+        }
         if affirm.contains(full) || affirm.contains(phrase) { return .choose(.affirm) }
         var core = phrase.split(separator: " ").map(String.init)
         while let last = core.last, tail.contains(last), core.count > 1 { core.removeLast() }
@@ -96,10 +125,22 @@ enum VoiceCommand: Equatable {
         if words.contains(where: pendingWords.contains) {
             return target.map { .project($0.name) } ?? .pending
         }
-        if let target, words.count <= 8, words.count <= 2 || words.contains(where: needWords.contains) {
+        if let target, words.count <= 8, words.count <= 2 || words.contains(where: needWords.contains)
+            || words.contains(where: { ["dikha", "dikhao", "दिखा", "दिखाओ", "show"].contains($0) }) {
             return .project(target.name)
         }
         return .question
+    }
+
+    static func needsExplanation(_ text: String, command: Self) -> Bool {
+        switch command {
+        case .project, .expand, .pending, .speak:
+            let tokens = text.lowercased().split { !$0.isLetter }.map(String.init)
+            return text.contains("?") || tokens.contains(where: questionWords.contains) ||
+                tokens.contains(where: { ["gaya", "गया", "browser", "result", "preview", "link"].contains($0) }) ||
+                tokens.contains(where: { ["scene", "status", "update", "haal", "हुआ", "अटका"].contains($0) })
+        default: return false
+        }
     }
 
     // MARK: Ending a conversation
@@ -138,7 +179,7 @@ enum VoiceCommand: Equatable {
         halt.contains(core(text))
     }
 
-    /// "bol ke batao", "read it out": the one time a silent Vesper speaks.
+    /// An explicit read-aloud request also works when automatic speech is off.
     static func asksToSpeak(_ text: String) -> Bool {
         let phrase = " " + text.lowercased().split { !$0.isLetter }.joined(separator: " ") + " "
         return [" bol ke ", " bolke ", " bol kar ", " bolkar ", " bolo ", " sunao ", " suna do ",
@@ -165,7 +206,7 @@ enum DashboardRoute {
     }
 
     static func allows(_ url: URL) -> Bool {
-        url.scheme == "http" && url.host == "127.0.0.1" && url.port == 7777 &&
+        Safety.allows(url) && url.scheme == "http" && url.host == "127.0.0.1" && url.port == 7777 &&
             url.user == nil && url.password == nil
     }
 
