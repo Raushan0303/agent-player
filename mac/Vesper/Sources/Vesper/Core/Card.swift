@@ -10,19 +10,42 @@ struct NeedCard: Equatable, Identifiable, Sendable {
     let options: [String]
     let signal: Signal
     let updatedAt: Double?
+    /// Dependencies still waiting on the user ("Your go on the team designer").
+    let waitingOnYou: [String]
+    let content: TaskContent
 
     init(session: Session) {
+        self.init(session: session, details: nil, sent: [])
+    }
+
+    init(session: Session, details: SessionDetails?, sent: [SentMessage]) {
         let brief = session.current
+        content = TaskContent(session: session, details: details, sent: sent)
         id = session.id
-        project = firstText(session.projectName) ?? "Agent"
-        task = firstText(brief?.task, session.title) ?? "Untitled task"
+        project = firstText(session.projectName, details?.project) ?? "Agent"
+        task = content.task ?? ""
         let permission = session.attention?.kind == "permission"
         signal = session.signal
         ask = permission ? "A permission request is waiting in this session."
-            : firstText(brief?.ask, brief?.headline, session.attention?.text) ?? "Waiting for your reply."
+            : firstText(content.ask, content.now, content.task) ?? ""
         why = permission ? nil : firstText(brief?.needs_you?.why)
-        options = permission ? [] : (brief?.needs_you?.options ?? []).compactMap { firstText($0) }.prefix(4).map { $0 }
+        let choices = brief?.needs_you?.options.flatMap { $0.isEmpty ? nil : $0 } ?? details?.options
+            ?? brief?.asks?.last(where: { Signal($0.status) == .needsYou })?.options ?? []
+        options = permission ? [] : Array(choices.filter { firstText($0) != nil }.prefix(4))
         updatedAt = session.updatedAt
+        waitingOnYou = (brief?.dependencies ?? []).filter { dependency in
+            dependency.on?.lowercased().contains("you") == true && Signal(dependency.state) != .done
+                && dependency.state?.lowercased() != "done"
+        }.prefix(3).compactMap { firstText($0.what) }
+    }
+
+    var headline: String {
+        switch signal {
+        case .needsYou: "\(project) needs you"
+        case .done: "\(project) is done"
+        case .stuck: "\(project) is stuck"
+        default: project
+        }
     }
 
     /// Like the dashboard: a session touched in the last hour may be open in an editor,
@@ -53,32 +76,77 @@ struct NeedCard: Equatable, Identifiable, Sendable {
     }
 }
 
-/// What the top-right card shows: Vesper's short brief and the needs behind it.
+struct SentMessage: Equatable, Sendable {
+    let text: String
+    let date: Date?
+    var age: String {
+        guard let date else { return "" }
+        let minutes = max(0, Int(-date.timeIntervalSinceNow / 60))
+        if minutes < 1 { return "now" }
+        if minutes < 60 { return "\(minutes)m ago" }
+        return minutes < 1440 ? "\(minutes / 60)h ago" : "\(minutes / 1440)d ago"
+    }
+}
+
+/// A single task has no transcript, answer paragraph or placeholder rows.
+struct TaskContent: Equatable, Sendable {
+    let task, now, ask, next: String?
+    let sent: [SentMessage]
+    let dependencies: [String]
+    let review: URL?
+
+    init(session: Session, details: SessionDetails?, sent: [SentMessage]) {
+        let brief = session.current
+        task = firstText(brief?.task, brief?.goal, details?.task, details?.goal, session.title)
+        let message = details?.agent_last_messages?.last
+        let sentence = message.map { String($0.prefix { !".!?।\n".contains($0) }) }
+        now = firstText(brief?.headline, details?.now, sentence)
+        if session.attention?.kind == "permission" {
+            ask = "A permission request is waiting in this session."
+        } else {
+            ask = firstText(brief?.ask, details?.needs_the_user,
+                            session.signal == .needsYou ? session.attention?.text : nil)
+        }
+        next = firstText(brief?.next, details?.next, brief?.after_goal, details?.after_goal)
+        dependencies = (details?.dependencies ?? brief?.dependencies ?? []).prefix(3).compactMap { dependency in
+            firstText([dependency.what, dependency.on, dependency.state].compactMap { firstText($0) }.joined(separator: " · "))
+        }
+        review = details?.safeLinks.first ?? SessionDetails.reviewLinks(brief?.review).first
+        var messages = sent
+        if let request = firstText(details?.last_request), !sent.contains(where: { $0.text == request }) {
+            messages.insert(SentMessage(text: request, date: details?.requestTime), at: 0)
+        }
+        self.sent = messages
+    }
+}
+
 struct VesperCard: Equatable {
+    enum Mode: Equatable { case peek, overview, queue }
+
     struct Sending: Equatable {
         let need: NeedCard
         let text: String
         let seconds: Double
+        var began = Date()
     }
 
-    var answer: String
-    var needs: [NeedCard] = []
+    var mode: Mode
+    var needs: [NeedCard]
+    var expanded = false
     var sending: Sending?
     var sent: String?
     var hint: String?
 
     var title: String {
+        if mode == .queue { return needs.isEmpty ? "Nothing is pending" : needs.count == 1 ? "1 thing is pending" : "\(needs.count) things are pending" }
         guard let first = needs.first else { return "Vesper" }
-        if needs.count > 1 { return "\(needs.count) agents need you" }
-        return first.signal == .needsYou ? "\(first.project) needs you" : first.project
+        if needs.count > 1 {
+            let waiting = needs.filter { $0.signal == .needsYou }.count
+            return waiting > 1 ? "\(waiting) agents need you" : "\(needs.count) updates"
+        }
+        return first.headline
     }
 
-    /// What "bol ke batao" says: the brief, never every line of the card.
-    var spoken: String {
-        if let text = firstText(answer) { return text }
-        guard let first = needs.first else { return "" }
-        return "\(first.project) needs you. \(first.ask)"
-    }
 }
 
 enum Choice: Equatable {
@@ -86,7 +154,7 @@ enum Choice: Equatable {
 
     func pick(from options: [String]) -> String? {
         switch self {
-        case .affirm: options.first
+        case .affirm: options.first(where: { ["approve", "yes", "go", "accept"].contains(NeedCard.lead($0)) }) ?? options.first
         case .ordinal(let index): options.indices.contains(index) ? options[index] : nil
         case .word(let word): options.first { NeedCard.lead($0) == word }
         }

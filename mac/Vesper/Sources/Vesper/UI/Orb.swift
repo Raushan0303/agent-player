@@ -199,6 +199,12 @@ final class LiquidOrbRenderer: NSObject, MTKViewDelegate {
 @MainActor
 enum LiquidOrb {
     static func make(state: OrbState) -> (view: NSView, renderer: LiquidOrbRenderer?, metal: MTKView?) {
+        // The same pearl as the dashboard's persona. The Metal orb remains as a fallback.
+        if let image = PearlOrb.image {
+            let host = NSHostingView(rootView: PearlOrb(state: state, image: image))
+            host.sizingOptions = []
+            return (host, nil, nil)
+        }
         let view = MTKView(frame: CGRect(x: 0, y: 0, width: 120, height: 120), device: MTLCreateSystemDefaultDevice())
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
@@ -261,7 +267,7 @@ struct BriefingView: View {
             if !text.isEmpty {
                 Text(text)
                     .font(.system(size: 15.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.94))
+                    .foregroundStyle(Theme.cream.opacity(0.96))
                     .lineSpacing(2.5)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -270,8 +276,9 @@ struct BriefingView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 15)
-        .frame(width: 404, alignment: .leading)
+        .frame(width: text.isEmpty ? nil : 404, alignment: .leading)
         .vesperGlass(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .opacity(text.isEmpty && state.phase != .listening && state.phase != .thinking ? 0 : 1)
         .animation(.smooth(duration: 0.35), value: text)
         .animation(.smooth(duration: 0.35), value: state.label)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
