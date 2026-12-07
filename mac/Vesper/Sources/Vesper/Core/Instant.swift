@@ -65,6 +65,10 @@ enum Instant: Equatable, Sendable {
         "भाई", "यार", "मेरे", "मुझे", "को", "का", "की", "के", "वाला", "अब", "ज़रा", "ना", "दो", "में"
     ]
 
+    /// Asking politely or calling her: "ek kaam karo", "विस्पर", "jaldi se".
+    private static let callWords: Set<String> = ["ek", "kaam", "jaldi", "se", "zara", "जल्दी", "से", "एक", "काम", "विस्पर",
+                                                 "वेस्पर", "whisper", "vesper", "hey", "hi", "ok", "okay", "acha", "accha",
+                                                 "अच्छा", "ठीक", "है", "theek", "thik", "hai", "bhai", "भाई", "please", "प्लीज़"]
     static let openVerbs: Set<String> = ["khol", "kholo", "kholna", "kholdo", "kholiye", "open", "launch", "start", "chalu", "chaalu",
                                          "खोल", "खोलो", "खोलना", "खोलदो", "खोलिए", "ओपन", "स्टार्ट", "चालू"]
     private static let appFillers: Set<String> = ["kar", "karo", "kardo", "do", "de", "app", "application", "please", "aur", "and",
@@ -77,8 +81,10 @@ enum Instant: Equatable, Sendable {
             for start in 0...(words.count - length) {
                 let phrase = words[start..<(start + length)].joined(separator: " ")
                 guard let name = apps.contains(phrase) ? phrase : spokenApp(phrase, apps: apps, cache: &sounds) else { continue }
-                let after = words[(start + length)..<min(words.count, start + length + 3)]
-                if after.contains(where: openVerbs.contains) || (start > 0 && openVerbs.contains(words[start - 1])) {
+                // "calculator ko jaldi se kholo", "khol do calculator"
+                let after = words[(start + length)..<min(words.count, start + length + 5)]
+                let before = words[max(0, start - 2)..<start]
+                if after.contains(where: openVerbs.contains) || before.contains(where: openVerbs.contains) {
                     return (name, start..<(start + length))
                 }
             }
@@ -140,7 +146,8 @@ enum Instant: Equatable, Sendable {
     /// Words about the agent sessions: those always go to the planner.
     private static let sessionWords = [
         "session", "sessions", "task", "tasks", "agent", "agents", "pending", "approve", "dashboard", "card", "project",
-        "claude", "kaam", "kam ho", "सेशन", "टास्क", "एजेंट", "पेंडिंग", "अप्रूव", "डैशबोर्ड", "प्रोजेक्ट", "काम"
+        "claude", "kaam ho", "kya kaam", "kaam kaha", "kaam kahan", "सेशन", "टास्क", "एजेंट", "पेंडिंग", "अप्रूव", "डैशबोर्ड",
+        "प्रोजेक्ट", "काम हो", "क्या काम"
     ]
     /// Things that only live on the Mac or the web.
     private static let macThings = [
@@ -203,7 +210,7 @@ enum Instant: Equatable, Sendable {
 
     static func read(_ text: String, projects: [String], apps: Set<String> = []) -> Reading? {
         let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-        guard !words.isEmpty, words.count <= 24 else { return nil }
+        guard !words.isEmpty, words.count <= 40 else { return nil }
         let padded = " " + words.joined(separator: " ") + " "
         func has(_ phrases: [String]) -> Bool { phrases.contains { padded.contains(" \($0) ") } }
 
@@ -211,9 +218,10 @@ enum Instant: Equatable, Sendable {
         // instruction ("calculator khol aur 12 times 34 kar"); the agent does the rest.
         if VoiceCommand.mentions(text, projects: projects).isEmpty, let found = app(in: words, apps: apps) {
             let rest = words.indices.filter { !found.words.contains($0) }.map { words[$0] }
-                .filter { !fillers.contains($0) && !openVerbs.contains($0) && !appFillers.contains($0) }
+                .filter { !fillers.contains($0) && !openVerbs.contains($0) && !appFillers.contains($0) && !callWords.contains($0) }
             return Reading(action: .app(found.name), pure: rest.isEmpty)
         }
+        guard words.count <= 24 else { return nil }
         if has(blockers) { return nil }
         for (index, word) in words.enumerated() where doing.contains(word) {
             let next = index + 1 < words.count ? words[index + 1] : ""

@@ -531,14 +531,14 @@ final class Assistant {
         if let action = instant.final(reading) { fire(action) }
         if let reading, reading.pure, let done = instantDone, done.action == reading.action {
             timing?.planned = now
-            // Mid-conversation they may only have paused. The screen has already moved, so
-            // the spoken OK waits a moment and gives way if they keep talking.
-            if said != nil, state.session, !calling {
-                try? await Task.sleep(for: .milliseconds(700))
-                guard !Task.isCancelled else { return }
-            }
             remember("user", text)
-            respond(reading.action.acknowledgement())
+            // An app opening is its own answer, as with Spotlight: nothing is said.
+            if case .app(let name) = reading.action {
+                remember("assistant", "[opened \(name)]")
+                respond("")
+            } else {
+                respond(reading.action.acknowledgement())
+            }
             return
         }
         // A plain Mac job goes to the computer agent now; the planner would only add 2–3 s.

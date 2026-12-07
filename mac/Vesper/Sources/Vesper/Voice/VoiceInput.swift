@@ -63,6 +63,8 @@ final class VoiceInput {
     private(set) var conversing = false
     private var muted: String?
     private var deafUntil: TimeInterval = 0
+    /// What Vesper last said. The speakers reach the mic, so it can come back glued to the start of their next words.
+    private var echo: (text: String, until: TimeInterval)?
     private var consumed = ""
     private var lastRaw = ""
     private var lastNamed = false
@@ -448,6 +450,7 @@ final class VoiceInput {
     func unmute() {
         guard !Self.off else { return }
         guard conversing, muted != nil else { return }
+        echo = (muted ?? "", now + 30)
         muted = nil
         // The reply's last words are still on their way back from Deepgram.
         deafUntil = now + 1.2
@@ -484,7 +487,14 @@ final class VoiceInput {
             if update.final { consumed = "" }
         }
         lastRaw = update.final ? "" : update.text
-        guard let words = firstText(String(text.drop { $0.isWhitespace || $0.isPunctuation })) else { return }
+        guard var words = firstText(String(text.drop { $0.isWhitespace || $0.isPunctuation })) else { return }
+        if let echo, now < echo.until {
+            if update.final { self.echo = nil }
+            let kept = Echo.strip(words, spoken: echo.text)
+            if kept != words { Log.note("echo: dropped Vesper's own words") }
+            guard let rest = firstText(kept) else { if update.final { lastText = "" }; return }
+            words = rest
+        }
         restartIdle(after: 300)
         endpoint?.cancel()
         if update.final {

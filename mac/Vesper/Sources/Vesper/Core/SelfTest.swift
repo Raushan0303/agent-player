@@ -173,6 +173,17 @@ enum SelfTest {
               && Instant.read("क्रोम खोलो", projects: projects, apps: more)?.action == .app("chrome")
               && Instant.sound("सेटिंग्स") == Instant.sound("settings"),
               "hybrid: app names heard in Hindi script open at once")
+        check(Echo.strip("ठीक है, Chrome खोल रही हूं. नया tab खोलो.", spoken: "ठीक है, Chrome खोल रही हूँ।") == "नया tab खोलो."
+              && Echo.strip("Calculator खोल दिया है.", spoken: "Calculator खोल दिया है।") == ""
+              && Echo.strip("दिया है. Search करो कि दुनिया", spoken: "Chrome में नया tab खोल दिया है।") == "Search करो कि दुनिया"
+              && Echo.strip("calculator band karo", spoken: "Calculator खोल दिया है।") == "calculator band karo"
+              && Echo.strip("नया tab खोलो", spoken: "ठीक है, Chrome खोल रही हूँ।") == "नया tab खोलो",
+              "echo: Vesper's own words heard back are cut, the user's stay")
+        check(Instant.read("whisper ek kaam karo calculator ko jaldi se kholo", projects: projects, apps: more)
+              == .init(action: .app("calculator"), pure: true)
+              && Instant.read("khol do calculator", projects: projects, apps: more)?.action == .app("calculator")
+              && Instant.read("ठीक है विस्पर कैलकुलेटर खोलो", projects: projects, apps: more) == .init(action: .app("calculator"), pure: true),
+              "hybrid: however it's asked, opening an app is instant")
         func direct(_ text: String) -> Bool { Instant.forComputer(text, projects: projects, apps: more) }
         check(direct("settings me fn key ko do nothing kar do") && direct("volume kam karo") && direct("वॉल्यूम कम करो")
               && direct("calculator khol aur 12 into 34 kar") && direct("youtube pe gaana chala do"),
