@@ -193,6 +193,20 @@ enum VoiceCommand: Equatable {
 
     /// Room noise comes back from multilingual STT as short runs of Arabic, Cyrillic
     /// or other scripts. Real turns here are English or Hindi (Latin or Devanagari).
+    /// For the log when a turn is dropped: how many letters of each script, never the words.
+    static func scriptMix(_ text: String) -> String {
+        var latin = 0, devanagari = 0, arabic = 0, other = 0
+        for scalar in text.unicodeScalars where CharacterSet.letters.contains(scalar) {
+            switch scalar.value {
+            case 0...0x024F: latin += 1
+            case 0x0900...0x097F: devanagari += 1
+            case 0x0600...0x06FF, 0x0750...0x077F, 0xFB50...0xFEFF: arabic += 1
+            default: other += 1
+            }
+        }
+        return "latin \(latin), devanagari \(devanagari), arabic \(arabic), other \(other)"
+    }
+
     static func readable(_ text: String) -> Bool {
         let letters = text.unicodeScalars.filter { CharacterSet.letters.contains($0) }
         guard !letters.isEmpty else { return false }

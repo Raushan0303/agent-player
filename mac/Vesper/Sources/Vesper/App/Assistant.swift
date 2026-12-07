@@ -66,6 +66,8 @@ final class Assistant {
     private var instant = InstantGate()
     private var instantDone: (action: Instant, sessionID: String?)?
     private var appNames: Set<String> = []
+    /// App names as they are written, the most recently used first: hints for Deepgram.
+    private var appTerms: [String] = []
     // The computer agent works in the background; a new request steers it.
     private let hands = MacTools()
     private var computing: Task<Void, Never>?
@@ -77,6 +79,10 @@ final class Assistant {
     private var conversation = Conversation()
     private var turnSource = Summon.manual
     private var said: String?          // the sentence being planned; more words join it
+    /// Set when a turn starts: the next utterance's first interim starts a fresh instant reading.
+    private var instantStale = true
+    /// One word ended by a pause ("Calculator… khol"): joined to the next words if they come soon.
+    private var fragment: (text: String, at: TimeInterval)?
     private var saidNamed = false
     private var turn = 0
     private var swallowHalt = false     // the "ruko" that already stopped a send or a reply
@@ -274,7 +280,7 @@ final class Assistant {
                 turnSource = .push(time)
                 phase(.listening)
                 overlay.present()
-                input.listen(.push(time), credential: credentials.deepgram, projects: index.projects)
+                input.listen(.push(time), credential: credentials.deepgram, projects: vocabulary)
                 prefetch()
             }
             let defaults = UserDefaults.standard
@@ -304,7 +310,7 @@ final class Assistant {
 
     private func resumeConversation() {
         guard state.session, !calling else { return }
-        input.listen(.manual, credential: credentials.deepgram, projects: index.projects,
+        input.listen(.manual, credential: credentials.deepgram, projects: vocabulary,
                      continuous: true, resuming: true)
     }
 
@@ -319,7 +325,7 @@ final class Assistant {
         state.lingering = false
         phase(.listening)
         overlay.present()
-        input.listen(source, credential: credentials.deepgram, projects: index.projects, continuous: true)
+        input.listen(source, credential: credentials.deepgram, projects: vocabulary, continuous: true)
         prefetch()
         connectIfReady()
     }
@@ -426,8 +432,15 @@ final class Assistant {
 
     private func interim(_ words: String) {
         for session in index.subjects(words) { details.prefetch(session) }
-        // Only a deliberate Fn turn moves the screen mid-sentence; the open mic can hear the room.
-        guard pushActive, let action = instant.interim(instantReading(words)) else { return }
+        // Fn held, or a conversation they opened: the screen moves as soon as the words are
+        // clear, not a second later when Deepgram closes the sentence. The final words still
+        // open the same apps, so this only makes it earlier, never more.
+        let conversing = state.session && input.conversing
+        guard pushActive || conversing else { return }
+        if !pushActive && instantStale { instant.reset(); instantDone = nil }
+        instantStale = false
+        guard let action = instant.interim(instantReading(fragmentJoined(words))) else { return }
+        Log.note("instant: from the words so far, before the sentence closed")
         fire(action)
     }
 
@@ -491,10 +504,14 @@ final class Assistant {
     private func startTurn(_ words: String, named: Bool, released: TimeInterval? = nil, push: Bool = false) {
         let arrived = now
         interrupt(keepSend: push)
-        if !push {
+        // Kept if this utterance's interim words already opened something; reset if none came.
+        if !push && instantStale {
             instant.reset()
             instantDone = nil
         }
+        instantStale = true
+        let words = push ? words : fragmentJoined(words)
+        fragment = nil
         said = push ? nil : words
         saidNamed = named
         let id = turn
@@ -522,6 +539,13 @@ final class Assistant {
         }
         guard !Safety.requestsAppControl(text) else { notice(Safety.refusal); settle(); return }
         guard named || (VoiceCommand.readable(text) && !(state.session && command == .question && words < 2)) else {
+            // Never the words themselves: only why, so a lost turn shows up in the log.
+            if VoiceCommand.readable(text) {
+                Log.note("dropped: one word, kept 4 s to join the next words")
+                fragment = (text, now)
+            } else {
+                Log.note("dropped: unreadable script (\(VoiceCommand.scriptMix(text)))")
+            }
             settle()
             return
         }
@@ -978,13 +1002,26 @@ final class Assistant {
 
     private func loadAppNames() {
         Task.detached(priority: .utility) { [weak self] in
-            var names = Set(MacTools.installedApps().compactMap { name, url in
-                Safety.blocked(bundleID: MacTools.bundleID(of: url)) ? nil : name
-            })
+            let installed = MacTools.installedApps().filter { !Safety.blocked(bundleID: MacTools.bundleID(of: $0.value)) }
+            var names = Set(installed.keys)
             names.formUnion(MacTools.aliases.keys)
             let found = names
-            await MainActor.run { self?.appNames = found }
+            let terms = MacTools.recentApps(installed).map { $0.deletingPathExtension().lastPathComponent }
+                .filter { $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == " " } && $0.split(separator: " ").count <= 3 }
+            await MainActor.run { self?.appNames = found; self?.appTerms = terms }
         }
+    }
+
+    /// What Deepgram is told to expect: the projects, the apps open now, then the apps used most recently.
+    private var vocabulary: [String] {
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+            .compactMap(\.localizedName).filter { appNames.contains($0.lowercased()) }
+        return index.projects + running + appTerms
+    }
+
+    private func fragmentJoined(_ words: String) -> String {
+        guard let fragment, now - fragment.at < 4 else { return words }
+        return fragment.text + " " + words
     }
 
     private func instantReading(_ text: String) -> Instant.Reading? {
@@ -1282,7 +1319,7 @@ final class Assistant {
             case .timeout: goToSleep(notice: nil, keepCard: true) // Woken by mistake: nothing was said.
             case .recognition where reconnect():
                 Log.note("conversation: reconnecting")
-                input.listen(.manual, credential: credentials.deepgram, projects: index.projects, continuous: true)
+                input.listen(.manual, credential: credentials.deepgram, projects: vocabulary, continuous: true)
             default: goToSleep(notice: issue.message)
             }
             return

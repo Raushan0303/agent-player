@@ -63,6 +63,9 @@ enum SelfTest {
         let terms = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
             .filter { $0.name == "keyterm" }.compactMap(\.value)
         check(terms == ["Vesper", "A+B", "a & b"] && url.absoluteString.contains("%2B"), "unique encoded project keyterms")
+        let many = DeepgramSTT.keyterms(["agent-player", "Calculator", "calculator"] + (0..<200).map { "Some App \($0)" })
+        check(many.prefix(3) == ["Vesper", "agent-player", "Calculator"] && many.joined().utf8.count <= 420
+              + "Vesper".utf8.count, "keyterms: projects and apps first, kept under Deepgram's limit")
         var deepgram = DeepgramTranscript()
         let first = #"{"is_final":true,"speech_final":false,"channel":{"alternatives":[{"transcript":"show me"}]}}"#
         let last = #"{"is_final":true,"speech_final":true,"channel":{"alternatives":[{"transcript":"the project"}]}}"#
@@ -206,6 +209,15 @@ enum SelfTest {
         let changed = gate.final(read("video studio dikha"))
         check(first == nil && second == .task("doubt-platform") && again == nil && changed == .task("video-studio"),
               "hybrid: interim fires after two agreeing reads, the final words can correct it")
+        var appGate = InstantGate()
+        let calculator = Instant.read("bhai calculator khol de jaldi se", projects: projects, apps: ["calculator"])
+        check(appGate.interim(calculator) == .app("calculator") && appGate.final(calculator) == nil,
+              "hybrid: an app opens on the first interim words, not a second later")
+        check(Instant.read("calculator mat kholo", projects: projects, apps: ["calculator"]) == nil
+              && Instant.read("notes nahi kholna", projects: projects, apps: apps) == nil
+              && Instant.read("कैलकुलेटर मत खोलो", projects: projects, apps: ["calculator"]) == nil
+              && Instant.read("notes khol na", projects: projects, apps: apps)?.action == .app("notes"),
+              "hybrid: never opens what they said not to open")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vesper-selftest-\(UUID().uuidString)")
         let store = HistoryStore(url: folder.appendingPathComponent("history.json"))
         let now = Date()

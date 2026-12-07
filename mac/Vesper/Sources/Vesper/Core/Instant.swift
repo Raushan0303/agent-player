@@ -44,6 +44,8 @@ enum Instant: Equatable, Sendable {
         "क्या", "कैसा", "कहाँ तक", "कितना", "बताओ", "बता", "सीन", "हाल", "हुआ", "रहा"
     ]
     /// Instructions and judgment calls: only Claude decides those.
+    private static let negations: Set<String> = ["mat", "mt", "nahi", "nahin", "nai", "not", "dont", "don", "never",
+                                                 "मत", "नहीं", "नही"]
     private static let blockers = [
         "se bolo", "bol de", "bol do", "bolo ki", "ask it", "bhej", "bhejo", "send", "approve", "reply", "jawab", "fix", "chala", "chalao",
         "bana", "banao", "likh", "likho", "change", "hata", "hatao", "delete", "merge", "deploy", "aise", "aisa",
@@ -71,8 +73,13 @@ enum Instant: Equatable, Sendable {
                                                  "अच्छा", "ठीक", "है", "theek", "thik", "hai", "bhai", "भाई", "please", "प्लीज़"]
     static let openVerbs: Set<String> = ["khol", "kholo", "kholna", "kholdo", "kholiye", "open", "launch", "start", "chalu", "chaalu",
                                          "खोल", "खोलो", "खोलना", "खोलदो", "खोलिए", "ओपन", "स्टार्ट", "चालू"]
-    private static let appFillers: Set<String> = ["kar", "karo", "kardo", "do", "de", "app", "application", "please", "aur", "and",
-                                                  "करो", "कर", "दो", "ऐप"]
+    /// Any form of "khol" counts, however Deepgram ends it: kholo, kholkar, kholke, खोलकर, खोलिए…
+    static func opens(_ word: String) -> Bool {
+        openVerbs.contains(word) || word.hasPrefix("khol") || word.hasPrefix("खोल")
+    }
+    private static let appFillers: Set<String> = ["kar", "karo", "kardo", "do", "de", "di", "dein", "den", "dijiye", "dena",
+                                                  "app", "application", "please", "aur", "and",
+                                                  "करो", "कर", "दो", "दे", "दें", "दी", "दीजिए", "दीजिये", "देना", "ऐप"]
 
     /// An installed app named next to an open verb: "settings khol", "open chrome", "कैलकुलेटर खोलो".
     static func app(in words: [String], apps: Set<String>) -> (name: String, words: Range<Int>)? {
@@ -84,7 +91,7 @@ enum Instant: Equatable, Sendable {
                 // "calculator ko jaldi se kholo", "khol do calculator"
                 let after = words[(start + length)..<min(words.count, start + length + 5)]
                 let before = words[max(0, start - 2)..<start]
-                if after.contains(where: openVerbs.contains) || before.contains(where: openVerbs.contains) {
+                if after.contains(where: opens) || before.contains(where: opens) {
                     return (name, start..<(start + length))
                 }
             }
@@ -189,9 +196,11 @@ enum Instant: Equatable, Sendable {
 
         // Opening an app is harmless, so it happens at once even inside a longer
         // instruction ("calculator khol aur 12 times 34 kar"); the agent does the rest.
-        if VoiceCommand.mentions(text, projects: projects).isEmpty, let found = app(in: words, apps: apps) {
+        // "calculator mat kholo" / "don't open notes": never open what they said not to.
+        if VoiceCommand.mentions(text, projects: projects).isEmpty, !words.contains(where: negations.contains),
+           let found = app(in: words, apps: apps) {
             let rest = words.indices.filter { !found.words.contains($0) }.map { words[$0] }
-                .filter { !fillers.contains($0) && !openVerbs.contains($0) && !appFillers.contains($0) && !callWords.contains($0) }
+                .filter { !fillers.contains($0) && !opens($0) && !appFillers.contains($0) && !callWords.contains($0) }
             return Reading(action: .app(found.name), pure: rest.isEmpty)
         }
         guard words.count <= 24 else { return nil }
@@ -266,7 +275,10 @@ struct InstantGate {
         guard fired == nil else { return nil }
         guard let action = reading?.action else { candidate = nil; seen = 0; return nil }
         if action == candidate { seen += 1 } else { candidate = action; seen = 1 }
-        guard seen >= 2 else { return nil }
+        // Deepgram sends interims about once a second, so a second agreeing read rarely comes
+        // before the final words. An app named beside an open verb is harmless to open at once.
+        let needed = if case .app = action { 1 } else { 2 }
+        guard seen >= needed else { return nil }
         fired = action
         return action
     }
