@@ -184,13 +184,16 @@ enum SelfTest {
               && Instant.read("khol do calculator", projects: projects, apps: more)?.action == .app("calculator")
               && Instant.read("ठीक है विस्पर कैलकुलेटर खोलो", projects: projects, apps: more) == .init(action: .app("calculator"), pure: true),
               "hybrid: however it's asked, opening an app is instant")
-        func direct(_ text: String) -> Bool { Instant.forComputer(text, projects: projects, apps: more) }
+        func direct(_ text: String) -> Bool {
+            VoiceCommand.interpret(text, sessionID: nil, projects: projects) == .question
+                && !Instant.aboutSessions(text, projects: projects)
+        }
         check(direct("settings me fn key ko do nothing kar do") && direct("volume kam karo") && direct("वॉल्यूम कम करो")
-              && direct("calculator khol aur 12 into 34 kar") && direct("youtube pe gaana chala do"),
-              "route: plain Mac jobs skip the planner")
+              && direct("ok bhai calculator khol ke dekh") && direct("zara awaaz kam kar de") && direct("mujhe ek startup idea do"),
+              "route: anything not about the sessions goes to the agent, in any words")
         check(!direct("doubt platform ka kya scene hai") && !direct("usko bolo ki chrome extension bana de")
-              && !direct("kya pending hai") && !direct("preview dikha") && !direct("tab kya hua") && !direct("naya session khol"),
-              "route: sessions, agents and remarks still go to the planner")
+              && !direct("kya pending hai") && !direct("agent player se pucho mujhe kya karna hai") && !direct("naya session khol"),
+              "route: sessions, agents and messages to them still go to the planner")
         check(Instant.steersComputer("nahi, Devin me karo", projects: projects)
               && !Instant.steersComputer("doubt platform ka kya hua", projects: projects)
               && !Instant.steersComputer("video studio ko bolo ruk ja", projects: projects),

@@ -149,53 +149,26 @@ enum Instant: Equatable, Sendable {
         "claude", "kaam ho", "kya kaam", "kaam kaha", "kaam kahan", "सेशन", "टास्क", "एजेंट", "पेंडिंग", "अप्रूव", "डैशबोर्ड",
         "प्रोजेक्ट", "काम हो", "क्या काम"
     ]
-    /// Things that only live on the Mac or the web.
-    private static let macThings = [
-        "volume", "awaaz", "awaz", "brightness", "wifi", "wi fi", "bluetooth", "dark mode", "light mode", "screenshot",
-        "youtube", "google", "website", "browser", "song", "gaana", "gana", "timer", "alarm", "reminder", "wallpaper",
-        "battery", "desktop", "downloads", "folder", "mute", "unmute",
-        "आवाज़", "आवाज", "वॉल्यूम", "ब्राइटनेस", "वाईफाई", "वाई फाई", "ब्लूटूथ", "डार्क मोड", "स्क्रीनशॉट", "यूट्यूब", "गूगल",
-        "गाना", "टाइमर", "अलार्म", "रिमाइंडर", "वॉलपेपर", "बैटरी", "डेस्कटॉप", "फोल्डर", "टैब"
-    ]
-    /// App names that are also everyday words about the sessions ("preview dikha", "home pe le chal").
-    private static let commonNames: Set<String> = ["home", "preview", "messages", "news", "books", "tips", "games", "apps", "phone",
-                                                   "numbers", "pages"]
     /// Telling an agent something ("usko bolo ki chrome extension bana de") is the planner's call.
     private static let telling = [
-        "ko bolo", "ko bol", "ko kaho", "se bolo", "se kaho", "bol do", "bol de", "kah do", "keh do", "bhej", "bhejo", "send",
-        "reply", "jawab", "isko", "usko", "unko", "को बोलो", "को बोल", "से बोलो", "को कहो", "बोल दो", "भेज", "भेजो", "इसको",
-        "उसको", "उनको"
+        "ko bolo", "ko bol", "ko kaho", "se bolo", "se kaho", "se pucho", "ko pucho", "bol do", "bol de", "kah do", "keh do",
+        "bhej", "bhejo", "send", "reply", "jawab", "को बोलो", "को बोल", "से बोलो", "को कहो", "से पूछो", "को पूछो", "बोल दो",
+        "भेज", "भेजो"
     ]
-    /// Words that make it a request rather than a remark.
-    private static let asking: Set<String> = [
-        "kar", "karo", "kardo", "karde", "kariye", "do", "de", "dena", "dijiye", "khol", "kholo", "band", "chala", "chalao", "laga",
-        "lagao", "badha", "badhao", "ghata", "ghatao", "kam", "bajao", "baja", "dikha", "dikhao", "likh", "likho", "search",
-        "dhundh", "dhundho", "hata", "hatao", "bata", "batao", "open", "close", "quit", "play", "pause", "stop", "set", "turn",
-        "type", "show", "increase", "decrease", "lower", "raise", "find", "go", "check", "start",
-        "करो", "कर", "दो", "दे", "खोल", "खोलो", "बंद", "चला", "चलाओ", "लगा", "लगाओ", "बढ़ा", "बढ़ाओ", "घटा", "घटाओ", "कम", "बजा",
-        "बजाओ", "दिखा", "दिखाओ", "लिख", "लिखो", "ढूंढो", "हटा", "हटाओ", "बता", "बताओ", "चालू"
-    ]
+    /// "isko", "ye wala": with a card on screen, these mean the task on it.
+    private static let pointing = ["isko", "usko", "unko", "iska", "uska", "iske", "uske", "isme", "usme", "ye wala", "yeh wala",
+                                   "this one", "इसको", "उसको", "इसका", "उसका", "इसके", "उसके", "इसमें", "उसमें", "ये वाला"]
 
-    /// Plainly a job for the Mac, not for the sessions: an app or a Mac thing is named,
-    /// together with a request, and no project or agent is. The planner is skipped.
-    static func forComputer(_ text: String, projects: [String], apps: Set<String>) -> Bool {
-        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-        guard words.count >= 2, words.count <= 40 else { return false }
-        guard VoiceCommand.mentions(text, projects: projects).isEmpty else { return false }
-        let padded = " " + words.joined(separator: " ") + " "
-        func has(_ phrases: [String]) -> Bool { phrases.contains { padded.contains(" \($0) ") } }
-        if has(sessionWords) || has(telling) { return false }
-        guard words.contains(where: asking.contains) else { return false }
-        if has(macThings) || app(in: words, apps: apps) != nil { return true }
-        var sounds: [String: String]?
-        for length in stride(from: min(3, words.count), through: 1, by: -1) {
-            for start in 0...(words.count - length) {
-                let phrase = words[start..<(start + length)].joined(separator: " ")
-                if commonNames.contains(phrase) || phrase.count < 3 { continue }
-                if apps.contains(phrase) || spokenApp(phrase, apps: apps, cache: &sounds) != nil { return true }
-            }
-        }
-        return false
+    /// About the Claude sessions: a project, an agent, a task or a message to one.
+    static func aboutSessions(_ text: String, projects: [String]) -> Bool {
+        guard VoiceCommand.mentions(text, projects: projects).isEmpty else { return true }
+        let padded = " " + text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+        return (sessionWords + telling).contains { padded.contains(" \($0) ") }
+    }
+
+    static func pointsAtSomething(_ text: String) -> Bool {
+        let padded = " " + text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+        return pointing.contains { padded.contains(" \($0) ") }
     }
 
     /// While the computer agent works, a follow-up with no project or session in it

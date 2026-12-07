@@ -40,7 +40,8 @@ struct VesperMain {
                 let text = phrase.trimmingCharacters(in: .whitespaces)
                 let reading = Instant.read(text, projects: projects, apps: apps)
                 let instant = reading.map { "instant \($0.action)\($0.pure ? " (pure)" : "")" }
-                let direct = Instant.forComputer(text, projects: projects, apps: apps) ? "computer directly" : "planner"
+                let command = VoiceCommand.interpret(text, sessionID: nil, projects: projects)
+                let direct = command == .question && !Instant.aboutSessions(text, projects: projects) ? "computer directly" : "planner"
                 print("\(text)  →  \([instant, reading?.pure == true ? nil : direct].compactMap { $0 }.joined(separator: " + "))")
             }
             exit(EXIT_SUCCESS)

@@ -532,13 +532,9 @@ final class Assistant {
         if let reading, reading.pure, let done = instantDone, done.action == reading.action {
             timing?.planned = now
             remember("user", text)
-            // An app opening is its own answer, as with Spotlight: nothing is said.
-            if case .app(let name) = reading.action {
-                remember("assistant", "[opened \(name)]")
-                respond("")
-            } else {
-                respond(reading.action.acknowledgement())
-            }
+            // The screen moving is the answer, as with Spotlight: nothing is said.
+            remember("assistant", "[done: \(reading.action.done(done.sessionID))]")
+            respond("")
             return
         }
         // A plain Mac job goes to the computer agent now; the planner would only add 2–3 s.
@@ -571,20 +567,20 @@ final class Assistant {
             case .brain: break
             case .dismiss:
                 closeCard()
-                respond("ठीक है, बंद कर रही हूँ।")
+                respond("")
             case .back:
                 try await dashboard.back()
                 try Task.checkCancellation()
                 closeCard()
-                respond("वापस ले चलती हूँ।")
+                respond("")
             case .show(let id):
                 try openTask(id)
-                respond("ठीक है, खोल रही हूँ।")
+                respond("")
             case .expand:
-                if let focused { focus(focused); respond("ये रहा काम।") }
+                if let focused { focus(focused); respond("") }
                 else if let id = conversation.sessionID, let session = index.sessions[id] {
                     focus(NeedCard(session: session))
-                    respond("ये रहा काम।")
+                    respond("")
                 } else { showQueue(); respond(queueReply) }
             case .speak:
                 respond(firstText(conversation.story) ?? "किस काम के बारे में?", force: true)
@@ -594,7 +590,7 @@ final class Assistant {
             case .project(let name):
                 guard let need = need(for: name) else { throw ServiceError.unknownProject }
                 focus(need)
-                respond("ठीक है, \(need.project) खोल रही हूँ।")
+                respond("")
             case .choose(let choice):
                 choose(choice, card: card, focused: focused)
             case .instruct:
@@ -996,12 +992,18 @@ final class Assistant {
         return Instant.read(text, projects: index.projects, apps: appNames)
     }
 
-    /// The words to hand the computer agent without asking the planner, if this is plainly its job.
+    /// The words to hand the computer agent without asking the planner. The agent (Sonnet)
+    /// understands any wording; only talk about the Claude sessions and the card goes to the planner.
     private func directComputer(_ text: String) -> String? {
         guard ComputerAgent.Configuration() != nil, !Safety.requestsAppControl(text) else { return nil }
-        let steering = computing != nil && Instant.steersComputer(text, projects: index.projects)
-        guard steering || Instant.forComputer(text, projects: index.projects, apps: appNames) else { return nil }
-        Log.note("route: computer directly (\(steering ? "steering" : "mac job"))")
+        // It asked them something a moment ago ("bhej doon?"): "haan" is for the agent.
+        let asked = lastComputer.map { $0.reply.contains("?") && now - $0.at < 120 } ?? false
+        let steering = (computing != nil || asked) && Instant.steersComputer(text, projects: index.projects)
+        let command = VoiceCommand.interpret(text, sessionID: nil, projects: index.projects)
+        let aboutCard = state.card != nil && Instant.pointsAtSomething(text)
+        guard steering || (command == .question && !aboutCard
+                           && !Instant.aboutSessions(text, projects: index.projects)) else { return nil }
+        Log.note("route: computer directly (\(steering ? "steering" : "not about sessions"))")
         guard case .app(let name)? = instantDone?.action else { return text }
         return "(Vesper already opened \(name).) \(text)"
     }
@@ -1084,6 +1086,12 @@ final class Assistant {
         observe?("COMPUTER DONE")
         remember("assistant", "[computer did: \(request.prefix(160))] \(reply)")
         Log.note("computer done")
+        // Done or not meant for her: nothing to say, the screen already shows it.
+        let marker = reply.uppercased().filter(\.isLetter)
+        if marker == "DONE" || marker == "SKIP" {
+            if !pushActive && work == nil { settle() }
+            return
+        }
         deliver(reply)
     }
 
