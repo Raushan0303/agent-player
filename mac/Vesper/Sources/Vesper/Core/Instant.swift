@@ -65,16 +65,18 @@ enum Instant: Equatable, Sendable {
         "भाई", "यार", "मेरे", "मुझे", "को", "का", "की", "के", "वाला", "अब", "ज़रा", "ना", "दो", "में"
     ]
 
-    static let openVerbs: Set<String> = ["khol", "kholo", "kholna", "kholdo", "open", "launch", "खोल", "खोलो", "ओपन"]
+    static let openVerbs: Set<String> = ["khol", "kholo", "kholna", "kholdo", "kholiye", "open", "launch", "start", "chalu", "chaalu",
+                                         "खोल", "खोलो", "खोलना", "खोलदो", "खोलिए", "ओपन", "स्टार्ट", "चालू"]
     private static let appFillers: Set<String> = ["kar", "karo", "kardo", "do", "de", "app", "application", "please", "aur", "and",
                                                   "करो", "कर", "दो", "ऐप"]
 
-    /// An installed app named next to an open verb: "settings khol", "open chrome".
+    /// An installed app named next to an open verb: "settings khol", "open chrome", "कैलकुलेटर खोलो".
     static func app(in words: [String], apps: Set<String>) -> (name: String, words: Range<Int>)? {
+        var sounds: [String: String]?
         for length in stride(from: min(3, words.count), through: 1, by: -1) {
             for start in 0...(words.count - length) {
-                let name = words[start..<(start + length)].joined(separator: " ")
-                guard apps.contains(name) else { continue }
+                let phrase = words[start..<(start + length)].joined(separator: " ")
+                guard let name = apps.contains(phrase) ? phrase : spokenApp(phrase, apps: apps, cache: &sounds) else { continue }
                 let after = words[(start + length)..<min(words.count, start + length + 3)]
                 if after.contains(where: openVerbs.contains) || (start > 0 && openVerbs.contains(words[start - 1])) {
                     return (name, start..<(start + length))
@@ -82,6 +84,121 @@ enum Instant: Equatable, Sendable {
             }
         }
         return nil
+    }
+
+    /// Deepgram often writes app names in Hindi script. Those are matched on their
+    /// consonants: "कैलकुलेटर" and "calculator" both sound out as k-l-k-l-t-r.
+    private static func spokenApp(_ phrase: String, apps: Set<String>, cache: inout [String: String]?) -> String? {
+        guard phrase.unicodeScalars.contains(where: { (0x0900...0x097F).contains($0.value) }) else { return nil }
+        let key = sound(phrase)
+        guard key.count >= 3 else { return nil }
+        if cache == nil {
+            var table: [String: String] = [:], clashes: Set<String> = []
+            for app in apps where app.allSatisfy(\.isASCII) {
+                let appKey = sound(app)
+                if let other = table[appKey], other != app { clashes.insert(appKey) } else { table[appKey] = app }
+            }
+            for clash in clashes { table[clash] = nil }
+            cache = table
+        }
+        return cache?[key]
+    }
+
+    /// The consonants of a word as they sound, in either script.
+    nonisolated static func sound(_ text: String) -> String {
+        var latin = text.lowercased()
+        if !latin.allSatisfy(\.isASCII) {
+            latin = latin.applyingTransform(.toLatin, reverse: false) ?? latin
+            latin = latin.applyingTransform(.stripDiacritics, reverse: false) ?? latin
+        }
+        let letters = Array(latin)
+        var key: [Character] = []
+        var index = 0
+        while index < letters.count {
+            let letter = letters[index]
+            var sound: [Character]
+            switch letter {
+            case "p" where index + 1 < letters.count && letters[index + 1] == "h":
+                sound = ["f"]
+                index += 1
+            case "c", "q", "k": sound = ["k"]
+            case "x": sound = ["k", "s"]
+            case "z", "s": sound = ["s"]
+            case "w", "v": sound = ["v"]
+            case "m", "n": sound = ["n"]
+            case "b", "d", "f", "g", "j", "l", "p", "r", "t": sound = [letter]
+            default: sound = [] // vowels, h, y, spaces and marks
+            }
+            for character in sound where key.last != character { key.append(character) }
+            index += 1
+        }
+        return String(key)
+    }
+
+    // MARK: Straight to the computer agent
+
+    /// Words about the agent sessions: those always go to the planner.
+    private static let sessionWords = [
+        "session", "sessions", "task", "tasks", "agent", "agents", "pending", "approve", "dashboard", "card", "project",
+        "claude", "kaam", "kam ho", "सेशन", "टास्क", "एजेंट", "पेंडिंग", "अप्रूव", "डैशबोर्ड", "प्रोजेक्ट", "काम"
+    ]
+    /// Things that only live on the Mac or the web.
+    private static let macThings = [
+        "volume", "awaaz", "awaz", "brightness", "wifi", "wi fi", "bluetooth", "dark mode", "light mode", "screenshot",
+        "youtube", "google", "website", "browser", "song", "gaana", "gana", "timer", "alarm", "reminder", "wallpaper",
+        "battery", "desktop", "downloads", "folder", "mute", "unmute",
+        "आवाज़", "आवाज", "वॉल्यूम", "ब्राइटनेस", "वाईफाई", "वाई फाई", "ब्लूटूथ", "डार्क मोड", "स्क्रीनशॉट", "यूट्यूब", "गूगल",
+        "गाना", "टाइमर", "अलार्म", "रिमाइंडर", "वॉलपेपर", "बैटरी", "डेस्कटॉप", "फोल्डर", "टैब"
+    ]
+    /// App names that are also everyday words about the sessions ("preview dikha", "home pe le chal").
+    private static let commonNames: Set<String> = ["home", "preview", "messages", "news", "books", "tips", "games", "apps", "phone",
+                                                   "numbers", "pages"]
+    /// Telling an agent something ("usko bolo ki chrome extension bana de") is the planner's call.
+    private static let telling = [
+        "ko bolo", "ko bol", "ko kaho", "se bolo", "se kaho", "bol do", "bol de", "kah do", "keh do", "bhej", "bhejo", "send",
+        "reply", "jawab", "isko", "usko", "unko", "को बोलो", "को बोल", "से बोलो", "को कहो", "बोल दो", "भेज", "भेजो", "इसको",
+        "उसको", "उनको"
+    ]
+    /// Words that make it a request rather than a remark.
+    private static let asking: Set<String> = [
+        "kar", "karo", "kardo", "karde", "kariye", "do", "de", "dena", "dijiye", "khol", "kholo", "band", "chala", "chalao", "laga",
+        "lagao", "badha", "badhao", "ghata", "ghatao", "kam", "bajao", "baja", "dikha", "dikhao", "likh", "likho", "search",
+        "dhundh", "dhundho", "hata", "hatao", "bata", "batao", "open", "close", "quit", "play", "pause", "stop", "set", "turn",
+        "type", "show", "increase", "decrease", "lower", "raise", "find", "go", "check", "start",
+        "करो", "कर", "दो", "दे", "खोल", "खोलो", "बंद", "चला", "चलाओ", "लगा", "लगाओ", "बढ़ा", "बढ़ाओ", "घटा", "घटाओ", "कम", "बजा",
+        "बजाओ", "दिखा", "दिखाओ", "लिख", "लिखो", "ढूंढो", "हटा", "हटाओ", "बता", "बताओ", "चालू"
+    ]
+
+    /// Plainly a job for the Mac, not for the sessions: an app or a Mac thing is named,
+    /// together with a request, and no project or agent is. The planner is skipped.
+    static func forComputer(_ text: String, projects: [String], apps: Set<String>) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        guard words.count >= 2, words.count <= 40 else { return false }
+        guard VoiceCommand.mentions(text, projects: projects).isEmpty else { return false }
+        let padded = " " + words.joined(separator: " ") + " "
+        func has(_ phrases: [String]) -> Bool { phrases.contains { padded.contains(" \($0) ") } }
+        if has(sessionWords) || has(telling) { return false }
+        guard words.contains(where: asking.contains) else { return false }
+        if has(macThings) || app(in: words, apps: apps) != nil { return true }
+        var sounds: [String: String]?
+        for length in stride(from: min(3, words.count), through: 1, by: -1) {
+            for start in 0...(words.count - length) {
+                let phrase = words[start..<(start + length)].joined(separator: " ")
+                if commonNames.contains(phrase) || phrase.count < 3 { continue }
+                if apps.contains(phrase) || spokenApp(phrase, apps: apps, cache: &sounds) != nil { return true }
+            }
+        }
+        return false
+    }
+
+    /// While the computer agent works, a follow-up with no project or session in it
+    /// is for the agent ("nahi, Devin me", "haan bhej do").
+    static func steersComputer(_ text: String, projects: [String]) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        guard !words.isEmpty, VoiceCommand.mentions(text, projects: projects).isEmpty else { return false }
+        let padded = " " + words.joined(separator: " ") + " "
+        let toAgent = telling.filter { $0.hasPrefix("ko ") || $0.hasPrefix("se ") || $0.hasPrefix("को ") || $0.hasPrefix("से ") }
+        return !(sessionWords + toAgent).contains { padded.contains(" \($0) ") }
     }
 
     static func read(_ text: String, projects: [String], apps: Set<String> = []) -> Reading? {

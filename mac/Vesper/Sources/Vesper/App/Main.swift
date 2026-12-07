@@ -29,6 +29,22 @@ struct VesperMain {
             Task { @MainActor in exit(await CardSnapshot.write(to: path) ? EXIT_SUCCESS : EXIT_FAILURE) }
             RunLoop.main.run()
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--route"), index + 1 < CommandLine.arguments.count {
+            // `Vesper --route "calculator khol ||| doubt wala dikha"`: which path each phrase takes, no model call.
+            var apps = Set(MacTools.installedApps().compactMap { name, url in
+                Safety.blocked(bundleID: MacTools.bundleID(of: url)) ? nil : name
+            })
+            apps.formUnion(MacTools.aliases.keys)
+            let projects = CommandLine.arguments.dropFirst(index + 2).first?.split(separator: ",").map(String.init) ?? []
+            for phrase in CommandLine.arguments[index + 1].components(separatedBy: "|||") {
+                let text = phrase.trimmingCharacters(in: .whitespaces)
+                let reading = Instant.read(text, projects: projects, apps: apps)
+                let instant = reading.map { "instant \($0.action)\($0.pure ? " (pure)" : "")" }
+                let direct = Instant.forComputer(text, projects: projects, apps: apps) ? "computer directly" : "planner"
+                print("\(text)  →  \([instant, reading?.pure == true ? nil : direct].compactMap { $0 }.joined(separator: " + "))")
+            }
+            exit(EXIT_SUCCESS)
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--plan"), index + 1 < CommandLine.arguments.count {
             // `Vesper --plan "kya pending hai"`: what Vesper would do, without doing it.
             let said = CommandLine.arguments[index + 1]

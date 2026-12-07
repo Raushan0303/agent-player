@@ -531,8 +531,23 @@ final class Assistant {
         if let action = instant.final(reading) { fire(action) }
         if let reading, reading.pure, let done = instantDone, done.action == reading.action {
             timing?.planned = now
+            // Mid-conversation they may only have paused. The screen has already moved, so
+            // the spoken OK waits a moment and gives way if they keep talking.
+            if said != nil, state.session, !calling {
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled else { return }
+            }
             remember("user", text)
             respond(reading.action.acknowledgement())
+            return
+        }
+        // A plain Mac job goes to the computer agent now; the planner would only add 2–3 s.
+        if let request = directComputer(text) {
+            timing?.brain = "direct"
+            timing?.planned = now
+            remember("user", text)
+            compute(request)
+            respond("")
             return
         }
         // Local commands are instantaneous. Questions, including short project questions,
@@ -978,6 +993,16 @@ final class Assistant {
     private func instantReading(_ text: String) -> Instant.Reading? {
         guard !Safety.requestsAppControl(text) else { return nil }
         return Instant.read(text, projects: index.projects, apps: appNames)
+    }
+
+    /// The words to hand the computer agent without asking the planner, if this is plainly its job.
+    private func directComputer(_ text: String) -> String? {
+        guard ComputerAgent.Configuration() != nil, !Safety.requestsAppControl(text) else { return nil }
+        let steering = computing != nil && Instant.steersComputer(text, projects: index.projects)
+        guard steering || Instant.forComputer(text, projects: index.projects, apps: appNames) else { return nil }
+        Log.note("route: computer directly (\(steering ? "steering" : "mac job"))")
+        guard case .app(let name)? = instantDone?.action else { return text }
+        return "(Vesper already opened \(name).) \(text)"
     }
 
     private func fire(_ action: Instant) {
