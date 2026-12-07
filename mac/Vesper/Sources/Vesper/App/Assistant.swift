@@ -78,6 +78,8 @@ final class Assistant {
     private var turnSource = Summon.manual
     private var said: String?          // the sentence being planned; more words join it
     private var saidNamed = false
+    private var unfinished: (words: String, named: Bool)?  // planning stopped because they kept talking
+    private var unfinishedWait: Task<Void, Never>?
     private var turn = 0
     private var swallowHalt = false     // the "ruko" that already stopped a send or a reply
     private var sessionEnded: TimeInterval = -.infinity
@@ -249,7 +251,8 @@ final class Assistant {
 
     private func stopCurrent() -> Bool {
         let stoppedComputer = stopComputer()
-        guard work != nil || state.phase == .speaking || state.phase == .thinking || state.card?.sending != nil else {
+        guard work != nil || unfinished != nil || state.phase == .speaking || state.phase == .thinking
+                || state.card?.sending != nil else {
             if stoppedComputer { notice("ठीक है, रोक दिया।"); settle() }
             return stoppedComputer
         }
@@ -355,6 +358,8 @@ final class Assistant {
     private func rest() {
         finishSession()
         said = nil
+        unfinished = nil
+        unfinishedWait?.cancel()
         swallowHalt = false
         linger?.cancel()
         state.lingering = false
@@ -369,6 +374,8 @@ final class Assistant {
         speaker.stop()
         work?.cancel()
         work = nil
+        unfinished = nil
+        unfinishedWait?.cancel()
         connecting?.cancel()
         said = nil
         timing = nil
@@ -465,7 +472,7 @@ final class Assistant {
             _ = stopCurrent()
             swallowHalt = true
         }
-        guard update.final else { return }
+        guard update.final else { holdTurn(); return }
         let text = update.text
         if VoiceCommand.isSleep(text) { goToSleep(); return }
         if VoiceCommand.isHalt(text) {
@@ -479,13 +486,40 @@ final class Assistant {
         }
         swallowHalt = false
         var words = text, named = update.named
-        if let previous = said, work != nil, state.phase == .thinking, VoiceCommand.brainChoice(text) == nil {
+        if let held = unfinished {
+            unfinished = nil
+            unfinishedWait?.cancel()
+            words = held.words + " " + text
+            named = named || held.named
+        } else if let previous = said, work != nil, state.phase == .thinking, VoiceCommand.brainChoice(text) == nil {
             words = previous + " " + text
             named = named || saidNamed
         }
         let lastVoice = input.lastSpeech
         let endpoint = !calling && lastVoice > 0 && now - lastVoice < 5 ? lastVoice : nil
         startTurn(words, named: named, released: releasedAt ?? endpoint)
+    }
+
+    /// They paused, so planning began, and then they kept talking: stop it and let the
+    /// rest of the sentence complete it, rather than acting on half of what they said.
+    private func holdTurn() {
+        guard let words = said, work != nil, state.phase == .thinking, !calling, !pushActive else { return }
+        turn &+= 1
+        work?.cancel()
+        work = nil
+        unfinished = (words, saidNamed)
+        said = nil
+        timing = nil
+        phase(.listening)
+        Log.note("turn: still talking, planning stopped")
+        // Noise that never becomes words must not lose the first half.
+        unfinishedWait?.cancel()
+        unfinishedWait = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            guard let self, let held = unfinished, work == nil else { return }
+            unfinished = nil
+            startTurn(held.words, named: held.named)
+        }
     }
 
     private func startTurn(_ words: String, named: Bool, released: TimeInterval? = nil, push: Bool = false) {
@@ -650,6 +684,7 @@ final class Assistant {
         try Task.checkCancellation()
         timing?.planned = now
         guard result.actions.contains(where: { $0.kind != nil }) || firstText(result.say) != nil else {
+            Log.note("plan: nothing to do (\(named ? "named" : "not named"), \(text.split(separator: " ").count) words)")
             settle()
             return
         }
