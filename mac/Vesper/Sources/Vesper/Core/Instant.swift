@@ -243,11 +243,11 @@ enum Instant: Equatable, Sendable {
     func acknowledgement() -> String {
         func spoken(_ project: String) -> String { project.replacingOccurrences(of: "-", with: " ") }
         return switch self {
-        case .task(let project): "ठीक है, \(spoken(project)) खोल रही हूँ।"
-        case .open(let project): "ठीक है, \(spoken(project)) पे ले चल रही हूँ।"
-        case .pending: "ये रहे pending काम।"
-        case .dashboard: "Dashboard खोल रही हूँ।"
-        case .app(let name): "ठीक है, \(name.capitalized) खोल रही हूँ।"
+        case .task(let project): "Theek hai, \(spoken(project)) khol raha hoon."
+        case .open(let project): "Theek hai, \(spoken(project)) pe le chal raha hoon."
+        case .pending: "Ye rahe pending kaam."
+        case .dashboard: "Dashboard khol raha hoon."
+        case .app(let name): "Theek hai, \(name.capitalized) khol raha hoon."
         }
     }
 

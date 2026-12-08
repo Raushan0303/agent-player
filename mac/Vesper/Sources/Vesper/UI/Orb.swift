@@ -255,7 +255,7 @@ private struct MeshOrb: View {
 // MARK: - Status: one word under the orb, like Skydive's "Listening · Working"
 
 /// What you said is never shown. A Liquid Glass capsule says what Vesper is doing in
-/// one word; a rare message ("WhatsApp नहीं खोल सकती") comes as a small notification.
+/// one word; a rare message ("WhatsApp nahi kholta") comes as a small notification.
 struct BriefingView: View {
     let state: OrbState
 

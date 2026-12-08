@@ -213,6 +213,8 @@ enum SelfTest {
               && Script.devanagari("ভাই ক্যালকুলেটর খোলো").hasSuffix("खोलो") && Script.devanagari("open notes") == "open notes"
               && Instant.read(Script.devanagari("ਕੈਲਕੁਲੇਟਰ ਖੋਲੋ"), projects: projects, apps: ["calculator"])?.action == .app("calculator"),
               "speech: Hindi written in another Indian script is read as Hindi")
+        check(Echo.strip("ठीक है calculator खोल दिया है. नया tab खोलो", spoken: "Theek hai, calculator khol diya hai.")
+              == "नया tab खोलो", "echo: Vesper's Hinglish reply is recognised when it comes back in Hindi script")
         var appGate = InstantGate()
         let calculator = Instant.read("bhai calculator khol de jaldi se", projects: projects, apps: ["calculator"])
         check(appGate.interim(calculator) == .app("calculator") && appGate.final(calculator) == nil,
@@ -384,25 +386,27 @@ enum SelfTest {
     }
 
     private static func testVoices(_ check: (Bool, String) -> Void) {
-        check(Voice.selected(nil) == .ananya && Voice.selected("unknown") == .ananya &&
+        check(Voice.selected(nil) == .george && Voice.selected("unknown") == .george &&
               Voice.allCases.allSatisfy { Voice.selected($0.rawValue) == $0 },
-              "Ananya default and saved voice selection")
-        let ids = ["fG9s0SXJb213f4UxVHyG", "EXAVITQu4vr4xnSDxMaL", "Xb7hH8MSUJpSbSDYk0k2", "3LeCGabFP6aWC1JfuN45"]
-        check(Voice.allCases.map(\.name) == ["Ananya", "Sarah", "Alice", "Gaurav"] &&
+              "George default and saved voice selection")
+        let ids = ["fG9s0SXJb213f4UxVHyG", "EXAVITQu4vr4xnSDxMaL", "Xb7hH8MSUJpSbSDYk0k2", "3LeCGabFP6aWC1JfuN45",
+                   "JBFqnCBsd6RMkjVDRZzb"]
+        check(Voice.allCases.map(\.name) == ["Ananya", "Sarah", "Alice", "Gaurav", "George"] &&
               Voice.allCases.map(\.rawValue) == ids, "voice names and ElevenLabs IDs")
         let answer = "The WhatsApp Business integration is ready."
         let providers = Voice.allCases.map(CloudVoice.elevenLabs)
         check(providers.allSatisfy { $0.fallback == .deepgram && $0.fallback?.fallback == nil },
               "all voices fall back to Aura-2, then system speech")
-        let decoder = JSONDecoder()
         check(zip(providers, ids).allSatisfy { provider, id in
             guard let request = try? provider.request(text: answer, key: "fixture"),
-                  let body = request.httpBody.flatMap({ try? decoder.decode([String: String].self, from: $0) }) else { return false }
+                  let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
+                  let settings = body["voice_settings"] as? [String: Double] else { return false }
             return request.httpMethod == "POST"
                 && request.url?.absoluteString == "https://api.elevenlabs.io/v1/text-to-speech/\(id)/stream?output_format=pcm_24000"
                 && request.value(forHTTPHeaderField: "xi-api-key") == "fixture"
                 && request.value(forHTTPHeaderField: "Authorization") == nil
-                && body == ["text": answer, "model_id": "eleven_flash_v2_5"]
+                && body["text"] as? String == answer && body["model_id"] as? String == "eleven_flash_v2_5"
+                && settings["speed"] == 1.08 && body.count == 3
         }, "ElevenLabs endpoint, model, auth and unfiltered briefing text")
         let fallback = try? CloudVoice.deepgram.request(text: answer, key: "fixture")
         check(fallback?.url?.absoluteString == "https://api.deepgram.com/v1/speak?model=aura-2-thalia-en"

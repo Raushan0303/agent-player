@@ -211,8 +211,8 @@ final class Assistant {
             resumeConversation()
         }
         if spoken {
-            let reply = brain.selection.missingKey ? "API key नहीं है, Max पर हूँ।"
-                : activeBrain == .api ? "ठीक है, API पर हूँ।" : "ठीक है, Max पर हूँ।"
+            let reply = brain.selection.missingKey ? "API key nahi hai, Max pe hoon."
+                : activeBrain == .api ? "Theek hai, API pe hoon." : "Theek hai, Max pe hoon."
             respond(reply, force: true)
         } else if !pushActive, state.session || state.phase != .idle || state.card != nil {
             settle()
@@ -256,7 +256,7 @@ final class Assistant {
     private func stopCurrent() -> Bool {
         let stoppedComputer = stopComputer()
         guard work != nil || state.phase == .speaking || state.phase == .thinking || state.card?.sending != nil else {
-            if stoppedComputer { notice("ठीक है, रोक दिया।"); settle() }
+            if stoppedComputer { notice("Theek hai, rok diya."); settle() }
             return stoppedComputer
         }
         interrupt()
@@ -457,7 +457,7 @@ final class Assistant {
             guard let words = firstText(update.text) else { releasedAt = nil; settle(); return }
             if VoiceCommand.isHalt(words) {
                 cancelPendingSend()
-                if stopComputer() { notice("ठीक है, रोक दिया।") }
+                if stopComputer() { notice("Theek hai, rok diya.") }
                 settle()
                 return
             }
@@ -607,7 +607,7 @@ final class Assistant {
                     respond("")
                 } else { showQueue(); respond(queueReply) }
             case .speak:
-                respond(firstText(conversation.story) ?? "किस काम के बारे में?", force: true)
+                respond(firstText(conversation.story) ?? "Kis kaam ke baare mein?", force: true)
             case .pending:
                 showQueue()
                 respond(queueReply)
@@ -619,9 +619,9 @@ final class Assistant {
                 choose(choice, card: card, focused: focused)
             case .instruct:
                 // A failed plan must not turn an ambiguous instruction into an automatic send.
-                respond("Instruction समझ नहीं पाई, फिर बोलना।")
+                respond("Instruction samajh nahi aaya, ek baar phir bolo.")
             case .question:
-                respond("अभी जवाब नहीं मिल पाया।")
+                respond("Abhi jawab nahi mil paya.")
             }
         } catch {
             if !Task.isCancelled { showAnswer(explain(error)) }
@@ -702,7 +702,7 @@ final class Assistant {
             case .openURL?:
                 guard let need, let url = URL(string: step.text),
                       context[need.id]?.safeLinks.contains(url) == true else {
-                    reply = "Review link नहीं मिला।"
+                    reply = "Review link nahi mila."
                     continue
                 }
                 openReview(url)
@@ -860,12 +860,12 @@ final class Assistant {
     private func focus(_ need: NeedCard) {
         guard let session = index.sessions[need.id] else { return }
         details.prefetch(session)
-        conversation.remember("ये रहा \(need.project) का काम।", ids: [need.id])
+        conversation.remember("Ye raha \(need.project) ka kaam.", ids: [need.id])
         present(VesperCard(mode: .overview, needs: [enriched(session)]))
     }
 
     private var queueReply: String {
-        state.card?.needs.isEmpty == true ? "अभी कुछ pending नहीं है।" : "ये रहे pending काम।"
+        state.card?.needs.isEmpty == true ? "Abhi kuch pending nahi hai." : "Ye rahe pending kaam."
     }
 
     private func showQueue() {
@@ -899,19 +899,19 @@ final class Assistant {
         if let card, card.mode == .queue {
             if case .ordinal(let index) = choice, card.needs.indices.contains(index) {
                 focus(card.needs[index])
-                respond("ये रहा काम।")
-            } else { respond("कौन सा project खोलूँ?") }
+                respond("Ye raha kaam.")
+            } else { respond("Kaunsa project kholoon?") }
             return
         }
         guard let need = focused else {
-            respond("किस task का जवाब दूँ?")
+            respond("Kis task ka jawab doon?")
             return
         }
         guard let option = choice.pick(from: need.options) else {
-            respond(need.options.isEmpty ? "Agent को क्या बोलूँ?" : "कौन सा option भेजूँ?")
+            respond(need.options.isEmpty ? "Agent ko kya bolun?" : "Kaunsa option bhejoon?")
             return
         }
-        if startSending(need, text: option) { respond("ठीक है, भेज रही हूँ।") }
+        if startSending(need, text: option) { respond("Theek hai, bhej raha hoon.") }
     }
 
     // MARK: Answering an agent
@@ -1081,7 +1081,7 @@ final class Assistant {
     /// the agent interrupts itself and follows the newest words.
     private func compute(_ request: String) {
         guard let configuration = ComputerAgent.Configuration() else {
-            notice("Claude CLI नहीं मिला, computer का काम नहीं हो सकता।")
+            notice("Claude CLI nahi mila, computer ka kaam nahi ho sakta.")
             return
         }
         computeID &+= 1
@@ -1138,9 +1138,9 @@ final class Assistant {
         computerTask = nil
         observe?("COMPUTER FAILED: \(error)")
         let text = switch error {
-        case ComputerAgent.Failure.timedOut: "बहुत time लग रहा था, इसलिए रोक दिया।"
-        case ComputerAgent.Failure.unavailable: "Claude अभी चल नहीं पाया, फिर से बोलना।"
-        default: "वो काम पूरा नहीं हो पाया।"
+        case ComputerAgent.Failure.timedOut: "Bahut time lag raha tha, isliye rok diya."
+        case ComputerAgent.Failure.unavailable: "Claude abhi chal nahi paya, phir se bolo."
+        default: "Wo kaam poora nahi ho paya."
         }
         Log.note("computer failed: \(error)")
         remember("assistant", "[computer failed: \(request.prefix(160))] \(text)")
@@ -1180,7 +1180,7 @@ final class Assistant {
         guard Safety.blocked(bundleID: bundleID), computing != nil else { return }
         stopComputer()
         Log.note("computer stopped: a blocked app came to the front")
-        notice("WhatsApp/Telegram सामने आया, इसलिए computer का काम रोक दिया।")
+        notice("WhatsApp ya Telegram saamne aaya, isliye computer ka kaam rok diya.")
     }
 
     // MARK: The voice call
