@@ -72,6 +72,12 @@ final class VoiceInput {
     private var lastRaw = ""
     private var lastNamed = false
     private var idle: Task<Void, Never>?
+    /// An open Deepgram socket waiting for the next turn (see `keepWarm`).
+    private var spare: DeepgramSTT?
+    private var warmKey: String?
+    private var warmProjects: [String] = []
+    private var warmRetry: Task<Void, Never>?
+    private var warmFailures = 0
     private var localUntil: TimeInterval = 0
     private var localStop: Task<Void, Never>?
     /// How long the on-device listener keeps hearing after the name, beside Deepgram.
@@ -119,6 +125,54 @@ final class VoiceInput {
         reset()
         mic.stop()
         recent = PreRoll()
+    }
+
+    /// Keeps one Deepgram socket open for as long as Vesper runs, so a turn never waits for the
+    /// connection. Idle, it carries no audio, only KeepAlive. New words for Deepgram (projects,
+    /// apps) reach the next spare.
+    func keepWarm(credential: Task<String?, Never>, projects: [String]) {
+        guard !Self.off else { return }
+        warmProjects = projects
+        Task { [weak self] in
+            guard let key = await credential.value, let self else { return }
+            warmKey = key
+            if spare == nil { openSpare() }
+        }
+    }
+
+    func closeSpare() {
+        warmKey = nil
+        warmRetry?.cancel()
+        spare?.stop()
+        spare = nil
+    }
+
+    private func openSpare() {
+        guard let key = warmKey, spare == nil else { return }
+        warmRetry?.cancel()
+        let fresh = DeepgramSTT(key: key, projects: warmProjects)
+        fresh.onDead = { [weak self, weak fresh] in
+            guard let self, let fresh, spare === fresh else { return }
+            spare = nil
+            // Offline or refused: back off instead of hammering Deepgram.
+            warmFailures += 1
+            let wait = min(60.0, 2.0 * Double(warmFailures))
+            Log.note("deepgram: spare connection closed, reopening in \(Int(wait)) s")
+            warmRetry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                self?.openSpare()
+            }
+        }
+        spare = fresh
+    }
+
+    /// The waiting socket for this turn, and a new one opening behind it for the next.
+    private func takeSpare() -> DeepgramSTT? {
+        guard let ready = spare, ready.alive else { return nil }
+        spare = nil
+        warmFailures = 0
+        openSpare()
+        return ready
     }
 
     private func startMic() throws {
@@ -290,10 +344,16 @@ final class VoiceInput {
                 let key = await credential.value
                 try Task.checkCancellation()
                 if let key {
-                    deepgram = DeepgramSTT(key: key, projects: projects, stripWake: stripWake,
-                                           continuous: conversing, pushToTalk: pushToTalk) { [weak self] in
+                    if warmKey == nil { warmKey = key }
+                    warmProjects = projects
+                    let warm = takeSpare()
+                    let stream = warm ?? DeepgramSTT(key: key, projects: projects)
+                    if warm == nil { openSpare() }
+                    Log.note("deepgram: \(warm != nil ? "connection already open" : "opening a connection")")
+                    stream.activate(stripWake: stripWake, continuous: conversing, pushToTalk: pushToTalk) { [weak self] in
                         self?.result($0)
                     }
+                    deepgram = stream
                 } else {
                     conversing = false // Apple dictation hears one turn at a time.
                     if !UserDefaults.standard.bool(forKey: "didShowAppleHint") {
@@ -394,7 +454,7 @@ final class VoiceInput {
             onLevel(min(1, frame.rms * 18))
             if frame.rms > 0.012 { lastSpeech = now }
             if holdingAudio || (deepgram == nil && !apple.active) {
-                if pending.count < 350 { pending.append(frame) }
+                if pending.count < 3000 { pending.append(frame) }
             } else { forward(frame) }
             return
         }
