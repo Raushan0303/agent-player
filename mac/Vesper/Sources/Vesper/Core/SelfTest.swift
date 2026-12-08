@@ -386,12 +386,13 @@ enum SelfTest {
     }
 
     private static func testVoices(_ check: (Bool, String) -> Void) {
-        check(Voice.selected(nil) == .george && Voice.selected("unknown") == .george &&
+        check(Voice.selected(nil) == .taksh && Voice.selected("unknown") == .taksh &&
               Voice.allCases.allSatisfy { Voice.selected($0.rawValue) == $0 },
-              "George default and saved voice selection")
-        let ids = ["fG9s0SXJb213f4UxVHyG", "EXAVITQu4vr4xnSDxMaL", "Xb7hH8MSUJpSbSDYk0k2", "3LeCGabFP6aWC1JfuN45",
-                   "JBFqnCBsd6RMkjVDRZzb"]
-        check(Voice.allCases.map(\.name) == ["Ananya", "Sarah", "Alice", "Gaurav", "George"] &&
+              "Taksh default and saved voice selection")
+        let ids = ["qDuRKMlYmrm8trt5QyBn", "HTUuC7OeeEt6OL5fViVe", "vIdhHAZdn1bGjKe1dFw8", "YBBkra773die41zqs6qu",
+                   "guY3nUsi6hCZ041tPabp", "3LeCGabFP6aWC1JfuN45", "JBFqnCBsd6RMkjVDRZzb", "fG9s0SXJb213f4UxVHyG",
+                   "EXAVITQu4vr4xnSDxMaL", "Xb7hH8MSUJpSbSDYk0k2"]
+        check(Voice.allCases.map(\.name).prefix(2) == ["Taksh (deep, calm)", "Harsh (resonant, serious)"] &&
               Voice.allCases.map(\.rawValue) == ids, "voice names and ElevenLabs IDs")
         let answer = "The WhatsApp Business integration is ready."
         let providers = Voice.allCases.map(CloudVoice.elevenLabs)

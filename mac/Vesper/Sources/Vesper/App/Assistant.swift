@@ -1357,6 +1357,12 @@ final class Assistant {
         _ = keys.enableEscape(escape)
     }
 
+    /// Picked from the menu: one line in the new voice, so they hear it straight away.
+    func previewVoice() {
+        guard state.phase == .idle, !calling else { return }
+        respond("Theek hai, ab main is awaaz mein bolunga.", force: true)
+    }
+
     private func notice(_ text: String) {
         observe?("NOTICE: " + text)
         hideNotice?.cancel()
