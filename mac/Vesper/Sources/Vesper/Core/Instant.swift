@@ -77,6 +77,24 @@ enum Instant: Equatable, Sendable {
     static func opens(_ word: String) -> Bool {
         openVerbs.contains(word) || word.hasPrefix("khol") || word.hasPrefix("खोल")
     }
+    /// How the Mac's English recognizer writes "kholo" / "khol do": "Chrome colour", "Notes whole do".
+    /// Only for its words, never Deepgram's. "col" and "close" are left out: they start "close".
+    static let macOpenSounds: Set<String> = ["colo", "coloro", "colour", "color", "collar", "collo", "cola", "kolo", "kola",
+                                             "cholo", "holo", "hulu", "khulo", "whole", "hold", "hole", "khola"]
+
+    /// The Mac's words, made readable for `read`: its spellings of "kholo" become "kholo", and a
+    /// word that can only be the start of one app becomes that app ("calculate" → "calculator").
+    nonisolated static func fromMac(_ text: String, apps: Set<String>) -> String {
+        let single = apps.filter { !$0.contains(" ") && $0.allSatisfy(\.isLetter) }
+        return text.lowercased().split { !$0.isLetter && !$0.isNumber }.map { word -> String in
+            let word = String(word)
+            if macOpenSounds.contains(word) { return "kholo" }
+            guard word.count >= 6, !single.contains(word) else { return word }
+            let stem = word.prefix(7)
+            let matches = single.filter { $0.hasPrefix(stem) }
+            return matches.count == 1 ? matches.first! : word
+        }.joined(separator: " ")
+    }
     private static let appFillers: Set<String> = ["kar", "karo", "kardo", "do", "de", "di", "dein", "den", "dijiye", "dena",
                                                   "app", "application", "please", "aur", "and",
                                                   "करो", "कर", "दो", "दे", "दें", "दी", "दीजिए", "दीजिये", "देना", "ऐप"]

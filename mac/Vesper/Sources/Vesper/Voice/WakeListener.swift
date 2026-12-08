@@ -16,6 +16,8 @@ final class WakeListener {
     private var generation = 0
     private var firstFrame: TimeInterval?
     private(set) var wakeTime: TimeInterval?
+    /// Where the last spoken name ends: the request starts after it.
+    private(set) var wakeEnd: TimeInterval?
     /// When the audio behind the latest result began (host-time seconds).
     private(set) var heardTime: TimeInterval?
 
@@ -47,7 +49,10 @@ final class WakeListener {
                     guard let self, generation == token else { return }
                     if let firstFrame {
                         heardTime = firstFrame + result.range.start.seconds
-                        if let offset = Self.wakeOffset(in: result.text) { wakeTime = firstFrame + offset }
+                        if let name = Self.wakeRange(in: result.text) {
+                            wakeTime = firstFrame + name.start
+                            wakeEnd = firstFrame + name.end
+                        }
                     }
                     report(Transcript(text: String(result.text.characters), final: result.isFinal))
                 }
@@ -78,17 +83,18 @@ final class WakeListener {
         analyzer = nil
         firstFrame = nil
         wakeTime = nil
+        wakeEnd = nil
         heardTime = nil
     }
 
-    /// Seconds from the first fed frame to the start of the last spoken wake word.
-    private static func wakeOffset(in text: AttributedString) -> TimeInterval? {
-        var offset: TimeInterval?
+    /// Seconds from the first fed frame to the start and end of the last spoken wake word.
+    private static func wakeRange(in text: AttributedString) -> (start: TimeInterval, end: TimeInterval)? {
+        var found: (start: TimeInterval, end: TimeInterval)?
         for run in text.runs {
             guard let range = run.audioTimeRange,
                   WakeWord.matches(String(text[run.range].characters)) else { continue }
-            offset = range.start.seconds
+            found = (range.start.seconds, range.end.seconds)
         }
-        return offset
+        return found
     }
 }

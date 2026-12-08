@@ -128,6 +128,7 @@ final class Assistant {
 
         input.onSummon = { [weak self] in self?.summoned($0) }
         input.onTranscript = { [weak self] in self?.transcript($0) }
+        input.onLocalWords = { [weak self] in self?.localWords($0) }
         input.onLevel = { [weak self] in self?.state.level = $0 }
         input.onError = { [weak self] issue in self?.failed(issue) }
         input.onNotice = { [weak self] in self?.notice($0) }
@@ -445,6 +446,18 @@ final class Assistant {
         instantStale = false
         guard let action = instant.interim(instantReading(fragmentJoined(words))) else { return }
         Log.note("instant: from the words so far, before the sentence closed")
+        fire(action)
+    }
+
+    /// Right after the name, the Mac's own recognizer hears the words before Deepgram's socket
+    /// is open. Only an app beside an open verb acts on them; everything else waits for Deepgram.
+    private func localWords(_ words: String) {
+        guard state.session, input.conversing, !pushActive,
+              let reading = instantReading(Instant.fromMac(words, apps: appNames)), case .app = reading.action else { return }
+        if instantStale { instant.reset(); instantDone = nil }
+        instantStale = false
+        guard let action = instant.interim(reading) else { return }
+        Log.note("instant: heard on the Mac, before Deepgram")
         fire(action)
     }
 

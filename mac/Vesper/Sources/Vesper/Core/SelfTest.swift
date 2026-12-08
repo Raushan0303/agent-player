@@ -222,6 +222,19 @@ enum SelfTest {
               && Reflex.decode(#"{"actions":[]}"#) == .act([], say: "")
               && Reflex.decode(#"{"actions":[{"click":"Send"}]}"#) == .agent && Reflex.decode("sorry") == nil,
               "reflex: reads actions, answers and hand-offs, and gives invented steps to the agent")
+        // The Mac's own recognizer, for the seconds after the name, before Deepgram's socket opens.
+        let macApps: Set<String> = ["calculator", "chrome", "notes", "calendar", "system settings"]
+        func macReads(_ heard: String) -> Instant? {
+            Instant.read(Instant.fromMac(VoiceInput.afterName(heard), apps: macApps), projects: [], apps: macApps)?.action
+        }
+        check(macReads("Vespper Chrome colour") == .app("chrome") && macReads("Vesper, Calculator, colo.") == .app("calculator")
+              && macReads("Visper notes hold do") == .app("notes") && macReads("Vesper, calculate a collar.") == .app("calculator"),
+              "the Mac's spellings of kholo and of app names open the app")
+        check(macReads("Vesper chrome close") == nil && macReads("Vesper, Calculator") == nil
+              && macReads("Vesper calculator mat colo") == nil && Instant.fromMac("calendar colo", apps: macApps) == "calendar kholo",
+              "the Mac's words open nothing without an open word, or with close or a no")
+        check(WakeWord.matches("Vespper Calculator") && VoiceInput.afterName("Vesper, Vesper calculator kholo") == "calculator kholo",
+              "\"Vespper\" wakes, and only the words after the last name are the request")
         check(Reflex.safe([.openApp("Google Chrome"), .keys("cmd+t"), .type("lofi songs"), .wait(0.5)])
               && !Reflex.safe([.type("hi"), .keys("return")]) && !Reflex.safe([.type("hi\n")])
               && !Reflex.safe([.keys("cmd+delete")]) && !Reflex.safe([.keys("cmd+shift+q")])

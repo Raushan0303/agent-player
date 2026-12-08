@@ -17,6 +17,11 @@ struct VesperMain {
             Task { @MainActor in exit(await TurnTest.run(turns, writingTo: path) ? EXIT_SUCCESS : EXIT_FAILURE) }
             application.run()
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--hear"), index + 2 < CommandLine.arguments.count {
+            let clip = CommandLine.arguments[index + 1], path = CommandLine.arguments[index + 2]
+            Task { @MainActor in exit(await HearTest.run(clip, writingTo: path) ? EXIT_SUCCESS : EXIT_FAILURE) }
+            RunLoop.main.run()
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--agent-test"), index + 2 < CommandLine.arguments.count {
             // `open -n Vesper.app --args --agent-test "settings khol" out.txt`: one request to the
             // computer agent as Vesper.app itself, so its Accessibility permission applies.

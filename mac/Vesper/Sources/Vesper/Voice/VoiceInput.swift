@@ -36,6 +36,9 @@ final class VoiceInput {
     var onError: (VoiceIssue) -> Void = { _ in }
     var onNotice: (String) -> Void = { _ in }
     var onLevel: (Float) -> Void = { _ in }
+    /// The Mac's own recognizer, for a few seconds after the name: "calculator kholo" is
+    /// heard here before Deepgram's socket has even opened.
+    var onLocalWords: (String) -> Void = { _ in }
 
     private let mic = Microphone()
     private let apple = AppleSpeech() // Dictation fallback when there is no Deepgram key.
@@ -69,6 +72,10 @@ final class VoiceInput {
     private var lastRaw = ""
     private var lastNamed = false
     private var idle: Task<Void, Never>?
+    private var localUntil: TimeInterval = 0
+    private var localStop: Task<Void, Never>?
+    /// How long the on-device listener keeps hearing after the name, beside Deepgram.
+    static let localSeconds: TimeInterval = 4
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     init() {
@@ -76,11 +83,13 @@ final class VoiceInput {
         mic.onFailure = { [weak self] in self?.onError(.device) }
     }
 
-    private func reset() {
+    private func reset(keepingLocal: Bool = false) {
         setup?.cancel()
         timer?.cancel()
         endpoint?.cancel()
-        wake.stop()
+        localStop?.cancel()
+        localUntil = 0
+        if !keepingLocal { wake.stop() }
         apple.stop()
         deepgram?.stop()
         deepgram = nil
@@ -158,11 +167,21 @@ final class VoiceInput {
                 rearm(after: 2)
                 return
             }
+            if localUntil > now {
+                let words = Self.afterName(result.text)
+                if !words.isEmpty { onLocalWords(words) }
+                return
+            }
             if stopOnly, VoiceCommand.isHalt(result.text) {
                 onSummon(.interruption)
             } else if wakeEnabled, WakeWord.matches(result.text) {
-                Log.note("wake word matched")
+                // How far behind the Mac's recognizer runs: the name ended this long ago.
+                let lag = wake.wakeEnd.map { String(format: " %.1f s after the name", AVAudioTime.seconds(forHostTime: mach_absolute_time()) - $0) } ?? ""
+                Log.note("wake word matched\(lag)")
                 onSummon(.wake(wake.wakeTime))
+                // The request may already be in this result: "Vesper calculator kholo".
+                let words = Self.afterName(result.text)
+                if localUntil > now, !words.isEmpty { onLocalWords(words) }
             } else if followUp, firstText(result.text) != nil, (wake.heardTime ?? .infinity) >= armedAt {
                 Log.note("follow-up words")
                 onSummon(.followUp)
@@ -183,6 +202,11 @@ final class VoiceInput {
     nonisolated static let stopWords: Set<String> = [
         "stop", "wait", "ruko", "ruk", "bas", "enough", "chup", "pause", "cancel", "quiet", "hold", "skip", "रुको", "रुक", "बस", "चुप", "स्टॉप"
     ]
+
+    /// What follows the first name: "Vesper, Vesper calculator kholo" → "calculator kholo".
+    nonisolated static func afterName(_ text: String) -> String {
+        WakeWord.removingName(WakeWord.removingInvocation(text))
+    }
 
     nonisolated static func isInterruption(_ heard: String, during reply: String) -> Bool {
         let spoken = Set(reply.lowercased().split { !$0.isLetter }.map(String.init))
@@ -211,7 +235,19 @@ final class VoiceInput {
         Log.note("listen \(source)\(continuous ? " (conversation)" : "")")
         let saved = recent
         let heard = wake.heardTime
-        reset()
+        let nameEnd = wake.wakeEnd
+        // After the name the on-device listener stays on for a few seconds beside Deepgram.
+        let keepLocal = if case .wake = source { wake.active } else { false }
+        reset(keepingLocal: keepLocal)
+        if keepLocal {
+            localUntil = now + Self.localSeconds
+            localStop = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(Self.localSeconds)) } catch { return }
+                guard let self, localUntil > 0 else { return }
+                localUntil = 0
+                wake.stop()
+            }
+        }
         conversing = continuous
         let start = mic.beginTurn()
         switch source {
@@ -230,13 +266,10 @@ final class VoiceInput {
             pending = saved.audio(since: turnStart)
         case .wake(let time):
             stripWake = true
-            if continuous {
-                // The name may end the sentence ("what's left, Vesper?"): keep what came before it too.
-                let name = time ?? start - 1
-                pending = saved.audio(since: max(heard ?? name, name - 6) - 0.2)
-            } else {
-                pending = saved.audio(since: (time ?? start - 2) - 0.08)
-            }
+            // Deepgram works through replayed audio at about real-time speed: 6 s replayed
+            // from before the name made every answer 4 s late. Only what follows the name goes.
+            let from = nameEnd ?? time.map { $0 + 0.45 } ?? start - 1
+            pending = saved.audio(since: from - 0.05)
         case .interruption:
             pending = saved.audio(since: start - 0.95)
         case .followUp:
@@ -244,6 +277,8 @@ final class VoiceInput {
             pending = saved.audio(since: (heard ?? start - 1.5) - 0.2)
         }
         if continuous { stripWake = true } // The name can come anywhere; it is dropped from the words.
+        let replay = pending.reduce(0) { $0 + $1.duration }
+        Log.note(String(format: "listen: replaying %.1f s%@", replay, keepLocal ? ", Mac listener on" : ""))
         // Consume already delivered audio once, then queue live frames during setup.
         if turnStart == nil { turnStart = start - 2 }
         setup = Task { [weak self] in
@@ -353,6 +388,7 @@ final class VoiceInput {
 
     private func receive(_ frame: AudioFrame) {
         recent.append(frame)
+        if localUntil > 0, turnStart != nil, wake.active { wake.append(frame) }
         if let turnStart {
             guard frame.time >= turnStart, !ending else { return }
             onLevel(min(1, frame.rms * 18))
