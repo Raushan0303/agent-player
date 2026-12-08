@@ -215,6 +215,19 @@ enum SelfTest {
               "speech: Hindi written in another Indian script is read as Hindi")
         check(Echo.strip("ठीक है calculator खोल दिया है. नया tab खोलो", spoken: "Theek hai, calculator khol diya hai.")
               == "नया tab खोलो", "echo: Vesper's Hinglish reply is recognised when it comes back in Hindi script")
+        check(Reflex.decode(#"{"actions":[{"open_app":"Calculator"},{"keys":"escape"},{"type":"25+17="}],"say":""}"#)
+              == .act([.openApp("Calculator"), .keys("escape"), .type("25+17=")], say: "")
+              && Reflex.decode("```json\n{\"agent\":true}\n```") == .agent
+              && Reflex.decode(#"{"say":"Aaj Wednesday hai."}"#) == .say("Aaj Wednesday hai.")
+              && Reflex.decode(#"{"actions":[]}"#) == .act([], say: "")
+              && Reflex.decode(#"{"actions":[{"click":"Send"}]}"#) == .agent && Reflex.decode("sorry") == nil,
+              "reflex: reads actions, answers and hand-offs, and gives invented steps to the agent")
+        check(Reflex.safe([.openApp("Google Chrome"), .keys("cmd+t"), .type("lofi songs"), .wait(0.5)])
+              && !Reflex.safe([.type("hi"), .keys("return")]) && !Reflex.safe([.type("hi\n")])
+              && !Reflex.safe([.keys("cmd+delete")]) && !Reflex.safe([.keys("cmd+shift+q")])
+              && !Reflex.safe([.openApp("WhatsApp")]) && !Reflex.safe([.openURL("https://wa.me/123", app: nil)])
+              && !Reflex.safe([.keys("cmd+nonsense")]) && Reflex.safe([.keys("backspace")]),
+              "reflex: never sends, erases, quits everything or touches WhatsApp on its own")
         var appGate = InstantGate()
         let calculator = Instant.read("bhai calculator khol de jaldi se", projects: projects, apps: ["calculator"])
         check(appGate.interim(calculator) == .app("calculator") && appGate.final(calculator) == nil,

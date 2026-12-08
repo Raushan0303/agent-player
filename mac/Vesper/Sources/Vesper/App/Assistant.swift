@@ -156,6 +156,7 @@ final class Assistant {
         refreshing?.cancel()
         connecting?.cancel()
         Task { await WarmClaude.shared.stop() }
+        Task { await Reflex.brain.stop() }
         computing?.cancel()
         Task { await ComputerAgent.shared.shutdown() }
         if let watchdog { NSWorkspace.shared.notificationCenter.removeObserver(watchdog) }
@@ -410,7 +411,10 @@ final class Assistant {
 
     private func prefetch() {
         if let route = brain.route { Task { await Brain.warm(route) } }
-        if let agent = ComputerAgent.Configuration() { Task { await ComputerAgent.shared.warm(agent) } }
+        if let agent = ComputerAgent.Configuration() {
+            Task { await ComputerAgent.shared.warm(agent) }
+            Task { await Reflex.brain.warm(path: agent.claude, model: agent.model) }
+        }
         prefetchLikely()
         guard now - indexUpdated > 10, refreshing == nil else { return }
         let version = indexUpdated
@@ -561,12 +565,16 @@ final class Assistant {
             respond("")
             return
         }
-        // A plain Mac job goes to the computer agent now; the planner would only add 2–3 s.
-        if let request = directComputer(text) {
+        // A plain Mac job skips the planner. FreeFlow's way first: one quick call turns it into
+        // actions Vesper does itself. The agent takes what needs eyes on the screen, and follow-ups
+        // to a job it is doing or a question it asked.
+        if let direct = directComputer(text) {
+            remember("user", text)
+            if !direct.steering, await reflex(text) { return }
+            guard !Task.isCancelled else { return }
             timing?.brain = "direct"
             timing?.planned = now
-            remember("user", text)
-            compute(request)
+            compute(direct.request)
             respond("")
             return
         }
@@ -1031,7 +1039,7 @@ final class Assistant {
 
     /// The words to hand the computer agent without asking the planner. The agent (Sonnet)
     /// understands any wording; only talk about the Claude sessions and the card goes to the planner.
-    private func directComputer(_ text: String) -> String? {
+    private func directComputer(_ text: String) -> (request: String, steering: Bool)? {
         guard ComputerAgent.Configuration() != nil, !Safety.requestsAppControl(text) else { return nil }
         // It asked them something a moment ago ("bhej doon?"): "haan" is for the agent.
         let asked = lastComputer.map { $0.reply.contains("?") && now - $0.at < 120 } ?? false
@@ -1041,8 +1049,58 @@ final class Assistant {
         guard steering || (command == .question && !aboutCard
                            && !Instant.aboutSessions(text, projects: index.projects)) else { return nil }
         Log.note("route: computer directly (\(steering ? "steering" : "not about sessions"))")
-        guard case .app(let name)? = instantDone?.action else { return text }
-        return "(Vesper already opened \(name).) \(text)"
+        guard case .app(let name)? = instantDone?.action else { return (text, steering) }
+        return ("(Vesper already opened \(name).) \(text)", steering)
+    }
+
+    /// True when the turn is over: done, answered, or cancelled. False hands it to the agent.
+    private func reflex(_ text: String) async -> Bool {
+        guard let agent = ComputerAgent.Configuration() else { return false }
+        let opened: String? = if case .app(let name)? = instantDone?.action { name } else { nil }
+        let asked = now
+        let reply: String
+        do {
+            reply = try await Reflex.brain.ask(Reflex.request(text, opened: opened), path: agent.claude, model: agent.model)
+        } catch {
+            if Task.isCancelled { return true }
+            Log.note("reflex: unavailable, the agent takes it")
+            return false
+        }
+        guard !Task.isCancelled else { return true }
+        guard let outcome = Reflex.decode(reply) else { return false }
+        let ms = Int((now - asked) * 1000)
+        switch outcome {
+        case .agent:
+            Log.note("reflex: the agent's job (\(ms) ms)")
+            return false
+        case .say(let words):
+            Log.note("reflex: answered (\(ms) ms)")
+            timing?.brain = "reflex"
+            timing?.planned = now
+            remember("assistant", words)
+            respond(words)
+            return true
+        case .act(let steps, let say):
+            guard Reflex.safe(steps) else {
+                Log.note("reflex: needs care, the agent takes it")
+                return false
+            }
+            Log.note("reflex: \(steps.isEmpty ? "nothing for Vesper" : Reflex.kinds(steps)) (\(ms) ms)")
+            observe?("REFLEX: " + (steps.isEmpty ? "nothing" : Reflex.describe(steps)))
+            timing?.brain = "reflex"
+            timing?.planned = now
+            do {
+                try await Reflex.run(steps, hands: hands)
+            } catch {
+                if Task.isCancelled { return true }
+                Log.note("reflex: a step failed, the agent takes it")
+                return false
+            }
+            if !steps.isEmpty { remember("assistant", "[did: \(Reflex.describe(steps))]") }
+            if !say.isEmpty { remember("assistant", say) }
+            respond(say)
+            return true
+        }
     }
 
     private func fire(_ action: Instant) {

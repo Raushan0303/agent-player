@@ -1,0 +1,149 @@
+import AppKit
+
+/// FreeFlow's trick, applied to instructions: one quick Claude call turns the words into a few
+/// direct actions and Vesper does them itself. No agent loop, no screen reading, nothing said.
+/// What needs eyes on the screen, live facts or judgement goes to the computer agent.
+enum Reflex {
+    enum Step: Equatable, Sendable {
+        case openApp(String)
+        case openURL(String, app: String?)
+        case type(String)
+        case keys(String)
+        case wait(Double)
+    }
+
+    enum Outcome: Equatable, Sendable {
+        case act([Step], say: String)
+        case say(String)
+        case agent
+    }
+
+    static let prompt = """
+    You are Vesper's reflex on the user's Mac. They speak Hindi, English or Hinglish, in any words; \
+    work out what they mean. Each message starts with [context]. Reply with ONE JSON object, nothing else.
+
+    1. An instruction these steps can do: {"actions":[...],"say":""}
+       {"open_app":"Calculator"}  {"open_url":"https://...","app":"Google Chrome"} (give "app" only when they name one)
+       {"type":"text for the focused field"}  {"keys":"cmd+t"}  {"wait":0.5}
+       Vesper waits for an opened app to come to the front: no waits after open_app.
+       Prefer one link to typing and clicking: YouTube or Google search results, Maps, a site's own URL.
+       Calculator: {"keys":"escape"} then type the sum ending in = ("25+17="). A follow-up like "isme 2 aur jod" types "+2=".
+       "isme likh do ..." types into the front app. say stays "": the screen is the answer.
+    2. A question or chat you can answer from general knowledge and the context: {"say":"..."}
+       Hinglish in English letters, never Devanagari. 1 to 3 short sentences, masculine first person \
+    (bata raha hoon), calm, confident and crisp.
+    3. Anything else: {"agent":true}. That means reading or looking at the screen, clicking, live facts \
+    (weather, news, prices, what's in an app), files, settings, sending or posting anything (never press \
+    return or enter to send), deleting, forms, or anything you are unsure of.
+    4. Words not meant for Vesper (talking to someone else, half a sentence): {"actions":[]}
+    Never open, read or control WhatsApp or Telegram: {"say":"WhatsApp aur Telegram main nahi kholta, wo aapko khud karna hoga."}
+    """
+
+    static let brain = WarmClaude(system: prompt, effort: "low", label: "reflex", timeout: 8) { decode($0) != nil }
+
+    /// The words with what Claude can't see: the time, the front app, what Vesper already opened.
+    static func request(_ text: String, opened: String?, now: Date = Date()) -> String {
+        let time = now.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())
+        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"
+        var context = "Now: \(time). Front app: \(front)."
+        if let opened { context += " Vesper already opened \(opened)." }
+        return "[\(context)] \(text)"
+    }
+
+    nonisolated static func decode(_ text: String) -> Outcome? {
+        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"), start < end,
+              let object = try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)) as? [String: Any]
+        else { return nil }
+        if object["agent"] as? Bool == true { return .agent }
+        let say = (object["say"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let actions = object["actions"] as? [[String: Any]] else { return say.isEmpty ? nil : .say(say) }
+        var steps: [Step] = []
+        for action in actions.prefix(10) {
+            if let name = action["open_app"] as? String { steps.append(.openApp(name)) }
+            else if let link = action["open_url"] as? String { steps.append(.openURL(link, app: action["app"] as? String)) }
+            else if let text = action["type"] as? String { steps.append(.type(text)) }
+            else if let combo = action["keys"] as? String { steps.append(.keys(combo)) }
+            else if let seconds = action["wait"] as? Double { steps.append(.wait(seconds)) }
+            else { return .agent } // a step it invented: the agent knows the real tools
+        }
+        return .act(steps, say: say)
+    }
+
+    /// Steps Vesper may take on its own. Return sends messages and delete shortcuts lose work:
+    /// voice alone isn't consent for that, so the agent (with its guard) decides instead.
+    nonisolated static func safe(_ steps: [Step]) -> Bool {
+        steps.allSatisfy { step in
+            switch step {
+            case .openApp(let name): return !Guard.mentionsBlockedApp(name)
+            case .openURL(let link, let app): return !Guard.mentionsBlockedApp(link + " " + (app ?? ""))
+            case .type(let text): return !text.contains("\n") && text.count <= 500 && !Guard.mentionsBlockedApp(text)
+            case .wait(let seconds): return seconds >= 0 && seconds <= 3
+            case .keys(let combo):
+                let parts = Set(combo.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) })
+                let erases = !parts.isDisjoint(with: ["delete", "backspace", "forwarddelete"]) && parts.count > 1
+                let sends = !parts.isDisjoint(with: ["return", "enter"])
+                let quitsAll = parts.isSuperset(of: ["cmd", "shift", "q"]) || parts.isSuperset(of: ["cmd", "opt", "esc"])
+                    || parts.isSuperset(of: ["cmd", "alt", "esc"])
+                return MacTools.parse(combo) != nil && !erases && !sends && !quitsAll
+            }
+        }
+    }
+
+    /// For the log: what kind of steps, never what was typed.
+    nonisolated static func kinds(_ steps: [Step]) -> String {
+        steps.map { step in
+            switch step {
+            case .openApp: "open app"
+            case .openURL: "open link"
+            case .type: "type"
+            case .keys: "keys"
+            case .wait: "wait"
+            }
+        }.joined(separator: ", ")
+    }
+
+    /// For the conversation memory, so "isme 2 aur jod" knows what happened.
+    nonisolated static func describe(_ steps: [Step]) -> String {
+        steps.map { step in
+            switch step {
+            case .openApp(let name): "opened \(name)"
+            case .openURL(let link, let app): "opened \(link)" + (app.map { " in \($0)" } ?? "")
+            case .type(let text): "typed \(text)"
+            case .keys(let combo): "pressed \(combo)"
+            case .wait: "waited"
+            }
+        }.joined(separator: ", ")
+    }
+
+    static func run(_ steps: [Step], hands: MacTools) async throws {
+        for step in steps {
+            try Task.checkCancellation()
+            switch step {
+            case .openApp(let name):
+                _ = try await hands.openApp(name)
+                await front(name)
+            case .openURL(let link, let app):
+                if let app {
+                    _ = try await hands.openURL(link, in: app)
+                    await front(app)
+                } else {
+                    _ = try await hands.openURL(link)
+                }
+            case .type(let text): _ = try await hands.type(text)
+            case .keys(let combo): _ = try await hands.key(combo)
+            case .wait(let seconds): try await Task.sleep(for: .seconds(min(seconds, 1.5)))
+            }
+        }
+    }
+
+    /// Keys typed before the app is in front land in the wrong window.
+    private static func front(_ name: String) async {
+        guard let url = MacTools.resolve(name) else { return }
+        let id = MacTools.bundleID(of: url)
+        for _ in 0..<40 where NSWorkspace.shared.frontmostApplication?.bundleIdentifier != id {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        // A window that just came forward takes keys a moment later.
+        try? await Task.sleep(for: .milliseconds(150))
+    }
+}
