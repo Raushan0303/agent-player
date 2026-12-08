@@ -62,9 +62,9 @@ enum SelfTest {
         let url = DeepgramSTT.endpoint(projects: ["A+B", "a & b", "A+B"])
         let terms = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
             .filter { $0.name == "keyterm" }.compactMap(\.value)
-        check(terms == ["Vesper", "A+B", "a & b"] && url.absoluteString.contains("%2B"), "unique encoded project keyterms")
+        check(terms == ["Vesper", "खोलो", "A+B", "a & b"] && url.absoluteString.contains("%2B"), "unique encoded project keyterms")
         let many = DeepgramSTT.keyterms(["agent-player", "Calculator", "calculator"] + (0..<200).map { "Some App \($0)" })
-        check(many.prefix(3) == ["Vesper", "agent-player", "Calculator"] && many.joined().utf8.count <= 420
+        check(many.prefix(4) == ["Vesper", "खोलो", "agent-player", "Calculator"] && many.joined().utf8.count <= 420
               + "Vesper".utf8.count, "keyterms: projects and apps first, kept under Deepgram's limit")
         var deepgram = DeepgramTranscript()
         let first = #"{"is_final":true,"speech_final":false,"channel":{"alternatives":[{"transcript":"show me"}]}}"#
