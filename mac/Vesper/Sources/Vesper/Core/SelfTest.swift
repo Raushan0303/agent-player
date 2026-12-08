@@ -209,6 +209,10 @@ enum SelfTest {
         let changed = gate.final(read("video studio dikha"))
         check(first == nil && second == .task("doubt-platform") && again == nil && changed == .task("video-studio"),
               "hybrid: interim fires after two agreeing reads, the final words can correct it")
+        check(Script.devanagari("Ok ਭਾਈ calculator ਖੋਲ ਦੋ") == "Ok भाई calculator खोल दो"
+              && Script.devanagari("ভাই ক্যালকুলেটর খোলো").hasSuffix("खोलो") && Script.devanagari("open notes") == "open notes"
+              && Instant.read(Script.devanagari("ਕੈਲਕੁਲੇਟਰ ਖੋਲੋ"), projects: projects, apps: ["calculator"])?.action == .app("calculator"),
+              "speech: Hindi written in another Indian script is read as Hindi")
         var appGate = InstantGate()
         let calculator = Instant.read("bhai calculator khol de jaldi se", projects: projects, apps: ["calculator"])
         check(appGate.interim(calculator) == .app("calculator") && appGate.final(calculator) == nil,
