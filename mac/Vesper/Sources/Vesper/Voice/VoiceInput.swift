@@ -82,7 +82,32 @@ final class VoiceInput {
     private var localStop: Task<Void, Never>?
     /// How long the on-device listener keeps hearing after the name, beside Deepgram.
     static let localSeconds: TimeInterval = 4
+    /// A conversation with no request for this long goes back to sleep. Room noise no longer
+    /// keeps it open: only words that were meant for Vesper count.
+    static let idleSeconds: Double = 60
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    /// Host time, the clock of `AudioFrame.time`.
+    private var clock: TimeInterval { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
+
+    // Hands-free words must be meant for Vesper (see Hearing).
+    private var hearing = Hearing(voice: VoiceInput.savedVoice)
+    private var room = RoomLevel()
+    /// Until when words without the name count (host time): Vesper woke, spoke or acted.
+    private var openUntil: TimeInterval = 0
+    /// When the words now arriving began (host time).
+    private var utteranceStart: TimeInterval?
+    private var lastFinal: TimeInterval = 0
+    /// One log line per ignored name or follow-up, not one per partial result.
+    private var ignoredAt: TimeInterval?
+    /// Asked before a quiet conversation goes to sleep: never while Vesper is working or talking.
+    var busy: () -> Bool = { false }
+    /// `--gate-test`: frames come from a file through `inject`; the microphone never opens.
+    static var testAudio = false
+
+    private nonisolated static var savedVoice: Float {
+        let stored = UserDefaults.standard.float(forKey: "userVoiceLevel")
+        return stored > 0 ? stored : Hearing().voice
+    }
 
     init() {
         mic.onNotice = { [weak self] in self?.onNotice($0) }
@@ -117,8 +142,40 @@ final class VoiceInput {
         deafUntil = 0
         consumed = ""
         lastRaw = ""
+        utteranceStart = nil
         idle?.cancel()
         onLevel(0)
+    }
+
+    /// Vesper is waiting for an answer: words without the name count for a few seconds more.
+    func expect(for seconds: TimeInterval = Hearing.window) {
+        openUntil = max(openUntil, clock + seconds)
+        if conversing { restartIdle(after: Self.idleSeconds) }
+    }
+
+    /// The user's own turn (the name or push-to-talk) teaches how loud they usually are.
+    private func learnVoice(_ level: Float) {
+        hearing.learn(level)
+        UserDefaults.standard.set(hearing.voice, forKey: "userVoiceLevel")
+    }
+
+    /// Loud enough, against this room and this user, for words that may be meant for Vesper.
+    private func clear(since start: TimeInterval, until end: TimeInterval? = nil, named: Bool) -> (ok: Bool, level: Float) {
+        var frames = recent.audio(since: start)
+        if let end { frames = frames.filter { $0.time <= end } }
+        let level = Hearing.level(frames)
+        return (level >= hearing.needed(floor: room.floor, named: named), level)
+    }
+
+    private func logIgnored(_ what: String, level: Float, named: Bool, at time: TimeInterval?) {
+        guard time == nil || time != ignoredAt else { return }
+        ignoredAt = time
+        Log.note("\(what): ignored, too quiet for this room (\(Hearing.dB(level)) dBFS, room \(Hearing.dB(room.floor)), needed \(Hearing.dB(hearing.needed(floor: room.floor, named: named))))")
+    }
+
+    /// `--gate-test` feeds a recording here instead of the microphone.
+    func inject(_ frame: AudioFrame) {
+        receive(frame)
     }
 
     func stop() {
@@ -176,6 +233,7 @@ final class VoiceInput {
     }
 
     private func startMic() throws {
+        guard !Self.testAudio else { return }
         try mic.start { [weak self] frame in self?.receive(frame) }
     }
 
@@ -229,6 +287,15 @@ final class VoiceInput {
             if stopOnly, VoiceCommand.isHalt(result.text) {
                 onSummon(.interruption)
             } else if wakeEnabled, WakeWord.matches(result.text) {
+                // A name out of a TV, a song or across the room ("whisper" is an English word)
+                // doesn't wake Vesper: it has to be said at the Mac, clearly above the room.
+                let from = (wake.wakeTime ?? clock - 1.5) - 0.1
+                let heard = clear(since: from, until: wake.wakeEnd.map { $0 + 0.1 }, named: true)
+                guard heard.ok else {
+                    logIgnored("wake word", level: heard.level, named: true, at: wake.wakeTime)
+                    return
+                }
+                learnVoice(heard.level)
                 // How far behind the Mac's recognizer runs: the name ended this long ago.
                 let lag = wake.wakeEnd.map { String(format: " %.1f s after the name", AVAudioTime.seconds(forHostTime: mach_absolute_time()) - $0) } ?? ""
                 Log.note("wake word matched\(lag)")
@@ -237,6 +304,12 @@ final class VoiceInput {
                 let words = Self.afterName(result.text)
                 if localUntil > now, !words.isEmpty { onLocalWords(words) }
             } else if followUp, firstText(result.text) != nil, (wake.heardTime ?? .infinity) >= armedAt {
+                // The few seconds after a reply listen without the name, but only to a voice at the Mac.
+                let heard = clear(since: (wake.heardTime ?? clock - 1.5) - 0.1, named: false)
+                guard heard.ok else {
+                    logIgnored("follow-up", level: heard.level, named: false, at: wake.heardTime)
+                    return
+                }
                 Log.note("follow-up words")
                 onSummon(.followUp)
             } else if let speaking, Self.isInterruption(result.text, during: speaking) {
@@ -372,7 +445,7 @@ final class VoiceInput {
                     return
                 }
                 if conversing {
-                    restartIdle(after: resuming ? 300 : 30) // Woken by mistake: nothing is said, it goes back to sleep.
+                    restartIdle(after: resuming ? Self.idleSeconds : 30) // Woken by mistake: nothing is said, it goes back to sleep.
                     return
                 }
                 // A follow-up that was only noise ends quietly; a real question gets 45 s.
@@ -426,6 +499,7 @@ final class VoiceInput {
     private func finishPush() {
         guard pushToTalk else { return }
         let words = lastText
+        if let turnStart, firstText(words) != nil { learnVoice(Hearing.level(recent.audio(since: turnStart))) }
         reset()
         onTranscript(Transcript(text: words, final: true, named: true))
     }
@@ -450,6 +524,8 @@ final class VoiceInput {
 
     private func receive(_ frame: AudioFrame) {
         recent.append(frame)
+        // The room's own level, without Vesper's voice coming back from the speakers.
+        if muted == nil, speaking == nil { room.add(frame) }
         if localUntil > 0, turnStart != nil, wake.active { wake.append(frame) }
         if let turnStart {
             guard frame.time >= turnStart, !ending else { return }
@@ -562,6 +638,8 @@ final class VoiceInput {
         idle = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             guard let self, conversing else { return }
+            // Never asleep in the middle of a reply, a job or a send.
+            if muted != nil || busy() { restartIdle(after: seconds); return }
             Log.note("conversation: quiet for \(Int(seconds)) s")
             onError(seconds < 60 ? .timeout : .idle)
         }
@@ -590,12 +668,34 @@ final class VoiceInput {
             if update.final { self.echo = nil }
             let kept = Echo.strip(words, spoken: echo.text)
             if kept != words { Log.note("echo: dropped Vesper's own words") }
-            guard let rest = firstText(kept) else { if update.final { lastText = "" }; return }
+            guard let rest = firstText(kept) else { if update.final { lastText = ""; utteranceStart = nil }; return }
             words = rest
         }
-        restartIdle(after: 300)
+        // Room talk, a TV or a call is not a request: only words meant for Vesper go on, and an
+        // unclear interim never opens an app early. A clear "stop" always counts.
+        let started = utteranceStart ?? max(clock - 1.2, lastFinal)
+        utteranceStart = update.final ? nil : started
+        if update.final { lastFinal = clock }
+        let level = Hearing.level(recent.audio(since: started))
+        let verdict = hearing.verdict(named: update.named, halt: VoiceCommand.isHalt(words), started: started,
+                                      openUntil: openUntil, level: level, floor: room.floor,
+                                      confidence: update.confidence)
+        let measured = "\(Hearing.dB(level)) dBFS, room \(Hearing.dB(room.floor))"
+            + (update.confidence.map { String(format: ", sure %.2f", $0) } ?? "")
+        guard verdict == .accept else {
+            if update.final {
+                lastText = ""
+                endpoint?.cancel()
+                // Only why and how loud, never the words.
+                Log.note("heard: ignored, \(verdict.rawValue) (\(measured))")
+            }
+            return
+        }
         endpoint?.cancel()
         if update.final {
+            Log.note("heard: a request (\(update.named ? "named, " : "")\(measured))")
+            if update.named { learnVoice(level) }
+            expect() // They're talking to Vesper: the next few seconds count without the name too.
             lastText = ""
             onTranscript(Transcript(text: words, final: true, named: update.named))
             return
@@ -611,6 +711,9 @@ final class VoiceInput {
             consumed = lastRaw
             let said = lastText
             lastText = ""
+            utteranceStart = nil
+            lastFinal = clock
+            expect()
             onTranscript(Transcript(text: said, final: true, named: lastNamed))
         }
     }

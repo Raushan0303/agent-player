@@ -153,6 +153,10 @@ final class Assistant {
         input.onLevel = { [weak self] in self?.state.level = $0 }
         input.onError = { [weak self] issue in self?.failed(issue) }
         input.onNotice = { [weak self] in self?.notice($0) }
+        input.busy = { [weak self] in
+            guard let self else { return false }
+            return work != nil || computing != nil || pushActive || state.phase == .speaking || state.card?.sending != nil
+        }
         lines = store.load()
         loadAppNames()
         if let agent = ComputerAgent.Configuration() { Task { await ComputerAgent.shared.warm(agent) } }
@@ -339,6 +343,7 @@ final class Assistant {
         guard state.session, !calling else { return }
         input.listen(.manual, credential: credentials.deepgram, projects: vocabulary,
                      continuous: true, resuming: true)
+        input.expect()
     }
 
     private func begin(_ source: Summon) {
@@ -353,6 +358,7 @@ final class Assistant {
         phase(.listening)
         overlay.present()
         input.listen(source, credential: credentials.deepgram, projects: vocabulary, continuous: true)
+        input.expect() // Just woken: the first words need no name.
         prefetch()
         connectIfReady()
         switch source {
@@ -966,6 +972,8 @@ final class Assistant {
         }
         if state.session {
             if !calling { input.unmute() }
+            // Vesper just answered or acted: a reply in the next few seconds needs no name.
+            input.expect()
             phase(botTalking ? .speaking : .listening)
             overlay.present()
             fadeCard()
