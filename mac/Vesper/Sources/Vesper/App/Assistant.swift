@@ -238,8 +238,8 @@ final class Assistant {
             resumeConversation()
         }
         if spoken {
-            let reply = brain.selection.missingKey ? "API key nahi hai, Max pe hoon."
-                : activeBrain == .api ? "Theek hai, API pe hoon." : "Theek hai, Max pe hoon."
+            let reply = brain.selection.missingKey ? "API key नहीं है, Max पे हूँ।"
+                : activeBrain == .api ? "ठीक है, API पे हूँ।" : "ठीक है, Max पे हूँ।"
             respond(reply, force: true)
         } else if !pushActive, state.session || state.phase != .idle || state.card != nil {
             settle()
@@ -398,7 +398,7 @@ final class Assistant {
             guard let self, turn == start, cardID == id, heardAt < asked, work == nil,
                   state.phase != .speaking else { return }
             let project = enriched(session).project
-            let line = value?.say ?? "\(project) ko aapka input chahiye. Details card pe hain."
+            let line = value?.say ?? "\(project) को आपका input चाहिए। Details card पे हैं।"
             conversation.remember(line, ids: [id])
             remember("assistant", line)
             respond(line)
@@ -767,7 +767,7 @@ final class Assistant {
                     respond("")
                 } else { showQueue(); respond(queueReply) }
             case .speak:
-                respond(firstText(conversation.story) ?? "Kis kaam ke baare mein?", force: true)
+                respond(firstText(conversation.story) ?? "किस काम के बारे में?", force: true)
             case .pending:
                 showQueue()
                 respond(queueReply)
@@ -779,9 +779,9 @@ final class Assistant {
                 choose(choice, card: card, focused: focused)
             case .instruct:
                 // A failed plan must not turn an ambiguous instruction into an automatic send.
-                respond("Instruction samajh nahi aaya, ek baar phir bolo.")
+                respond("Instruction समझ नहीं आया, एक बार फिर बोलो।")
             case .question:
-                respond("Abhi jawab nahi mil paya.")
+                respond("अभी जवाब नहीं मिल पाया।")
             }
         } catch {
             if !Task.isCancelled { showAnswer(explain(error)) }
@@ -864,7 +864,7 @@ final class Assistant {
             case .openURL?:
                 guard let need, let url = URL(string: step.text),
                       context[need.id]?.safeLinks.contains(url) == true else {
-                    reply = "Review link nahi mila."
+                    reply = "Review link नहीं मिला।"
                     continue
                 }
                 openReview(url)
@@ -1031,7 +1031,7 @@ final class Assistant {
     }
 
     private var queueReply: String {
-        state.card?.needs.isEmpty == true ? "Abhi kuch pending nahi hai." : "Ye rahe pending kaam."
+        state.card?.needs.isEmpty == true ? "अभी कुछ pending नहीं है।" : "ये रहे pending काम।"
     }
 
     private func showQueue() {
@@ -1065,19 +1065,19 @@ final class Assistant {
         if let card, card.mode == .queue {
             if case .ordinal(let index) = choice, card.needs.indices.contains(index) {
                 focus(card.needs[index])
-                respond("Ye raha kaam.")
-            } else { respond("Kaunsa project kholoon?") }
+                respond("ये रहा काम।")
+            } else { respond("कौन सा project खोलूँ?") }
             return
         }
         guard let need = focused else {
-            respond("Kis task ka jawab doon?")
+            respond("किस task का जवाब दूँ?")
             return
         }
         guard let option = choice.pick(from: need.options) else {
-            respond(need.options.isEmpty ? "Agent ko kya bolun?" : "Kaunsa option bhejoon?")
+            respond(need.options.isEmpty ? "Agent को क्या बोलूँ?" : "कौन सा option भेजूँ?")
             return
         }
-        if startSending(need, text: option) { respond("Theek hai, bhej raha hoon.") }
+        if startSending(need, text: option) { respond("ठीक है, भेज रहा हूँ।") }
     }
 
     // MARK: Answering an agent
@@ -1452,9 +1452,9 @@ final class Assistant {
         computerTask = nil
         observe?("COMPUTER FAILED: \(error)")
         let text = switch error {
-        case ComputerAgent.Failure.timedOut: "Bahut time lag raha tha, isliye rok diya."
-        case ComputerAgent.Failure.unavailable: "Claude abhi chal nahi paya, phir se bolo."
-        default: "Wo kaam poora nahi ho paya."
+        case ComputerAgent.Failure.timedOut: "बहुत time लग रहा था, इसलिए रोक दिया।"
+        case ComputerAgent.Failure.unavailable: "Claude अभी चल नहीं पाया, फिर से बोलो।"
+        default: "वो काम पूरा नहीं हो पाया।"
         }
         Log.note("computer failed: \(error)")
         remember("assistant", "[computer failed: \(request.prefix(160))] \(text)")
@@ -1674,7 +1674,7 @@ final class Assistant {
     /// Picked from the menu: one line in the new voice, so they hear it straight away.
     func previewVoice() {
         guard state.phase == .idle, !calling else { return }
-        respond("Theek hai, ab main iss awaaz mein bolunga.", force: true)
+        respond("ठीक है, अब मैं इस आवाज़ में बोलूँगा।", force: true)
     }
 
     private func notice(_ text: String) {

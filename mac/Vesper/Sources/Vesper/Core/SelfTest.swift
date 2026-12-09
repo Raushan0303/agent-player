@@ -438,15 +438,15 @@ enum SelfTest {
                 && request.url?.absoluteString == "https://api.elevenlabs.io/v1/text-to-speech/\(id)/stream?output_format=pcm_24000"
                 && request.value(forHTTPHeaderField: "xi-api-key") == "fixture"
                 && request.value(forHTTPHeaderField: "Authorization") == nil
-                && body["text"] as? String == answer && body["model_id"] as? String == "eleven_flash_v2_5"
+                && body["text"] as? String == answer && body["model_id"] as? String == "eleven_v4_turbo"
                 && body["language_code"] as? String == "hi"
                 && settings["stability"] == 0.6 && settings["speed"] == 1.05 && body.count == 4
-        }, "ElevenLabs: flash, Hindi pinned, steady settings, unfiltered text")
+        }, "ElevenLabs: v4 turbo, Hindi pinned, steady settings, unfiltered text")
         let retry = try? CloudVoice.elevenLabsRetry(.taksh).request(text: answer, key: "fixture")
         let retryBody = retry?.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        check(retryBody?["model_id"] as? String == "eleven_turbo_v2_5" && retryBody?["language_code"] as? String == "hi"
+        check(retryBody?["model_id"] as? String == "eleven_flash_v2_5" && retryBody?["language_code"] as? String == "hi"
               && retry?.url?.absoluteString.contains(Voice.taksh.rawValue) == true,
-              "the retry is the same voice on the turbo model")
+              "the retry is the same voice on the flash model")
 
         // 0.2 s of silence, 0.5 s of voice, 0.9 s of silence (a narrator's full stop), 0.5 s of voice.
         func tone(_ seconds: Double) -> [Float] { (0..<Int(seconds * 24_000)).map { 0.3 * sin(Float($0) * 0.1) } }
@@ -463,10 +463,10 @@ enum SelfTest {
             at = end
         }
         pieces += parts.pass([], last: true)
-        check(once.count == 1_200 + 12_000 + 7_200 + 12_000 && once == pieces && whole.removed == reply.count - once.count,
-              "long pauses shrink to 300 ms and the lead-in to 50 ms, however the audio arrives")
+        check(once.count == 1_200 + 12_000 + 9_600 + 12_000 && once == pieces && whole.removed == reply.count - once.count,
+              "long pauses shrink to 400 ms and the lead-in to 50 ms, however the audio arrives")
         var speech = PauseTrimmer()
-        let talk = tone(0.4) + hush(0.25) + tone(0.4)
+        let talk = tone(0.4) + hush(0.35) + tone(0.4)
         check(speech.pass(talk, last: true) == talk && speech.removed == 0, "speech and normal pauses are never cut")
     }
 
@@ -641,6 +641,10 @@ enum SelfTest {
               end == Transcript(text: "doubt वाला दिखा", final: true, named: true),
               "Fn keeps segments across pauses and submits one addressed turn on Finalize")
         check(VoiceInput.isInterruption("रुको", during: "ठीक है, देख रही हूँ।"), "Hindi interruption cuts speech")
+        check(!VoiceInput.isInterruption("बस review बाकी है", during: "Video studio mein render ho gaya hai, bas review baaki hai.")
+              && !VoiceInput.isInterruption("bas review baaki hai", during: "Video studio में render हो गया है, बस review बाकी है।")
+              && VoiceInput.isInterruption("बस बस", during: "Video studio mein render ho gaya hai."),
+              "Vesper's own words heard back in the other script don't stop her; the user's stop still does")
     }
 
     private static func testDetails(_ check: (Bool, String) -> Void) {

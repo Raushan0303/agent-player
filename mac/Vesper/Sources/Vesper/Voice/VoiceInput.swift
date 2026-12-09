@@ -262,10 +262,12 @@ final class VoiceInput {
         WakeWord.removingName(WakeWord.removingInvocation(text))
     }
 
+    /// The reply's own words come back in either script: Vesper says "bas review baaki hai" and
+    /// the mic hears "बस review बाकी है". That "बस" is her echo, not the user saying stop.
     nonisolated static func isInterruption(_ heard: String, during reply: String) -> Bool {
-        let spoken = Set(reply.lowercased().split { !$0.isLetter }.map(String.init))
+        let spoken = reply.split(whereSeparator: \.isWhitespace).map(Echo.key).filter { !$0.isEmpty }
         return heard.lowercased().split { !$0.isLetter }.map(String.init)
-            .contains { stopWords.contains($0) && !spoken.contains($0) }
+            .contains { word in stopWords.contains(word) && !spoken.contains { Echo.same($0, word) } }
     }
 
     private func rearm(after seconds: Double) {

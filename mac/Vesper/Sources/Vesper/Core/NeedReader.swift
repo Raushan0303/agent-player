@@ -26,9 +26,9 @@ enum NeedReader {
     {"say":"...","ask":"...","steps":["..."],"secret":null,"link":"","guide":false}
     - say: what Vesper says aloud: who needs what, and how to give it. At most two short sentences \
     (under 30 words) of \
-    Hinglish in English letters, spelled so no Hindi word reads as English (usse, iss, toh), masculine \
-    first person, calm and crisp. No ids, file names, paths, URLs or code. Example: "Doubt platform ko \
-    ElevenLabs ki API key chahiye. Key copy karke card pe paste kar do, main project mein save kar dunga."
+    spoken Hinglish, every Hindi word in Devanagari and English words in English letters, masculine \
+    first person, calm and crisp. No ids, file names, paths, URLs or code. Example: "Doubt platform को \
+    ElevenLabs की API key चाहिए। Key copy करके card पे paste कर दो, मैं project में save कर दूँगा।"
     - ask: the exact need in one plain English sentence for the card.
     - steps: when the user must fetch or do something themselves (get a key from a dashboard, sign in, \
     connect an account, approve on a website): up to 4 short imperative steps in order. Otherwise [].
