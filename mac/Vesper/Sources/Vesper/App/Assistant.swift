@@ -81,6 +81,11 @@ final class Assistant {
     private var said: String?          // the sentence being planned; more words join it
     /// Set when a turn starts: the next utterance's first interim starts a fresh instant reading.
     private var instantStale = true
+    /// Reflex already thinking about the words so far, before Deepgram closed the sentence
+    /// (~0.9 s after they stop). Used only if the final words are the same.
+    private var early: (text: String, opened: String?, reply: Task<String?, Never>)?
+    private var earlyBusy = false
+    private var earlyCount = 0
     /// One word ended by a pause ("Calculator… khol"): joined to the next words if they come soon.
     private var fragment: (text: String, at: TimeInterval)?
     private var saidNamed = false
@@ -151,6 +156,7 @@ final class Assistant {
         keys.uninstall()
         for task in [feed, work, briefing, hideNotice, linger, sending] { task?.cancel() }
         input.stop()
+        input.closeSpare()
         speaker.stop()
         call.stop()
         voiceServer.stop()
@@ -158,6 +164,7 @@ final class Assistant {
         connecting?.cancel()
         Task { await WarmClaude.shared.stop() }
         Task { await Reflex.brain.stop() }
+        Task { await Reflex.early.stop() }
         computing?.cancel()
         Task { await ComputerAgent.shared.shutdown() }
         if let watchdog { NSWorkspace.shared.notificationCenter.removeObserver(watchdog) }
@@ -415,6 +422,7 @@ final class Assistant {
         if let agent = ComputerAgent.Configuration() {
             Task { await ComputerAgent.shared.warm(agent) }
             Task { await Reflex.brain.warm(path: agent.claude, model: agent.model) }
+            Task { await Reflex.early.warm(path: agent.claude, model: agent.model) }
         }
         prefetchLikely()
         guard now - indexUpdated > 10, refreshing == nil else { return }
@@ -444,9 +452,36 @@ final class Assistant {
         guard pushActive || conversing else { return }
         if !pushActive && instantStale { instant.reset(); instantDone = nil }
         instantStale = false
-        guard let action = instant.interim(instantReading(fragmentJoined(words))) else { return }
-        Log.note("instant: from the words so far, before the sentence closed")
-        fire(action)
+        if let action = instant.interim(instantReading(fragmentJoined(words))) {
+            Log.note("instant: from the words so far, before the sentence closed")
+            fire(action)
+        }
+        startEarly(fragmentJoined(words))
+    }
+
+    /// They have gone quiet and Deepgram's words are in, but it confirms the sentence only ~0.9 s
+    /// later. Reflex starts now on its own warm process; nothing is done until the final words match.
+    private func startEarly(_ text: String) {
+        guard state.phase == .listening, work == nil, now - input.lastSpeech >= 0.15,
+              let agent = ComputerAgent.Configuration() else { return }
+        if let early, Reflex.sameWords(early.text, text) { return }
+        // One call at a time, two per sentence: a call is never cancelled (that restarts Claude).
+        guard !earlyBusy, earlyCount < 2, let direct = directComputer(text, log: false), !direct.steering else { return }
+        let opened = openedApp
+        let request = Reflex.request(text, opened: opened)
+        earlyBusy = true
+        earlyCount += 1
+        let reply = Task { [weak self] in
+            let reply = try? await Reflex.early.ask(request, path: agent.claude, model: agent.model)
+            self?.earlyBusy = false
+            return reply
+        }
+        early = (text, opened, reply)
+        Log.note("reflex: early start on the words so far")
+    }
+
+    private var openedApp: String? {
+        if case .app(let name)? = instantDone?.action { name } else { nil }
     }
 
     /// Right after the name, the Mac's own recognizer hears the words before Deepgram's socket
@@ -527,7 +562,9 @@ final class Assistant {
             instantDone = nil
         }
         instantStale = true
+        earlyCount = 0
         let words = push ? words : fragmentJoined(words)
+        if let early, !Reflex.sameWords(early.text, words) { self.early = nil }
         fragment = nil
         said = push ? nil : words
         saidNamed = named
@@ -1029,7 +1066,13 @@ final class Assistant {
             let found = names
             let terms = MacTools.recentApps(installed).map { $0.deletingPathExtension().lastPathComponent }
                 .filter { $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == " " } && $0.split(separator: " ").count <= 3 }
-            await MainActor.run { self?.appNames = found; self?.appTerms = terms }
+            await MainActor.run {
+                guard let self else { return }
+                self.appNames = found
+                self.appTerms = terms
+                // The Deepgram connection stays open from here on, so no turn waits ~1.4 s for it.
+                self.input.keepWarm(credential: self.credentials.deepgram, projects: self.vocabulary)
+            }
         }
     }
 
@@ -1052,7 +1095,7 @@ final class Assistant {
 
     /// The words to hand the computer agent without asking the planner. The agent (Sonnet)
     /// understands any wording; only talk about the Claude sessions and the card goes to the planner.
-    private func directComputer(_ text: String) -> (request: String, steering: Bool)? {
+    private func directComputer(_ text: String, log: Bool = true) -> (request: String, steering: Bool)? {
         guard ComputerAgent.Configuration() != nil, !Safety.requestsAppControl(text) else { return nil }
         // It asked them something a moment ago ("bhej doon?"): "haan" is for the agent.
         let asked = lastComputer.map { $0.reply.contains("?") && now - $0.at < 120 } ?? false
@@ -1061,7 +1104,7 @@ final class Assistant {
         let aboutCard = state.card != nil && Instant.pointsAtSomething(text)
         guard steering || (command == .question && !aboutCard
                            && !Instant.aboutSessions(text, projects: index.projects)) else { return nil }
-        Log.note("route: computer directly (\(steering ? "steering" : "not about sessions"))")
+        if log { Log.note("route: computer directly (\(steering ? "steering" : "not about sessions"))") }
         guard case .app(let name)? = instantDone?.action else { return (text, steering) }
         return ("(Vesper already opened \(name).) \(text)", steering)
     }
@@ -1069,25 +1112,35 @@ final class Assistant {
     /// True when the turn is over: done, answered, or cancelled. False hands it to the agent.
     private func reflex(_ text: String) async -> Bool {
         guard let agent = ComputerAgent.Configuration() else { return false }
-        let opened: String? = if case .app(let name)? = instantDone?.action { name } else { nil }
+        let opened = openedApp
         let asked = now
-        let reply: String
-        do {
-            reply = try await Reflex.brain.ask(Reflex.request(text, opened: opened), path: agent.claude, model: agent.model)
-        } catch {
-            if Task.isCancelled { return true }
-            Log.note("reflex: unavailable, the agent takes it")
-            return false
+        var reply: String?
+        var started = "now"
+        if let early, Reflex.sameWords(early.text, text), early.opened == opened {
+            self.early = nil
+            reply = await early.reply.value
+            if reply != nil { started = "early" }
         }
+        self.early = nil
+        if reply == nil {
+            do {
+                reply = try await Reflex.brain.ask(Reflex.request(text, opened: opened), path: agent.claude, model: agent.model)
+            } catch {
+                if Task.isCancelled { return true }
+                Log.note("reflex: unavailable, the agent takes it")
+                return false
+            }
+        }
+        guard let reply else { return false }
         guard !Task.isCancelled else { return true }
         guard let outcome = Reflex.decode(reply) else { return false }
-        let ms = Int((now - asked) * 1000)
+        let ms = "\(Int((now - asked) * 1000)) ms after the final words, started \(started)"
         switch outcome {
         case .agent:
-            Log.note("reflex: the agent's job (\(ms) ms)")
+            Log.note("reflex: the agent's job (\(ms))")
             return false
         case .say(let words):
-            Log.note("reflex: answered (\(ms) ms)")
+            Log.note("reflex: answered (\(ms))")
             timing?.brain = "reflex"
             timing?.planned = now
             remember("assistant", words)
@@ -1098,7 +1151,7 @@ final class Assistant {
                 Log.note("reflex: needs care, the agent takes it")
                 return false
             }
-            Log.note("reflex: \(steps.isEmpty ? "nothing for Vesper" : Reflex.kinds(steps)) (\(ms) ms)")
+            Log.note("reflex: \(steps.isEmpty ? "nothing for Vesper" : Reflex.kinds(steps)) (\(ms))")
             observe?("REFLEX: " + (steps.isEmpty ? "nothing" : Reflex.describe(steps)))
             timing?.brain = "reflex"
             timing?.planned = now

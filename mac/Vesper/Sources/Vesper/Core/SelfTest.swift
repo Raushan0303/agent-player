@@ -235,8 +235,13 @@ enum SelfTest {
               "the Mac's words open nothing without an open word, or with close or a no")
         check(WakeWord.matches("Vespper Calculator") && VoiceInput.afterName("Vesper, Vesper calculator kholo") == "calculator kholo",
               "\"Vespper\" wakes, and only the words after the last name are the request")
+        check(Reflex.safe([.openApp("Google Chrome"), .keys("cmd+l"), .type("capital of india"), .keys("return")])
+              && !Reflex.safe([.keys("return")]) && !Reflex.safe([.openApp("Notes"), .keys("enter")]),
+              "return only straight after typing (a search), never on its own")
+        check(Reflex.sameWords("Tab band karo.", "tab band karo") && !Reflex.sameWords("tab band", "tab band karo")
+              && !Reflex.sameWords("", ""), "the early start counts only when the final words are the same")
         check(Reflex.safe([.openApp("Google Chrome"), .keys("cmd+t"), .type("lofi songs"), .wait(0.5)])
-              && !Reflex.safe([.type("hi"), .keys("return")]) && !Reflex.safe([.type("hi\n")])
+              && !Reflex.safe([.keys("return")]) && !Reflex.safe([.keys("cmd+return")]) && !Reflex.safe([.type("hi\n")])
               && !Reflex.safe([.keys("cmd+delete")]) && !Reflex.safe([.keys("cmd+shift+q")])
               && !Reflex.safe([.openApp("WhatsApp")]) && !Reflex.safe([.openURL("https://wa.me/123", app: nil)])
               && !Reflex.safe([.keys("cmd+nonsense")]) && Reflex.safe([.keys("backspace")]),

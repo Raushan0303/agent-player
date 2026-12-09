@@ -29,17 +29,30 @@ enum Reflex {
        Prefer one link to typing and clicking: YouTube or Google search results, Maps, a site's own URL.
        Calculator: {"keys":"escape"} then type the sum ending in = ("25+17="). A follow-up like "isme 2 aur jod" types "+2=".
        "isme likh do ..." types into the front app. say stays "": the screen is the answer.
+       To search in the front app's own search box or address bar: type the words, then {"keys":"return"}. \
+    Vesper presses return only in a one-line search or address field, never in a message box.
     2. A question or chat you can answer from general knowledge and the context: {"say":"..."}
        Hinglish in English letters, never Devanagari. 1 to 3 short sentences, masculine first person \
     (bata raha hoon), calm, confident and crisp.
     3. Anything else: {"agent":true}. That means reading or looking at the screen, clicking, live facts \
-    (weather, news, prices, what's in an app), files, settings, sending or posting anything (never press \
-    return or enter to send), deleting, forms, or anything you are unsure of.
+    (weather, news, prices, what's in an app), files, settings, sending or posting anything, deleting, \
+    forms, or anything you are unsure of.
     4. Words not meant for Vesper (talking to someone else, half a sentence): {"actions":[]}
     Never open, read or control WhatsApp or Telegram: {"say":"WhatsApp aur Telegram main nahi kholta, wo aapko khud karna hoga."}
     """
 
     static let brain = WarmClaude(system: prompt, effort: "low", label: "reflex", timeout: 8) { decode($0) != nil }
+    /// A second warm process for the early start: it reads the words before Deepgram closes the
+    /// sentence, and if the final words differ, `brain` is free at once instead of being cancelled.
+    static let early = WarmClaude(system: prompt, effort: "low", label: "reflex-early", timeout: 8) { decode($0) != nil }
+
+    /// The same words, whatever Deepgram did to punctuation and case between interim and final.
+    nonisolated static func sameWords(_ a: String, _ b: String) -> Bool {
+        func key(_ text: String) -> String {
+            text.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+        }
+        return !key(a).isEmpty && key(a) == key(b)
+    }
 
     /// The words with what Claude can't see: the time, the front app, what Vesper already opened.
     static func request(_ text: String, opened: String?, now: Date = Date()) -> String {
@@ -72,7 +85,11 @@ enum Reflex {
     /// Steps Vesper may take on its own. Return sends messages and delete shortcuts lose work:
     /// voice alone isn't consent for that, so the agent (with its guard) decides instead.
     nonisolated static func safe(_ steps: [Step]) -> Bool {
-        steps.allSatisfy { step in
+        steps.indices.allSatisfy { index in
+            let step = steps[index]
+            // Return right after typing is a search; Vesper checks the field before pressing it.
+            if case .keys(let combo) = step, ["return", "enter"].contains(combo.lowercased()),
+               index > 0, case .type = steps[index - 1] { return true }
             switch step {
             case .openApp(let name): return !Guard.mentionsBlockedApp(name)
             case .openURL(let link, let app): return !Guard.mentionsBlockedApp(link + " " + (app ?? ""))
@@ -130,6 +147,13 @@ enum Reflex {
                     _ = try await hands.openURL(link)
                 }
             case .type(let text): _ = try await hands.type(text)
+            case .keys(let combo) where ["return", "enter"].contains(combo.lowercased()):
+                // Enter goes only into a one-line search or address field: never a message box, never a chat app.
+                guard await hands.focusedFieldTakesSearch() else {
+                    Log.note("reflex: typed, but return left for them (not a search field)")
+                    return
+                }
+                _ = try await hands.key("return")
             case .keys(let combo): _ = try await hands.key(combo)
             case .wait(let seconds): try await Task.sleep(for: .seconds(min(seconds, 1.5)))
             }

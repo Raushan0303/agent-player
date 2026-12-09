@@ -31,7 +31,7 @@ final class WakeListener {
                                             reportingOptions: [.volatileResults],
                                             attributeOptions: [.audioTimeRange])
         let analyzer = SpeechAnalyzer(modules: [transcriber])
-        let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(128))
+        let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(800)) // 10 ms frames: 8 s
         self.analyzer = analyzer
         self.feed = feed
         reader = Task { [weak self] in
