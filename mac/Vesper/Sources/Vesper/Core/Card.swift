@@ -13,6 +13,8 @@ struct NeedCard: Equatable, Identifiable, Sendable {
     /// Dependencies still waiting on the user ("Your go on the team designer").
     let waitingOnYou: [String]
     let content: TaskContent
+    /// What it needs and how to give it, once Vesper has read the agent's words.
+    var reading: NeedReading?
 
     init(session: Session) {
         self.init(session: session, details: nil, sent: [])
@@ -46,13 +48,6 @@ struct NeedCard: Equatable, Identifiable, Sendable {
         case .stuck: "\(project) is stuck"
         default: project
         }
-    }
-
-    /// Like the dashboard: a session touched in the last hour may be open in an editor,
-    /// so a reply continues in a copy instead of writing over it.
-    var forks: Bool {
-        guard let updatedAt else { return false }
-        return Date().timeIntervalSince1970 * 1000 - updatedAt < 3_600_000
     }
 
     var initials: String {
@@ -136,6 +131,20 @@ struct VesperCard: Equatable {
     var sending: Sending?
     var sent: String?
     var hint: String?
+    /// The key the user pasted for this need, by name, once it's in the project's env file.
+    var stored: String?
+
+    /// The bigger card: an agent waiting on the user, with the steps and the key field.
+    var asking: NeedReading? {
+        guard mode == .overview, let need = needs.first, need.signal == .needsYou else { return nil }
+        return need.reading
+    }
+
+    /// A key still to be pasted: the card stays until it's saved or closed.
+    var awaitingKey: Bool {
+        guard let secret = asking?.secret else { return false }
+        return stored != secret.name
+    }
 
     var title: String {
         if mode == .queue { return needs.isEmpty ? "Nothing is pending" : needs.count == 1 ? "1 thing is pending" : "\(needs.count) things are pending" }

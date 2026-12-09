@@ -59,6 +59,7 @@ enum SelfTest {
         }, "loopback POST headers")
 
         testVoices(check)
+        testNeeds(check)
         let url = DeepgramSTT.endpoint(projects: ["A+B", "a & b", "A+B"])
         let terms = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
             .filter { $0.name == "keyterm" }.compactMap(\.value)
@@ -427,8 +428,8 @@ enum SelfTest {
               Voice.allCases.map(\.rawValue) == ids, "voice names and ElevenLabs IDs")
         let answer = "The WhatsApp Business integration is ready."
         let providers = Voice.allCases.map(CloudVoice.elevenLabs)
-        check(providers.allSatisfy { $0.fallback == .deepgram && $0.fallback?.fallback == nil },
-              "all voices fall back to Aura-2, then system speech")
+        check(providers.allSatisfy { $0.fallback == .elevenLabsRetry(voiceOf($0)) && $0.fallback?.fallback == nil },
+              "a failed reply tries the same voice once more, then an Indian system voice; never another accent")
         check(zip(providers, ids).allSatisfy { provider, id in
             guard let request = try? provider.request(text: answer, key: "fixture"),
                   let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
@@ -438,13 +439,77 @@ enum SelfTest {
                 && request.value(forHTTPHeaderField: "xi-api-key") == "fixture"
                 && request.value(forHTTPHeaderField: "Authorization") == nil
                 && body["text"] as? String == answer && body["model_id"] as? String == "eleven_flash_v2_5"
-                && settings["speed"] == 1.08 && body.count == 3
-        }, "ElevenLabs endpoint, model, auth and unfiltered briefing text")
-        let fallback = try? CloudVoice.deepgram.request(text: answer, key: "fixture")
-        check(fallback?.url?.absoluteString == "https://api.deepgram.com/v1/speak?model=aura-2-thalia-en"
-              && fallback?.value(forHTTPHeaderField: "Authorization") == "Token fixture"
-              && fallback?.value(forHTTPHeaderField: "xi-api-key") == nil,
-              "Deepgram fallback keeps credentials separate")
+                && body["language_code"] as? String == "hi"
+                && settings["stability"] == 0.6 && settings["speed"] == 1.05 && body.count == 4
+        }, "ElevenLabs: flash, Hindi pinned, steady settings, unfiltered text")
+        let retry = try? CloudVoice.elevenLabsRetry(.taksh).request(text: answer, key: "fixture")
+        let retryBody = retry?.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        check(retryBody?["model_id"] as? String == "eleven_turbo_v2_5" && retryBody?["language_code"] as? String == "hi"
+              && retry?.url?.absoluteString.contains(Voice.taksh.rawValue) == true,
+              "the retry is the same voice on the turbo model")
+    }
+
+    private static func voiceOf(_ provider: CloudVoice) -> Voice {
+        switch provider {
+        case .elevenLabs(let voice), .elevenLabsRetry(let voice): voice
+        }
+    }
+
+    private static func testNeeds(_ check: (Bool, String) -> Void) {
+        check(EnvFile.validName("ELEVENLABS_API_KEY") && !EnvFile.validName("elevenlabs") && !EnvFile.validName("A")
+              && !EnvFile.validName("KEY;rm") && !EnvFile.validName("1KEY"), "env names: upper-case words only")
+        check(EnvFile.allowedFile(".env") == ".env" && EnvFile.allowedFile("server/.env.local") == "server/.env.local"
+              && EnvFile.allowedFile("prod.env") == "prod.env" && EnvFile.allowedFile("`.env`") == ".env",
+              "env files inside the project are allowed")
+        check([".env.example", "../.env", "/etc/.env", "~/.env", "config.json", "a/../.env", ".env.sample", "src/main.swift"]
+              .allSatisfy { EnvFile.allowedFile($0) == nil }, "no key goes to an example file or outside the project")
+        check(EnvFile.updated("", name: "K_EY", value: "abc") == "K_EY=abc\n"
+              && EnvFile.updated("A=1\nexport K_EY=old\nB=2\nK_EY=dup\n", name: "K_EY", value: "new") == "A=1\nK_EY=new\nB=2\n"
+              && EnvFile.updated("A=1", name: "B_KEY", value: "x y\"z") == "A=1\nB_KEY=\"x y\\\"z\"\n",
+              "a key replaces its old line, is added once, and is quoted only when needed")
+        check((try? EnvFile.clean("  sk_live_abcdef123\n", fromClipboard: true)) == "sk_live_abcdef123"
+              && (try? EnvFile.clean("hello there friend", fromClipboard: true)) == nil
+              && (try? EnvFile.clean("short", fromClipboard: true)) == nil
+              && (try? EnvFile.clean("a\nb", fromClipboard: false)) == nil
+              && (try? EnvFile.clean("pass word", fromClipboard: false)) == "pass word",
+              "a clipboard paste must look like a key; typed values can't span lines")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vesper-env-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let saved = try? EnvFile.save(name: "DEMO_API_KEY", value: "abc123xyz", file: ".env", in: folder.path)
+        let file = folder.appendingPathComponent(".env")
+        let mode = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.posixPermissions] as? Int
+        check(saved?.name == "DEMO_API_KEY" && (try? String(contentsOf: file, encoding: .utf8)) == "DEMO_API_KEY=abc123xyz\n"
+              && mode == 0o600, "the key lands in the project's .env, readable only by the user")
+        check((try? EnvFile.save(name: "DEMO_API_KEY", value: "x", file: "missing/.env", in: folder.path)) == nil
+              && (try? EnvFile.save(name: "DEMO_API_KEY", value: "x", file: ".env", in: folder.path + "/nope")) == nil,
+              "no new folders, no unknown project")
+        let message = saved.map(EnvFile.message) ?? ""
+        check(message.contains("DEMO_API_KEY") && message.contains(".env") && !message.contains("abc123xyz"),
+              "the agent is told the name and the file, never the value")
+        let reading = NeedReader.decode(#"""
+        {"say":"Doubt platform ko ElevenLabs ki key chahiye.","ask":"It needs your ElevenLabs API key.",
+         "steps":["Open ElevenLabs","Copy the key"],"secret":{"name":"ELEVENLABS_API_KEY","file":".env.local"},
+         "link":"https://elevenlabs.io/app/settings/api-keys","guide":true}
+        """#)
+        check(reading?.secret == .init(name: "ELEVENLABS_API_KEY", file: ".env.local") && reading?.steps.count == 2
+              && reading?.guide == true && reading?.link?.host == "elevenlabs.io", "a need with a key reads whole")
+        let unsafe = NeedReader.decode(#"{"say":"x","ask":"y","secret":{"name":"rm -rf","file":"../../x"},"link":"https://web.whatsapp.com/","steps":[]}"#)
+        let badFile = NeedReader.decode(#"{"say":"x","ask":"y","secret":{"name":"API_KEY","file":"../../x"},"link":"http://a.com"}"#)
+        check(unsafe != nil && unsafe?.secret == nil && unsafe?.link == nil && badFile?.secret?.file == ".env" && badFile?.link == nil,
+              "a bad variable name, a file outside the project and unsafe or plain-http links are dropped")
+        check(NeedReader.decode(#"{"say":"","ask":"y"}"#) == nil, "a reading needs something to say")
+        let whatsapp = NeedReader.decode(#"{"say":"WhatsApp setup ko number chahiye.","ask":"Enter a number in the Meta popup.","steps":[],"guide":true}"#)
+        check(whatsapp?.guide == false, "never offers to guide through anything WhatsApp or Telegram")
+        let now = Date()
+        func session(_ status: String, ago: Double) -> Session? {
+            let json = #"{"id":"s","status":"\#(status)","updatedAt":\#((now.timeIntervalSince1970 - ago) * 1000)}"#
+            return try? JSONDecoder().decode(Session.self, from: Data(json.utf8))
+        }
+        check(session("working", ago: 10).map { Assistant.midStep($0, now: now) } == true
+              && session("working", ago: 600).map { Assistant.midStep($0, now: now) } == false
+              && session("needs_you", ago: 5).map { Assistant.midStep($0, now: now) } == false,
+              "a message waits only for a session that's working right now")
     }
 
     private static func testOrchestrator(_ check: (Bool, String) -> Void, sessions: [Session]) {

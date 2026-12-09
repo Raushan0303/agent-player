@@ -4,7 +4,10 @@ import SwiftUI
 
 @MainActor
 final class FloatingPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    /// Only the card, and only while it has a key field: clicking the field takes the typing
+    /// without bringing Vesper forward. Buttons never need it.
+    var keyable = false
+    override var canBecomeKey: Bool { keyable }
     override var canBecomeMain: Bool { false }
     var handleMouse: ((NSEvent) -> Bool)?
 
@@ -89,6 +92,7 @@ final class Overlay {
     /// Slides the card in, or resizes it after its content changed.
     func showCard() {
         guard state.card != nil else { hideCard(); return }
+        cardPanel.keyable = state.card?.awaitingKey == true
         cardGeneration &+= 1
         place(animated: cardPanel.isVisible)
         // SwiftUI lays the new content out on the next pass; settle the size then.
@@ -131,6 +135,7 @@ final class Overlay {
     /// Slides the card away; its content clears once it's gone.
     func hideCard() {
         cardResize?.cancel()
+        cardPanel.keyable = false
         let generation = cardGeneration
         guard cardPanel.isVisible else { state.card = nil; return }
         let panel = cardPanel

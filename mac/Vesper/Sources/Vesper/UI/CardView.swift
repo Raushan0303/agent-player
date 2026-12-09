@@ -2,6 +2,9 @@ import SwiftUI
 
 enum CardAction {
     case review(NeedCard, URL), dependencies, open(String), focus(NeedCard), choose(NeedCard, String), cancel, close
+    /// The key typed in the field, or nil to take it from the clipboard.
+    case saveKey(NeedCard, String?)
+    case guide(NeedCard), link(URL)
 }
 
 @MainActor
@@ -66,10 +69,13 @@ struct CardView: View {
     nonisolated(unsafe) static var snapshotting = false
 
     static let width: CGFloat = 356
+    /// An agent waiting on the user gets a little more room: the steps and the key field.
+    static let wide: CGFloat = 404
     static let margin: CGFloat = 14 // room for the shadow inside the panel
 
     let state: OrbState
     let relay: CardRelay
+    @State private var key = ""
 
     var body: some View {
         Group {
@@ -88,12 +94,15 @@ struct CardView: View {
             switch card.mode {
             case .peek: peek(card)
             case .queue: queue(card)
-            case .overview: if let need = card.needs.first { overview(need) }
+            case .overview:
+                if let need = card.needs.first {
+                    if let reading = card.asking { asking(need, reading, stored: card.stored) } else { overview(need) }
+                }
             }
             footer(card)
         }
         .padding(16)
-        .frame(width: card.mode == .peek ? Self.width - 24 : Self.width, alignment: .leading)
+        .frame(width: card.mode == .peek ? Self.width - 24 : card.asking != nil ? Self.wide : Self.width, alignment: .leading)
         .background { glass }
         .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
         .animation(.smooth(duration: 0.3), value: card)
@@ -206,6 +215,101 @@ struct CardView: View {
         }
     }
 
+    /// An agent is waiting on the user: what it needs in full, how to get it, and where to put it.
+    private func asking(_ need: NeedCard, _ reading: NeedReading, stored: String?) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 10) {
+                avatar(need, size: 36)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(need.project).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
+                    status(need)
+                }
+                Spacer(minLength: 0)
+                closeButton
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { relay.handle(.open(need.id)) }
+            .help("Open on the dashboard")
+            Text(reading.ask)
+                .font(.system(size: 15)).foregroundStyle(Ink.body)
+                .lineSpacing(1.5).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+            if !reading.steps.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(Array(reading.steps.enumerated()), id: \.offset) { index, step in
+                        HStack(alignment: .firstTextBaseline, spacing: 9) {
+                            Text("\(index + 1)")
+                                .font(.system(size: 11, weight: .bold)).foregroundStyle(.black)
+                                .frame(width: 18, height: 18)
+                                .background(Color.white.opacity(0.85), in: Circle())
+                            Text(step)
+                                .font(.system(size: 13.5)).foregroundStyle(Ink.body)
+                                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            if let secret = reading.secret { keyField(need, secret, stored: stored == secret.name) }
+            // Once the key is in, the only thing left is the message to the agent.
+            if reading.secret == nil || stored != reading.secret?.name { askingButtons(need, reading) }
+        }
+    }
+
+    /// Where the key goes. Paste & save reads the clipboard, so nothing has to be typed.
+    @ViewBuilder
+    private func keyField(_ need: NeedCard, _ secret: NeedReading.Secret, stored: Bool) -> some View {
+        if stored {
+            Label("Saved \(secret.name) in \(secret.file)", systemImage: "checkmark.circle.fill")
+                .font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.mint).lineLimit(1)
+        } else {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("\(secret.name) → \(secret.file)")
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced)).foregroundStyle(Ink.muted)
+                    .lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 8) {
+                    SecureField("Paste the key", text: $key)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(Ink.fill, in: Capsule())
+                        .onSubmit { saveKey(need) }
+                    button(key.isEmpty ? "Paste & save" : "Save", primary: true) { saveKey(need) }
+                        .frame(width: 118)
+                        .help("Saves it in the project's \(secret.file). Only the name goes to the agent.")
+                }
+            }
+        }
+    }
+
+    private func saveKey(_ need: NeedCard) {
+        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        key = ""
+        relay.handle(.saveKey(need, typed.isEmpty ? nil : typed))
+    }
+
+    @ViewBuilder
+    private func askingButtons(_ need: NeedCard, _ reading: NeedReading) -> some View {
+        // Something to do by hand comes first: the agent's options are for a decision.
+        let options = reading.secret == nil && !reading.guide ? Array(need.options.prefix(2)) : []
+        if !options.isEmpty {
+            HStack(spacing: 8) {
+                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+                    button(Self.chip(option), primary: index == 0) { relay.handle(.choose(need, option)) }.help(option)
+                }
+            }
+        } else if reading.guide || reading.link != nil {
+            HStack(spacing: 8) {
+                if reading.guide {
+                    button("Guide me", primary: reading.secret == nil) { relay.handle(.guide(need)) }
+                        .help("Vesper opens it and tells you each step")
+                }
+                if let link = reading.link {
+                    button("Open page", primary: false) { relay.handle(.link(link)) }.help(link.absoluteString)
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private func actions(_ need: NeedCard, review: URL?) -> some View {
         let options = Array(need.options.prefix(2))
@@ -255,7 +359,8 @@ struct CardView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Ink.mint)
         } else if let hint = card.hint {
-            Text(hint).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.amber).lineLimit(1)
+            Text(hint).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.amber)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -314,7 +419,24 @@ enum CardSnapshot {
         guard let first = needs.first(where: { !$0.options.isEmpty }) ?? needs.first else { return false }
         var sending = VesperCard(mode: .overview, needs: [first])
         sending.sending = .init(need: first, text: first.options.first ?? "go", seconds: 4)
+        var keyed = first
+        keyed.reading = NeedReading(
+            say: "", ask: "It needs your ElevenLabs API key to turn the tutor's answers into voice.",
+            steps: ["Open ElevenLabs and sign in", "Go to Settings → API Keys", "Create a key and copy it"],
+            secret: .init(name: "ELEVENLABS_API_KEY", file: ".env"),
+            link: URL(string: "https://elevenlabs.io/app/settings/api-keys"), guide: true)
+        var guided = first
+        guided.reading = NeedReading(
+            say: "", ask: "Sign in to Instagram in Chrome so it can read your reel insights.",
+            steps: ["Open instagram.com in Chrome", "Sign in with your account", "Say “ho gaya” when you see your feed"],
+            secret: nil, link: URL(string: "https://www.instagram.com/"), guide: true)
+        var saved = VesperCard(mode: .overview, needs: [keyed])
+        saved.stored = "ELEVENLABS_API_KEY"
+        saved.sending = .init(need: keyed, text: "saved", seconds: 4)
         let cards: [VesperCard] = [
+            VesperCard(mode: .overview, needs: [keyed]),
+            VesperCard(mode: .overview, needs: [guided]),
+            saved,
             VesperCard(mode: .peek, needs: [first]),
             VesperCard(mode: .overview, needs: [first], expanded: true),
             VesperCard(mode: .queue, needs: Array(needs.prefix(4))),

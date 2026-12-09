@@ -29,6 +29,34 @@ struct VesperMain {
             Task { @MainActor in exit(await AgentTest.run(request, writingTo: path) ? EXIT_SUCCESS : EXIT_FAILURE) }
             RunLoop.main.run()
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--need"), index + 1 < CommandLine.arguments.count {
+            // `Vesper --need <session id prefix>`: what Vesper would say and show for a waiting agent.
+            let prefix = CommandLine.arguments[index + 1]
+            Task { @MainActor in
+                guard let agent = ComputerAgent.Configuration() else { exit(EXIT_FAILURE) }
+                let request: String
+                if prefix.hasPrefix("text:") { // a made-up agent message, for trying the reader
+                    var details = SessionDetails()
+                    details.agent_last_messages = [String(prefix.dropFirst(5))]
+                    request = NeedReader.request(project: "demo-project", need: "", details: details)
+                } else {
+                    guard let sessions = try? await API.sessions(),
+                          let session = sessions.first(where: { $0.id.hasPrefix(prefix) }) else { exit(EXIT_FAILURE) }
+                    let details = await SessionDetails.fetch(session)
+                    request = NeedReader.request(project: firstText(session.projectName) ?? "Agent",
+                                                 need: NeedCard(session: session).ask, details: details)
+                }
+                let started = Date()
+                let reply = try? await NeedReader.brain.ask(request, path: agent.claude, model: agent.model)
+                guard let reading = reply.flatMap(NeedReader.decode) else { print("no reading"); exit(EXIT_FAILURE) }
+                print("\(Int(-started.timeIntervalSinceNow * 1000)) ms\nsay: \(reading.say)\nask: \(reading.ask)")
+                for step in reading.steps { print("step: \(step)") }
+                print("secret: \(reading.secret.map { "\($0.name) -> \($0.file)" } ?? "none")")
+                print("link: \(reading.link?.absoluteString ?? "none")  guide: \(reading.guide)")
+                exit(EXIT_SUCCESS)
+            }
+            RunLoop.main.run()
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--snapshot-card"), index + 1 < CommandLine.arguments.count {
             let path = CommandLine.arguments[index + 1]
             Task { @MainActor in exit(await CardSnapshot.write(to: path) ? EXIT_SUCCESS : EXIT_FAILURE) }

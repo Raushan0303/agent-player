@@ -93,6 +93,22 @@ final class Assistant {
     private var swallowHalt = false     // the "ruko" that already stopped a send or a reply
     private var sessionEnded: TimeInterval = -.infinity
     private var reconnects: [TimeInterval] = []
+    /// What each waiting agent needs, read once per change of its session (NeedReader).
+    private struct NeedRead {
+        let revision: Double?
+        let task: Task<NeedReading?, Never>
+        var value: NeedReading?
+    }
+    private var readings: [String: NeedRead] = [:]
+    private var lastReading: Task<NeedReading?, Never>?
+    /// The needs Vesper has already told them about, by the session's revision.
+    /// Kept across restarts, so a relaunch never repeats one.
+    private var toldNeeds = UserDefaults.standard.dictionary(forKey: "toldNeeds") as? [String: Double] ?? [:] {
+        didSet { UserDefaults.standard.set(toldNeeds, forKey: "toldNeeds") }
+    }
+    /// When words last came in, from Deepgram or the Mac's own listener.
+    private var heardAt: TimeInterval = -.infinity
+    private var askOnSummon: Task<Void, Never>?
     private(set) var wakeEnabled = !UserDefaults.standard.bool(forKey: "disableWake")
     var voice = Voice.selected(UserDefaults.standard.string(forKey: "voiceID")) {
         didSet { UserDefaults.standard.set(voice.rawValue, forKey: "voiceID") }
@@ -165,6 +181,8 @@ final class Assistant {
         Task { await WarmClaude.shared.stop() }
         Task { await Reflex.brain.stop() }
         Task { await Reflex.early.stop() }
+        Task { await NeedReader.brain.stop() }
+        askOnSummon?.cancel()
         computing?.cancel()
         Task { await ComputerAgent.shared.shutdown() }
         if let watchdog { NSWorkspace.shared.notificationCenter.removeObserver(watchdog) }
@@ -337,6 +355,87 @@ final class Assistant {
         input.listen(source, credential: credentials.deepgram, projects: vocabulary, continuous: true)
         prefetch()
         connectIfReady()
+        switch source {
+        case .wake, .manual: askIfWaiting()
+        default: break
+        }
+    }
+
+    /// Just "Vesper", nothing after it, while an agent is waiting on them: Vesper says what it
+    /// needs. Anything they say first comes first; the card waits.
+    private func askIfWaiting() {
+        askOnSummon?.cancel()
+        let summonedAt = now, start = turn
+        askOnSummon = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2.2)) } catch { return }
+            guard let self, turn == start, state.session, state.phase == .listening, work == nil,
+                  computing == nil, said == nil, heardAt < summonedAt, state.card?.sending == nil,
+                  let session = untoldNeed() else { return }
+            Log.note("need: telling them on summon")
+            askFor(session)
+        }
+    }
+
+    private func untoldNeed() -> Session? {
+        let cutoff = Date().timeIntervalSince1970 * 1000 - 86_400_000
+        return index.sessions.values
+            .filter { $0.signal == .needsYou && ($0.updatedAt ?? 0) > cutoff && toldNeeds[$0.id] != ($0.updatedAt ?? 0) }
+            .max { ($0.updatedAt ?? 0) < ($1.updatedAt ?? 0) }
+    }
+
+    /// An agent waiting on them, told the way a person would: the bigger card, and a line or two
+    /// on what it needs and how to give it.
+    private func askFor(_ session: Session) {
+        let weekAgo = Date().timeIntervalSince1970 * 1000 - 7 * 86_400_000
+        toldNeeds = toldNeeds.filter { $0.value > weekAgo }
+        toldNeeds[session.id] = session.updatedAt ?? 0
+        let reading = read(session)
+        focus(enriched(session))
+        let start = turn, id = session.id, asked = now
+        Task { [weak self] in
+            let value = await reading?.value
+            for _ in 0..<40 where self?.work != nil { try? await Task.sleep(for: .milliseconds(100)) }
+            guard let self, turn == start, cardID == id, heardAt < asked, work == nil,
+                  state.phase != .speaking else { return }
+            let project = enriched(session).project
+            let line = value?.say ?? "\(project) ko aapka input chahiye. Details card pe hain."
+            conversation.remember(line, ids: [id])
+            remember("assistant", line)
+            respond(line)
+        }
+    }
+
+    /// One Claude call per change of a waiting session, one at a time: what it needs, the
+    /// steps, and whether it's a key. The card grows when the answer comes.
+    @discardableResult
+    private func read(_ session: Session) -> Task<NeedReading?, Never>? {
+        guard session.signal == .needsYou, let agent = ComputerAgent.Configuration() else { return nil }
+        if let entry = readings[session.id], entry.revision == session.updatedAt { return entry.task }
+        let id = session.id, revision = session.updatedAt
+        let project = firstText(session.projectName) ?? "Agent"
+        let asks = NeedCard(session: session).ask
+        let detail = details.prefetch(session)
+        let previous = lastReading
+        let task = Task { [weak self] () -> NeedReading? in
+            _ = await previous?.value
+            let request = NeedReader.request(project: project, need: asks, details: await detail.value)
+            let started = ProcessInfo.processInfo.systemUptime
+            let reply = try? await NeedReader.brain.ask(request, path: agent.claude, model: agent.model)
+            guard let reading = reply.flatMap(NeedReader.decode) else {
+                Log.note("need: couldn't read what \(project) needs")
+                return nil
+            }
+            let ms = Int((ProcessInfo.processInfo.systemUptime - started) * 1000)
+            Log.note("need: read \(project) in \(ms) ms" + (reading.secret != nil ? ", wants a key" : "")
+                     + (reading.guide ? ", can guide" : ""))
+            guard let self, readings[id]?.revision == revision else { return reading }
+            readings[id]?.value = reading
+            updateCard(id)
+            return reading
+        }
+        readings[id] = NeedRead(revision: revision, task: task)
+        lastReading = task
+        return task
     }
 
     private func connectIfReady() {
@@ -444,6 +543,7 @@ final class Assistant {
     }
 
     private func interim(_ words: String) {
+        heardAt = now
         for session in index.subjects(words) { details.prefetch(session) }
         // Fn held, or a conversation they opened: the screen moves as soon as the words are
         // clear, not a second later when Deepgram closes the sentence. The final words still
@@ -487,6 +587,7 @@ final class Assistant {
     /// Right after the name, the Mac's own recognizer hears the words before Deepgram's socket
     /// is open. Only an app beside an open verb acts on them; everything else waits for Deepgram.
     private func localWords(_ words: String) {
+        heardAt = now
         guard state.session, input.conversing, !pushActive,
               let reading = instantReading(Instant.fromMac(words, apps: appNames)), case .app = reading.action else { return }
         if instantStale { instant.reset(); instantDone = nil }
@@ -525,6 +626,7 @@ final class Assistant {
     }
 
     private func heard(_ update: Transcript) {
+        heardAt = now
         if state.card?.sending != nil, cancelPendingSend() { swallowHalt = true }
         if !update.final, VoiceCommand.isHalt(update.text), work != nil {
             _ = stopCurrent()
@@ -754,7 +856,9 @@ final class Assistant {
             case .showPending?:
                 showQueue()
             case .showTask?:
-                if let need { focus(need) }
+                if let need, need.signal == .needsYou, firstText(reply) == nil, let session = index.sessions[need.id] {
+                    askFor(session)
+                } else if let need { focus(need) }
             case .openTask?:
                 if let need { try openTask(need.id) }
             case .openURL?:
@@ -816,6 +920,7 @@ final class Assistant {
         // A second Fn turn can change the subject while a send is still counting down.
         var card = card
         if let pending = state.card?.sending { card.sending = pending }
+        if card.stored == nil, card.needs.first?.id == state.card?.needs.first?.id { card.stored = state.card?.stored }
         state.card = card
         overlay.showCard()
     }
@@ -881,7 +986,8 @@ final class Assistant {
 
     private func fadeCard() {
         linger?.cancel()
-        guard let mode = state.card?.mode else { return }
+        // A key still to paste stays until it's saved or closed: getting one can take minutes.
+        guard let mode = state.card?.mode, state.card?.awaitingKey != true else { return }
         linger = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(mode == .peek ? 20 : 45)) } catch { return }
             guard let self, state.phase == .listening || state.phase == .idle, !pushActive,
@@ -903,7 +1009,9 @@ final class Assistant {
     }
 
     private func enriched(_ session: Session) -> NeedCard {
-        NeedCard(session: session, details: details.cached(session), sent: sent[session.id] ?? [])
+        var need = NeedCard(session: session, details: details.cached(session), sent: sent[session.id] ?? [])
+        if let entry = readings[session.id], entry.revision == session.updatedAt { need.reading = entry.value }
+        return need
     }
 
     private func updateCard(_ id: String) {
@@ -992,13 +1100,14 @@ final class Assistant {
             state.card?.hint = "Sending…"
             phase(state.phase)
             do {
-                try await API.reply(to: need.id, text: text, fork: need.forks)
+                let fork = try await waitUntilQuiet(need)
+                try await API.reply(to: need.id, text: text, fork: fork)
                 sent[need.id, default: []].append(SentMessage(text: text, date: Date()))
                 remember("assistant", "[sent to \(need.project), id=\(need.id)] \(text.prefix(240))")
                 updateCard(need.id)
                 if state.card?.sending == nil {
                     state.card?.hint = nil
-                    state.card?.sent = need.forks ? "Sent to a copy of \(need.project)." : "Sent to \(need.project)."
+                    state.card?.sent = fork ? "Sent to a copy of \(need.project)." : "Sent to \(need.project)."
                 }
                 dashboard.live(.init(phase: "idle", doing: "Sent to \(need.project)"))
             } catch {
@@ -1008,6 +1117,29 @@ final class Assistant {
             if !pushActive && work == nil && state.phase != .speaking { settle() }
         }
         return true
+    }
+
+    /// The Claude tabs stay closed now, so a message continues the session itself, not a copy.
+    /// Two writers at once would split it: mid-step, the message waits for the step to end, and
+    /// after ten minutes of that it goes to a copy instead.
+    private func waitUntilQuiet(_ need: NeedCard) async throws -> Bool {
+        var waits = 0
+        while let session = index.sessions[need.id], Self.midStep(session) {
+            if waits >= 200 { Log.note("send: still busy after 10 min, sending to a copy"); return true }
+            if waits == 0 {
+                Log.note("send: waiting for the session to finish its step")
+                state.card?.hint = "Sending when \(need.project) finishes this step…"
+                overlay.showCard()
+            }
+            try await Task.sleep(for: .seconds(3))
+            waits += 1
+        }
+        return false
+    }
+
+    nonisolated static func midStep(_ session: Session, now: Date = Date()) -> Bool {
+        guard session.signal == .working, let updated = session.updatedAt else { return false }
+        return now.timeIntervalSince1970 * 1000 - updated < 90_000
     }
 
     @discardableResult
@@ -1037,8 +1169,15 @@ final class Assistant {
             do { try openTask(id); settle() } catch { showAnswer(explain(error)) }
         case .focus(let need):
             interrupt(keepSend: true)
-            focus(need)
+            if need.signal == .needsYou, let session = index.sessions[need.id] { askFor(session) } else { focus(need) }
             settle()
+        case .saveKey(let need, let typed):
+            saveKey(need, typed: typed)
+        case .guide(let need):
+            interrupt(keepSend: true)
+            guide(need)
+        case .link(let url):
+            openReview(url)
         case .choose(let need, let option):
             interrupt(keepSend: true)
             if startSending(need, text: option) { settle() }
@@ -1054,6 +1193,53 @@ final class Assistant {
             closeCard()
             settle()
         }
+    }
+
+    /// The pasted key goes straight into the project's env file. The agent hears only its name.
+    private func saveKey(_ need: NeedCard, typed: String?) {
+        guard let secret = need.reading?.secret, cardID == need.id else { return }
+        guard let cwd = index.sessions[need.id].flatMap({ firstText($0.cwd) }) else {
+            state.card?.hint = EnvFile.Problem.noProject.explanation
+            overlay.showCard()
+            return
+        }
+        let pasted = typed == nil
+        let raw = typed ?? NSPasteboard.general.string(forType: .string) ?? ""
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<EnvFile.Saved, EnvFile.Problem> in
+                do {
+                    let value = try EnvFile.clean(raw, fromClipboard: pasted)
+                    return .success(try EnvFile.save(name: secret.name, value: value, file: secret.file, in: cwd))
+                } catch { return .failure(error as? EnvFile.Problem ?? .write) }
+            }.value
+            guard let self, cardID == need.id else { return }
+            switch result {
+            case .success(let saved):
+                Log.note("key: saved \(saved.name)" + (saved.ignoredNow ? ", added to .gitignore" : ""))
+                state.card?.stored = saved.name
+                state.card?.hint = nil
+                overlay.showCard()
+                remember("assistant", "[saved \(saved.name) in \(need.project)'s \(saved.file)]")
+                startSending(need, text: EnvFile.message(saved))
+            case .failure(let problem):
+                Log.note("key: not saved (\(problem))")
+                state.card?.hint = problem.explanation
+                overlay.showCard()
+            }
+        }
+    }
+
+    /// They'll do it by hand: the computer agent opens what's needed and talks them through it.
+    private func guide(_ need: NeedCard) {
+        let reading = need.reading
+        var request = "Guide me through this; I'll do it myself, don't do it for me. \(need.project)'s agent "
+            + "is waiting for this: \(reading?.ask ?? need.ask)"
+        if let steps = reading?.steps, !steps.isEmpty { request += " Steps: " + steps.joined(separator: " / ") + "." }
+        if let link = reading?.link { request += " Start at \(link.absoluteString)" }
+        if let secret = reading?.secret {
+            request += " When I have the \(secret.name) value I'll paste it into Vesper's card myself: never read it out or type it."
+        }
+        compute(request)
     }
 
     // MARK: Instant actions
@@ -1207,6 +1393,10 @@ final class Assistant {
         guard let configuration = ComputerAgent.Configuration() else {
             notice("Claude CLI nahi mila, computer ka kaam nahi ho sakta.")
             return
+        }
+        var request = request
+        if let need = state.card?.asking.flatMap({ _ in state.card?.needs.first }), !request.contains(need.project) {
+            request = "(On screen: \(need.project)'s agent is waiting for this: \(need.reading?.ask ?? need.ask)) " + request
         }
         computeID &+= 1
         let id = computeID
@@ -1484,7 +1674,7 @@ final class Assistant {
     /// Picked from the menu: one line in the new voice, so they hear it straight away.
     func previewVoice() {
         guard state.phase == .idle, !calling else { return }
-        respond("Theek hai, ab main is awaaz mein bolunga.", force: true)
+        respond("Theek hai, ab main iss awaaz mein bolunga.", force: true)
     }
 
     private func notice(_ text: String) {
@@ -1553,7 +1743,9 @@ final class Assistant {
         guard !story.text.isEmpty else { return }
         remember("assistant", story.text)
         conversation.remember(story.text, ids: story.sessionIDs)
-        let needs = story.sessionIDs.compactMap { index.sessions[$0] }.map(NeedCard.init)
+        let sessions = story.sessionIDs.compactMap { index.sessions[$0] }
+        for session in sessions where session.signal == .needsYou { read(session) }
+        let needs = sessions.map(NeedCard.init)
         guard !needs.isEmpty else { return }
         present(VesperCard(mode: .peek, needs: Array(needs.prefix(4))))
         // An update nobody asked for doesn't open the mic: talk heard then wasn't meant for Vesper.
