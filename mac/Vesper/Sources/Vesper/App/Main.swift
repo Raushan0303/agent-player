@@ -57,6 +57,23 @@ struct VesperMain {
             }
             RunLoop.main.run()
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--speak-test"), index + 1 < CommandLine.arguments.count {
+            // `Vesper --speak-test "<words>" [--muted] [--stalls]`: one real ElevenLabs reply through the real
+            // player. --muted plays at zero volume (the player's clock still runs, so gaps still count);
+            // --stalls freezes the main thread for 250 ms every 400 ms, like a busy UI.
+            let words = CommandLine.arguments[index + 1]
+            PCMPlayback.muted = CommandLine.arguments.contains("--muted")
+            Log.mirror(to: "/dev/stdout")
+            if CommandLine.arguments.contains("--stalls") {
+                Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { _ in usleep(250_000) }
+            }
+            let speaker = Speaker(credentials: VoiceCredentials())
+            speaker.say(words, voice: .taksh, started: { Log.note("first sound") }) {
+                Log.note("finished")
+                exit(EXIT_SUCCESS)
+            }
+            RunLoop.main.run()
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--snapshot-card"), index + 1 < CommandLine.arguments.count {
             let path = CommandLine.arguments[index + 1]
             Task { @MainActor in exit(await CardSnapshot.write(to: path) ? EXIT_SUCCESS : EXIT_FAILURE) }

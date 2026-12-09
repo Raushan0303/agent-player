@@ -45,40 +45,35 @@ final class Speaker: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegat
         }
         next = provider.fallback
         let credential = provider.credential(in: credentials)
+        // The speaker wakes while the request is still on its way, not when the first sound arrives.
+        let playback = PCMPlayback()
+        playback.observe(started: { [weak self, weak playback] in
+            guard let self, let playback, pcm === playback else { return }
+            Log.note("voice: \(provider.name)")
+            began()
+        }, finished: { [weak self, weak playback] report in
+            guard let self, let playback, pcm === playback else { return }
+            Log.note("voice: \(report)")
+            let callback = completion
+            stop()
+            callback?()
+        })
+        pcm = playback
         fetch = Task { [weak self] in
             let key = await credential.value
             guard let self, !Task.isCancelled else { return }
             guard let key else { Log.note("voice: no ElevenLabs key"); advance(); return }
             do {
                 let request = try provider.request(text: text, key: key)
-                let playback = PCMPlayback()
-                pcm = playback
-                playback.finished = { [weak self] in
-                    guard let self else { return }
-                    let callback = completion
-                    stop()
-                    callback?()
-                }
-                var first = true
-                try await Self.stream(request) { [weak self] data in
-                    guard let self, pcm === playback else { throw CancellationError() }
-                    try playback.append(data)
-                    if first { first = false; Log.note("voice: \(provider.name)") }
-                    began()
-                }
+                try await Self.stream(request, into: playback)
                 try Task.checkCancellation()
-                try playback.end()
+                playback.end()
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, pcm === playback else { return }
                 // A reply that already started ends with what arrived; it is never repeated in another voice.
                 if started == nil {
                     Log.note("voice: \(provider.name) cut off (\(Self.reason(error)))")
-                    if pcm == nil { return }
-                    do { try pcm?.end() } catch {
-                        let callback = completion
-                        stop()
-                        callback?()
-                    }
+                    playback.end()
                     return
                 }
                 Log.note("voice: \(provider.name) failed (\(Self.reason(error))), trying the next")
@@ -93,27 +88,26 @@ final class Speaker: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegat
         return String(describing: type(of: error))
     }
 
-    /// Network reads and byte assembly stay off the main actor. Schedule ~32 ms
-    /// of mono 24 kHz PCM at a time, preserving sample alignment across packets.
+    /// The download runs off the main actor and hands the player 100 ms of 24 kHz mono PCM at a
+    /// time, keeping sample alignment across packets. Nothing here waits for the main thread.
     @concurrent
-    private static func stream(_ request: URLRequest,
-                               deliver: @MainActor @Sendable (Data) throws -> Void) async throws {
+    private static func stream(_ request: URLRequest, into playback: PCMPlayback) async throws {
         let (bytes, response) = try await Transport.session.bytes(for: request)
         defer { bytes.task.cancel() }
         try Transport.validate(response)
         if response.mimeType?.contains("json") == true { throw ServiceError.invalidResponse }
-        var chunk = Data(capacity: 1536)
+        var chunk = Data(capacity: 4800)
         for try await byte in bytes {
             chunk.append(byte)
-            if chunk.count == 1536 {
+            if chunk.count == 4800 {
                 try Task.checkCancellation()
-                try await deliver(chunk)
+                try playback.append(chunk)
                 chunk.removeAll(keepingCapacity: true)
             }
         }
         guard chunk.count.isMultiple(of: 2) else { throw ServiceError.invalidResponse }
         try Task.checkCancellation()
-        if !chunk.isEmpty { try await deliver(chunk) }
+        if !chunk.isEmpty { try playback.append(chunk) }
     }
 
     private func speakLocally() {
@@ -121,13 +115,16 @@ final class Speaker: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegat
         synth = speech
         speech.delegate = self
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = Self.localVoice
+        utterance.voice = Self.localVoice(for: text)
         Log.note("voice: Apple \(utterance.voice?.name ?? "default")")
         speech.speak(utterance)
     }
 
-    /// The last resort is still an Indian man's voice: Aman or Rishi (English, India).
-    private static var localVoice: AVSpeechSynthesisVoice? {
+    /// The last resort is still an Indian voice. Only Lekha (Hindi) can read Devanagari; otherwise
+    /// an Indian man: Aman or Rishi (English, India).
+    private static func localVoice(for text: String) -> AVSpeechSynthesisVoice? {
+        if text.unicodeScalars.contains(where: { (0x0900...0x097F).contains($0.value) }),
+           let hindi = AVSpeechSynthesisVoice(language: "hi-IN") { return hindi }
         let indian = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == "en-IN" }
         for name in ["Aman", "Rishi"] {
             if let voice = indian.filter({ $0.name == name }).max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
@@ -190,57 +187,209 @@ final class Speaker: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegat
     }
 }
 
-/// Each reply owns its playback queue. A cancelled queue cannot finish a later reply.
-@MainActor
-private final class PCMPlayback {
+/// Narrator voices hold a full stop for most of a second and a comma for about half of one, which
+/// sounds like the voice breaking. A person talking pauses well under half a second, so longer
+/// silences are shortened. Silence is judged in 10 ms blocks; speech is never touched.
+struct PauseTrimmer {
+    static let block = 240
+    /// -45 dBFS RMS: below every voiced sound and soft consonant in ElevenLabs' output.
+    static let threshold: Float = 0.0056
+    /// Frames of silence kept inside a reply (400 ms) and before its first word (50 ms).
+    var longest = 9_600
+    var leading = 1_200
+    private var run = 0
+    private var spoken = false
+    private var carry: [Float] = []
+    private(set) var removed = 0
+
+    /// The samples to play. A partial block waits for the next call unless this is the last one.
+    mutating func pass(_ samples: [Float], last: Bool = false) -> [Float] {
+        let input = carry + samples
+        var out: [Float] = []
+        out.reserveCapacity(input.count)
+        var i = 0
+        while i + Self.block <= input.count || (last && i < input.count) {
+            let end = min(i + Self.block, input.count)
+            var energy: Float = 0
+            for j in i..<end { energy += input[j] * input[j] }
+            if (energy / Float(end - i)).squareRoot() < Self.threshold {
+                run += end - i
+                if run <= (spoken ? longest : leading) { out.append(contentsOf: input[i..<end]) } else { removed += end - i }
+            } else {
+                run = 0
+                spoken = true
+                out.append(contentsOf: input[i..<end])
+            }
+            i = end
+        }
+        carry = Array(input[i...])
+        return out
+    }
+}
+
+/// One reply's audio. The download task converts, trims and schedules it on a queue of its own,
+/// so a busy main thread or a busy Mac (a video render on every core) can't open holes in a word.
+/// A cancelled reply's callbacks are ignored by the speaker, so it can't finish a later one.
+final class PCMPlayback: @unchecked Sendable {
+    struct Report: Sendable, CustomStringConvertible {
+        var played = 0.0, trimmed = 0.0, gap = 0.0
+        var gaps = 0
+        var description: String {
+            let base = String(format: "played %.1f s, pauses cut %.1f s", played, trimmed)
+            return gaps == 0 ? base + ", no gaps" : base + String(format: ", %d gaps (%.0f ms)", gaps, gap * 1000)
+        }
+    }
+
+    static let rate = 24_000.0
+    /// `--speak-test --muted`: the engine runs at zero volume.
+    nonisolated(unsafe) static var muted = false
+    /// Sound starts once 300 ms is waiting. ElevenLabs sends audio several times faster than it
+    /// plays, so this costs a few tens of milliseconds and rides out a 300 ms stall.
+    static let prebuffer: AVAudioFrameCount = 7_200
+
+    private let queue = DispatchQueue(label: "in.vesper.speech", qos: .userInteractive)
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
-    private let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+    private let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+    // Everything below is touched only on `queue`.
+    private var trimmer = PauseTrimmer()
+    private var waiting: [AVAudioPCMBuffer] = []
+    private var waitingFrames: AVAudioFrameCount = 0
     private var queued = 0
-    private var ended = false
-    private var playing = false
-    var finished: (() -> Void)?
+    private var timeline: AVAudioFramePosition = 0
+    private var report = Report()
+    private var booted = false, playing = false, ended = false, stopped = false
+    private var dry: DispatchTime?
+    private var onStart: (@MainActor @Sendable () -> Void)?
+    private var onFinish: (@MainActor @Sendable (Report) -> Void)?
 
-    func append(_ data: Data) throws {
-        let count = data.count / 2
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
-              let samples = buffer.floatChannelData?[0] else { throw VoiceIssue.device }
-        buffer.frameLength = buffer.frameCapacity
-        data.withUnsafeBytes { bytes in
-            for i in 0..<count {
-                let sample = bytes.loadUnaligned(fromByteOffset: i * 2, as: Int16.self)
-                samples[i] = Float(Int16(littleEndian: sample)) / 32768
-            }
+    init() {
+        queue.async { [self] in try? boot() }
+    }
+
+    func observe(started: @escaping @MainActor @Sendable () -> Void, finished: @escaping @MainActor @Sendable (Report) -> Void) {
+        queue.async { [self] in
+            onStart = started
+            onFinish = finished
         }
-        if !playing {
+    }
+
+    private func boot() throws {
+        if !booted {
+            booted = true
             engine.attach(node)
             engine.connect(node, to: engine.mainMixerNode, format: format)
+            if Self.muted { engine.mainMixerNode.outputVolume = 0 }
+            engine.prepare()
             try engine.start()
         }
         guard engine.isRunning else { throw VoiceIssue.device }
-        queued += 1
-        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.queued -= 1
-                if self.ended && self.queued == 0 { self.finished?() }
+    }
+
+    /// 16-bit little-endian mono PCM, any even number of bytes.
+    func append(_ data: Data) throws {
+        try queue.sync {
+            guard !stopped else { throw CancellationError() }
+            try boot()
+            var samples = [Float](repeating: 0, count: data.count / 2)
+            data.withUnsafeBytes { raw in
+                for i in samples.indices {
+                    samples[i] = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))) / 32768
+                }
             }
-        }
-        if !playing {
-            node.play()
-            playing = true
+            enqueue(trimmer.pass(samples))
         }
     }
 
-    func end() throws {
-        guard playing, engine.isRunning else { throw VoiceIssue.device }
-        ended = true
-        if queued == 0 { finished?() }
+    /// No more audio is coming: play what is waiting, then finish.
+    func end() {
+        queue.async { [self] in
+            guard !stopped, !ended else { return }
+            ended = true
+            if booted, engine.isRunning {
+                enqueue(trimmer.pass([], last: true))
+                start()
+            }
+            finishIfDone()
+        }
     }
 
     func stop() {
-        finished = nil
-        if playing { node.stop() }
-        engine.stop()
+        queue.async { [self] in
+            stopped = true
+            onStart = nil
+            onFinish = nil
+            waiting = []
+            if playing { node.stop() }
+            if booted { engine.stop() }
+        }
+    }
+
+    private func enqueue(_ samples: [Float]) {
+        guard !samples.isEmpty,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channel = buffer.floatChannelData?[0] else { return }
+        buffer.frameLength = buffer.frameCapacity
+        samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: samples.count) }
+        report.played += Double(samples.count) / Self.rate
+        if playing { schedule(buffer); return }
+        waiting.append(buffer)
+        waitingFrames += buffer.frameLength
+        if waitingFrames >= Self.prebuffer { start() }
+    }
+
+    private func start() {
+        guard !playing, !waiting.isEmpty else { return }
+        waiting.forEach(schedule)
+        waiting = []
+        waitingFrames = 0
+        node.play()
+        playing = true
+        if let dry {
+            report.gap += Double(DispatchTime.now().uptimeNanoseconds - dry.uptimeNanoseconds) / 1e9
+            self.dry = nil
+        }
+        if let started = onStart {
+            onStart = nil
+            Task { @MainActor in started() }
+        }
+    }
+
+    private func schedule(_ buffer: AVAudioPCMBuffer) {
+        // The node's clock keeps running when it has nothing left: a clock past everything
+        // scheduled so far means the listener just heard silence in the middle of a word.
+        if playing, let now = node.lastRenderTime, let at = node.playerTime(forNodeTime: now) {
+            let heard = AVAudioFramePosition(Double(at.sampleTime) * Self.rate / at.sampleRate)
+            if heard > timeline + 480 {
+                report.gaps += 1
+                report.gap += Double(heard - timeline) / Self.rate
+                timeline = heard
+            }
+        }
+        timeline += AVAudioFramePosition(buffer.frameLength)
+        queued += 1
+        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            guard let self else { return }
+            queue.async {
+                self.queued -= 1
+                if self.queued == 0, self.playing, !self.ended, !self.stopped {
+                    // Out of sound mid-reply: wait for another 300 ms, so a slow network gives one
+                    // pause instead of a stutter on every packet.
+                    self.node.pause()
+                    self.playing = false
+                    self.report.gaps += 1
+                    self.dry = .now()
+                }
+                self.finishIfDone()
+            }
+        }
+    }
+
+    private func finishIfDone() {
+        guard ended, queued == 0, waiting.isEmpty, !stopped, let finished = onFinish else { return }
+        onFinish = nil
+        report.trimmed = Double(trimmer.removed) / Self.rate
+        let report = report
+        Task { @MainActor in finished(report) }
     }
 }

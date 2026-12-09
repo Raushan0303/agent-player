@@ -447,6 +447,27 @@ enum SelfTest {
         check(retryBody?["model_id"] as? String == "eleven_turbo_v2_5" && retryBody?["language_code"] as? String == "hi"
               && retry?.url?.absoluteString.contains(Voice.taksh.rawValue) == true,
               "the retry is the same voice on the turbo model")
+
+        // 0.2 s of silence, 0.5 s of voice, 0.9 s of silence (a narrator's full stop), 0.5 s of voice.
+        func tone(_ seconds: Double) -> [Float] { (0..<Int(seconds * 24_000)).map { 0.3 * sin(Float($0) * 0.1) } }
+        func hush(_ seconds: Double) -> [Float] { [Float](repeating: 0.001, count: Int(seconds * 24_000)) }
+        let reply = hush(0.2) + tone(0.5) + hush(0.9) + tone(0.5)
+        var whole = PauseTrimmer()
+        let once = whole.pass(reply, last: true)
+        var parts = PauseTrimmer()
+        var pieces: [Float] = []
+        var at = 0
+        for size in [4_800, 1_000, 333, 4_800, 7, 9_000, 50_000] where at < reply.count {
+            let end = min(at + size, reply.count)
+            pieces += parts.pass(Array(reply[at..<end]))
+            at = end
+        }
+        pieces += parts.pass([], last: true)
+        check(once.count == 1_200 + 12_000 + 7_200 + 12_000 && once == pieces && whole.removed == reply.count - once.count,
+              "long pauses shrink to 300 ms and the lead-in to 50 ms, however the audio arrives")
+        var speech = PauseTrimmer()
+        let talk = tone(0.4) + hush(0.25) + tone(0.4)
+        check(speech.pass(talk, last: true) == talk && speech.removed == 0, "speech and normal pauses are never cut")
     }
 
     private static func voiceOf(_ provider: CloudVoice) -> Voice {
@@ -591,6 +612,9 @@ enum SelfTest {
             _ = try ClaudeStream.result(#"{"type":"result","subtype":"error","result":"not a plan"}"#)
             check(false, "unsuccessful results fail the warm turn")
         } catch { check(true, "unsuccessful results fail the warm turn") }
+        let finished = #"{"type":"result","subtype":"success","result":"secret words","usage":{"input_tokens":2,"cache_creation_input_tokens":827,"cache_read_input_tokens":1200,"output_tokens":42}}"#
+        check(ClaudeStream.usage(finished, label: "reflex") == "tokens: reflex 2.0k in (1.2k cached), 42 out"
+              && ClaudeStream.usage(events[1], label: "reflex") == nil, "token counts are logged without the words")
     }
 
     private static func testPush(_ check: (Bool, String) -> Void) {

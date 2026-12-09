@@ -64,9 +64,9 @@ actor ComputerAgent {
     Vesper stays quiet unless there is something to say. After an instruction that worked, your whole \
     final message is exactly DONE: the screen shows it. Speak only when they asked for information, an \
     answer, an opinion or a discussion; when you couldn't do it; or when you need their OK. Then your \
-    final message is spoken aloud: natural Hinglish written entirely in English letters, never Devanagari \
-    ("Calculator mein 42 aaya hai"), spelled so no Hindi word reads as an English one \
-    (usse not use, iss not is, toh not to), masculine first person (kar diya, dekh raha hoon), calm, confident \
+    final message is spoken aloud: natural spoken Hinglish with every Hindi word in Devanagari and English \
+    words in English letters ("Calculator में 42 आया है।"); the voice gets the accent wrong on Hindi written \
+    in English letters. Everyday spoken Hindi, masculine first person (कर दिया, देख रहा हूँ), calm, confident \
     and crisp like a capable AI butler, never gloomy. One short sentence for a problem or a \
     question to them, 2–5 short spoken sentences for advice or information. No markdown, lists, paths, \
     ids or URLs.
@@ -144,6 +144,7 @@ actor ComputerAgent {
             do {
                 for await line in PipeLines.stream(stdout) {
                     try Task.checkCancellation()
+                    if let usage = ClaudeStream.usage(line, label: "agent") { Log.note(usage) }
                     await self?.read(line, from: token)
                 }
             } catch {}
