@@ -156,7 +156,8 @@ final class VoiceInput {
     /// The user's own turn (the name or push-to-talk) teaches how loud they usually are.
     private func learnVoice(_ level: Float) {
         hearing.learn(level)
-        UserDefaults.standard.set(hearing.voice, forKey: "userVoiceLevel")
+        // A test recording must not teach the real app how loud the user is.
+        if !Self.testAudio { UserDefaults.standard.set(hearing.voice, forKey: "userVoiceLevel") }
     }
 
     /// Loud enough, against this room and this user, for words that may be meant for Vesper.
@@ -357,8 +358,9 @@ final class VoiceInput {
     }
 
     /// Opens a turn. With `continuous` it is a conversation instead: the stream stays
-    /// open, every pause hands over what was said, and it runs until reset or the
-    /// room has been quiet for five minutes. The name is no longer needed.
+    /// open, every pause hands over what was said, and it runs until reset or a minute
+    /// passes with nothing meant for Vesper. Without the name, words count only for a few
+    /// seconds after Vesper woke, spoke or acted, and only when clear (see Hearing).
     func listen(_ source: Summon, credential: Task<String?, Never>, projects: [String], continuous: Bool = false, resuming: Bool = false) {
         guard !Self.off else { return }
         Log.note("listen \(source)\(continuous ? " (conversation)" : "")")

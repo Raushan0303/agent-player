@@ -60,6 +60,7 @@ enum SelfTest {
 
         testVoices(check)
         testNeeds(check)
+        testHearing(check)
         let url = DeepgramSTT.endpoint(projects: ["A+B", "a & b", "A+B"])
         let terms = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
             .filter { $0.name == "keyterm" }.compactMap(\.value)
@@ -415,6 +416,53 @@ enum SelfTest {
             roll.append(AudioFrame(data: Data(count: 640), time: Double(index) * 0.02, rms: 0))
         }
         check(abs(roll.duration - PreRoll.seconds) < 0.03, "pre-roll holds a whole sentence before the name")
+    }
+
+    private static func testHearing(_ check: (Bool, String) -> Void) {
+        let hearing = Hearing(voice: 0.04)
+        let quietRoom: Float = 0.002, tvRoom: Float = 0.01
+        // Vesper woke at 100 s and waits until 110 s.
+        check(hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.05, floor: quietRoom, confidence: 0.9) == .accept,
+              "a clear answer right after Vesper woke or spoke counts without the name")
+        check(hearing.verdict(named: false, started: 125, openUntil: 110, level: 0.05, floor: quietRoom, confidence: 0.9) == .unaddressed
+              && hearing.verdict(named: true, started: 125, openUntil: 110, level: 0.05, floor: quietRoom, confidence: 0.9) == .accept,
+              "later, words need the name: room talk is never a turn on its own")
+        check(hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.006, floor: quietRoom, confidence: 0.9) == .quiet
+              && hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.025, floor: tvRoom, confidence: 0.9) == .quiet
+              && hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.05, floor: tvRoom, confidence: 0.9) == .accept,
+              "a voice across the room or no louder than the TV doesn't count; one at the Mac does")
+        check(hearing.verdict(named: true, started: 125, openUntil: 110, level: 0.009, floor: quietRoom) == .quiet,
+              "even the name doesn't count when it is far away or from a speaker")
+        check(hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.05, floor: quietRoom, confidence: 0.3) == .unsure
+              && hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.05, floor: quietRoom) == .accept,
+              "words Deepgram is unsure of are noise")
+        check(hearing.verdict(named: false, halt: true, started: 125, openUntil: 110, level: 0.05, floor: quietRoom, confidence: 0.2) == .accept
+              && hearing.verdict(named: false, halt: true, started: 125, openUntil: 110, level: 0.004, floor: quietRoom) == .quiet,
+              "a clear stop always counts; a faint one from the room doesn't")
+        var learner = Hearing(voice: 0.035)
+        for _ in 0..<30 { learner.learn(0.09) }
+        learner.learn(0.001)
+        check(abs(learner.voice - 0.09) < 0.002, "Vesper learns the user's own loudness from their named and push-to-talk turns")
+        check(Hearing.dB(0.0126) == -38 && Hearing.dB(1) == 0, "levels in dBFS for the log")
+
+        func frames(_ levels: [Float], from start: TimeInterval = 0) -> [AudioFrame] {
+            levels.enumerated().map { AudioFrame(data: Data(count: 320), time: start + Double($0.offset) * 0.01, rms: $0.element) }
+        }
+        check(Hearing.level(frames([Float](repeating: 0.002, count: 80) + [Float](repeating: 0.06, count: 20))) == 0.06
+              && Hearing.level([]) == 0, "an utterance's level is its loud syllables, not the gaps between words")
+        var room = RoomLevel()
+        // 8 s of a TV at -40 dBFS with 2 s of the user talking at -24 dBFS in the middle.
+        let tv = [Float](repeating: 0.01, count: 400), talk = [Float](repeating: 0.06, count: 200)
+        for frame in frames(tv + talk + tv) { room.add(frame) }
+        check(abs(room.floor - 0.01) < 0.0005 && RoomLevel().floor == 0.003, "the room's level is the TV, not the user's voice")
+
+        var deepgram = DeepgramTranscript()
+        let first = #"{"is_final":true,"speech_final":false,"channel":{"alternatives":[{"transcript":"chrome","confidence":0.4}]}}"#
+        let last = #"{"is_final":true,"speech_final":true,"channel":{"alternatives":[{"transcript":"kholo","confidence":0.8}]}}"#
+        _ = try? deepgram.consume(Data(first.utf8))
+        let heard = try? deepgram.consume(Data(last.utf8))
+        check(heard??.text == "chrome kholo" && abs((heard??.confidence ?? 0) - 0.6) < 0.0001,
+              "a turn's confidence is the mean of its parts")
     }
 
     private static func testVoices(_ check: (Bool, String) -> Void) {

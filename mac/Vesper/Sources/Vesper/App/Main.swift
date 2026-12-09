@@ -57,6 +57,18 @@ struct VesperMain {
             }
             RunLoop.main.run()
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--gate-test"), index + 2 < CommandLine.arguments.count {
+            // A muted run of the room-noise gate: see GateTest.
+            let arguments = CommandLine.arguments
+            let clip = arguments[index + 1], path = arguments[index + 2]
+            let expect = arguments.firstIndex(of: "--expect").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
+                .map { $0.split(separator: ",").compactMap { Double($0) } } ?? [0]
+            let wake = arguments.contains("--wake")
+            Task { @MainActor in
+                exit(await GateTest.run(clip, writingTo: path, wake: wake, expect: expect) ? EXIT_SUCCESS : EXIT_FAILURE)
+            }
+            RunLoop.main.run()
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--speak-test"), index + 1 < CommandLine.arguments.count {
             // `Vesper --speak-test "<words>" [--muted] [--stalls]`: one real ElevenLabs reply through the real
             // player. --muted plays at zero volume (the player's clock still runs, so gaps still count);

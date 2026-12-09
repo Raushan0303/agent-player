@@ -40,7 +40,7 @@ enum VoiceIssue: Error {
         case .device: "I couldn’t start the microphone. Check your input device."
         case .recognition: "I couldn’t transcribe that. Try again."
         case .timeout: "I didn’t catch a question."
-        case .idle: "Quiet for five minutes, so I’m asleep. Say “Vesper” to wake me."
+        case .idle: "Nothing for me for a minute, so I’m asleep. Say “Vesper” to wake me."
         }
     }
 }

@@ -18,8 +18,9 @@ struct Hearing: Sendable {
 
     /// How long Vesper listens without the name after waking, a reply or an action.
     static let window: TimeInterval = 10
-    /// The quietest speech that can ever count: -38 dBFS.
-    static let minimum: Float = 0.0126
+    /// The quietest speech that can ever count: -40 dBFS. Low on purpose: a soft-spoken user at
+    /// the Mac must never be cut off. Whether the words were meant for Vesper does most of the work.
+    static let minimum: Float = 0.01
     /// Unnamed words Deepgram is less sure of than this are room noise.
     static let sure = 0.5
 
