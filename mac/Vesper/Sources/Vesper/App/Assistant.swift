@@ -34,6 +34,13 @@ final class Assistant {
     private var handedOver = false
     private var firstWords: String?
     private var botTalking = false
+    /// The words Vesper is saying now.
+    private var replying: String?
+    /// The reply, paused because the user started talking over it (see `talkedOver`).
+    private var paused: (words: String, at: TimeInterval)?
+    private var pausedWait: Task<Void, Never>?
+    /// When the user's own words last cut a reply short: a "ruko" then is meant for everything.
+    private var talkedOverAt: TimeInterval?
     private var callIdle: Task<Void, Never>?
     private var thinkingTimeout: Task<Void, Never>?
     private var feed: Task<Void, Never>?
@@ -148,6 +155,7 @@ final class Assistant {
         voiceServer.start()
 
         input.onSummon = { [weak self] in self?.summoned($0) }
+        BargeIn.shared.onTalk { [weak self] in self?.summoned(.bargeIn($0)) }
         input.onTranscript = { [weak self] in self?.transcript($0) }
         input.onLocalWords = { [weak self] in self?.localWords($0) }
         input.onLevel = { [weak self] in self?.state.level = $0 }
@@ -155,7 +163,8 @@ final class Assistant {
         input.onNotice = { [weak self] in self?.notice($0) }
         input.busy = { [weak self] in
             guard let self else { return false }
-            return work != nil || computing != nil || pushActive || state.phase == .speaking || state.card?.sending != nil
+            return work != nil || computing != nil || pushActive || state.phase == .speaking || paused != nil
+                || state.card?.sending != nil
         }
         lines = store.load()
         loadAppNames()
@@ -352,7 +361,8 @@ final class Assistant {
             store.save([])
         }
         turnSource = source
-        interrupt()
+        // Talking over a reply opens a conversation without stopping the reply: it may go on.
+        if case .bargeIn = source { linger?.cancel() } else { interrupt() }
         state.session = true
         state.lingering = false
         phase(.listening)
@@ -487,6 +497,9 @@ final class Assistant {
     private func interrupt(keepSend: Bool = false) {
         turn &+= 1
         speaker.stop()
+        replying = nil
+        paused = nil
+        pausedWait?.cancel()
         work?.cancel()
         work = nil
         connecting?.cancel()
@@ -512,8 +525,80 @@ final class Assistant {
         case .followUp: guard state.lingering else { return }
         case .manual, .wake: if state.session { return }
         case .push: return
+        case .bargeIn(let onset):
+            talkedOver(at: onset)
+            return
         }
         begin(source)
+    }
+
+    // MARK: Talking over Vesper (barge-in)
+
+    /// The user started talking while Vesper speaks, as in a real conversation (and as Pipecat
+    /// does it): the sound pauses at once and Vesper listens. Their words end the reply and become
+    /// the next turn; a cough, a "hmm" or nothing at all lets the reply go on. Work running in the
+    /// background is not touched: only "ruko"/"stop" stops that.
+    private func talkedOver(at onset: TimeInterval) {
+        guard !calling, !pushActive, paused == nil, state.phase == .speaking, let words = replying else { return }
+        speaker.hold()
+        paused = (words, now)
+        Log.note(String(format: "barge-in: the reply paused %.0f ms after the user began", max(0, BargeIn.clock - onset) * 1000))
+        if !(state.session && input.conversing) { begin(.bargeIn(onset)) }
+        input.hearOver(words, since: onset)
+        phase(.listening)
+        waitForWords()
+    }
+
+    /// Deepgram sends the first words about a second after they are said.
+    private func waitForWords(_ extra: Int = 0) {
+        pausedWait?.cancel()
+        pausedWait = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(extra == 0 ? 1.8 : 1)) } catch { return }
+            guard let self, paused != nil else { return }
+            // Still talking, only no words back yet.
+            if extra < 2, now - input.lastSpeech < 0.4 { waitForWords(extra + 1); return }
+            resumeReply("no words")
+        }
+    }
+
+    /// Words heard while the reply is paused. Real words stop it for good and go on as the next
+    /// turn. A "hmm" or a word of the reply itself doesn't count yet: false drops the update.
+    private func confirmTalkOver(_ update: Transcript) -> Bool {
+        guard let held = paused else { return true }
+        let real = update.text.split(whereSeparator: \.isWhitespace).map(Echo.key)
+            .filter { !$0.isEmpty && !Self.backchannel.contains($0) }
+        let reply = held.words.split(whereSeparator: \.isWhitespace).map(Echo.key)
+        let new = real.filter { word in !reply.contains { Echo.same($0, word) } }
+        guard !new.isEmpty || real.count >= 2 || VoiceCommand.isHalt(update.text) else {
+            if update.final { resumeReply(real.isEmpty ? "only a “hmm”" : "only the reply's echo") }
+            return false
+        }
+        paused = nil
+        pausedWait?.cancel()
+        speaker.stop()
+        replying = nil
+        talkedOverAt = now
+        remember("assistant", "[the user talked over this reply and cut it short]")
+        Log.note("barge-in: the user's own words, the reply stops")
+        return true
+    }
+
+    /// Sounds that keep a listener going rather than ask for the turn.
+    nonisolated static let backchannel: Set<String> = [
+        "hmm", "hm", "hmmm", "mm", "mhm", "uh", "um", "ah", "oh", "haan", "han", "haa", "ha", "accha", "acha",
+        "achha", "ok", "okay", "हम्म", "हम", "हां", "हा", "अच्छा", "ओके", "ओह", "आह", "उम्म"
+    ]
+
+    /// Nothing that counted was said: the reply goes on from the sample where it paused.
+    private func resumeReply(_ why: String) {
+        guard let held = paused else { return }
+        paused = nil
+        pausedWait?.cancel()
+        if why == "no words" { BargeIn.shared.falseAlarm() }
+        Log.note("barge-in: \(why), the reply goes on")
+        phase(.speaking)
+        if state.session && input.conversing { input.mute(during: held.words) }
+        speaker.resume()
     }
 
     // MARK: Context gathered during recording
@@ -632,6 +717,7 @@ final class Assistant {
     }
 
     private func heard(_ update: Transcript) {
+        if paused != nil, !confirmTalkOver(update) { return }
         heardAt = now
         if state.card?.sending != nil, cancelPendingSend() { swallowHalt = true }
         if !update.final, VoiceCommand.isHalt(update.text), work != nil {
@@ -642,6 +728,15 @@ final class Assistant {
         let text = update.text
         if VoiceCommand.isSleep(text) { goToSleep(); return }
         if VoiceCommand.isHalt(text) {
+            if let at = talkedOverAt, now - at < 8 {
+                // "ruko" said over a reply: an interrupt command. The reply has stopped; so does any work.
+                talkedOverAt = nil
+                swallowHalt = false
+                if stopComputer() { notice("Theek hai, rok diya.") }
+                interrupt()
+                settle()
+                return
+            }
             if swallowHalt || stopCurrent() {
                 swallowHalt = false
                 if calling { phase(.listening) }
@@ -651,6 +746,7 @@ final class Assistant {
             return
         }
         swallowHalt = false
+        talkedOverAt = nil
         var words = text, named = update.named
         if let previous = said, work != nil, state.phase == .thinking, VoiceCommand.brainChoice(text) == nil {
             words = previous + " " + text
@@ -953,7 +1049,9 @@ final class Assistant {
         phase(.speaking)
         if state.session { input.mute(during: words) }
         else { input.monitor(wake: wakeEnabled, speaking: words) }
+        replying = words
         speaker.say(words, voice: voice, started: { [weak self] in self?.firstAudio() }) { [weak self] in
+            self?.replying = nil
             self?.settle()
         }
     }
@@ -964,7 +1062,7 @@ final class Assistant {
     }
 
     private func settle() {
-        guard !pushActive else { return }
+        guard !pushActive, paused == nil else { return }
         if let held = heldReply, work == nil {
             heldReply = nil
             speakComputer(held)
@@ -1471,7 +1569,7 @@ final class Assistant {
 
     /// The agent's answer never talks over you or over another reply.
     private func deliver(_ reply: String) {
-        if pushActive || work != nil { heldReply = reply; return }
+        if pushActive || work != nil || paused != nil { heldReply = reply; return }
         speakComputer(reply)
     }
 

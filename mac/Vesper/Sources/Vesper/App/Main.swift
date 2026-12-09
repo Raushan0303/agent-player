@@ -80,8 +80,21 @@ struct VesperMain {
                 Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { _ in usleep(250_000) }
             }
             let speaker = Speaker(credentials: VoiceCredentials())
-            speaker.say(words, voice: .taksh, started: { Log.note("first sound") }) {
-                Log.note("finished")
+            let began = ProcessInfo.processInfo.systemUptime
+            speaker.say(words, voice: .taksh, started: {
+                Log.note("first sound")
+                // --hold: paused 1 s into the sound for 1.5 s, as when the user talks over it.
+                guard CommandLine.arguments.contains("--hold") else { return }
+                Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { _ in
+                    MainActor.assumeIsolated { speaker.hold() }
+                    Log.note("held")
+                    Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { _ in
+                        MainActor.assumeIsolated { speaker.resume() }
+                        Log.note("resumed")
+                    }
+                }
+            }) {
+                Log.note(String(format: "finished after %.1f s", ProcessInfo.processInfo.systemUptime - began))
                 exit(EXIT_SUCCESS)
             }
             RunLoop.main.run()
@@ -90,6 +103,9 @@ struct VesperMain {
             let path = CommandLine.arguments[index + 1]
             Task { @MainActor in exit(await CardSnapshot.write(to: path) ? EXIT_SUCCESS : EXIT_FAILURE) }
             RunLoop.main.run()
+        }
+        if CommandLine.arguments.contains("--barge-eval") {
+            exit(BargeEval.run(CommandLine.arguments) ? EXIT_SUCCESS : EXIT_FAILURE)
         }
         if let index = CommandLine.arguments.firstIndex(of: "--route"), index + 1 < CommandLine.arguments.count {
             // `Vesper --route "calculator khol ||| doubt wala dikha"`: which path each phrase takes, no model call.

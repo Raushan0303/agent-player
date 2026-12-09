@@ -61,6 +61,7 @@ enum SelfTest {
         testVoices(check)
         testNeeds(check)
         testHearing(check)
+        testBargeIn(check)
         let url = DeepgramSTT.endpoint(projects: ["A+B", "a & b", "A+B"])
         let terms = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
             .filter { $0.name == "keyterm" }.compactMap(\.value)
@@ -418,6 +419,61 @@ enum SelfTest {
         check(abs(roll.duration - PreRoll.seconds) < 0.03, "pre-roll holds a whole sentence before the name")
     }
 
+    /// A voice-like sound: harmonics of a slowly wavering pitch, in syllables.
+    private static func syllables(f0: Double, rate: Double, seconds: Double, from: Double = 0, delay: Double = 0,
+                                  on: Double, off: Double, level: Float) -> [Float] {
+        var out = [Float](repeating: 0, count: Int(rate * seconds))
+        let harmonics = Int(3_000 / f0)
+        for i in out.indices {
+            let t = Double(i) / rate - delay
+            guard t >= from, (t - from).truncatingRemainder(dividingBy: on + off) < on else { continue }
+            let phase = 2 * Double.pi * f0 * (t + 0.01 * sin(2 * .pi * 2.5 * t))
+            var x = 0.0
+            for k in 1...harmonics { x += sin(Double(k) * phase) / Double(k) }
+            out[i] = Float(x) * level
+        }
+        return out
+    }
+
+    private static func testBargeIn(_ check: (Bool, String) -> Void) {
+        for rate in [16_000.0, 24_000.0] {
+            let analyzer = BandAnalyzer(rate: rate)
+            let tone = (0..<Int(rate / 5)).map { Float(0.1 * sin(2 * Double.pi * 1_000 * Double($0) / rate)) }
+            var last: [Float] = []
+            tone.withUnsafeBufferPointer { analyzer.push($0) { bands, _ in last = bands } }
+            check(abs(last.reduce(0, +) - 0.005) < 0.001, "band powers read a sine's mean square at \(Int(rate / 1000)) kHz")
+        }
+        // Vesper's voice (110 Hz) comes back 30 ms late at a third of its level, with a reflection;
+        // someone else (190 Hz, as loud as the echo) starts talking over it at 6 s.
+        let played = syllables(f0: 110, rate: 24_000, seconds: 8, on: 0.18, off: 0.07, level: 0.08)
+        let echo = zip(syllables(f0: 110, rate: 16_000, seconds: 8, delay: 0.03, on: 0.18, off: 0.07, level: 0.024),
+                       syllables(f0: 110, rate: 16_000, seconds: 8, delay: 0.045, on: 0.18, off: 0.07, level: 0.008)).map(+)
+        let user = syllables(f0: 190, rate: 16_000, seconds: 8, from: 6, on: 0.16, off: 0.06, level: 0.03)
+        var detector = TalkDetector()
+        let alone = BargeEval.pauses(played: played, heard: echo, detector: &detector)
+        check(alone.isEmpty && detector.calibration.lag.map { (2...4).contains($0) } == true,
+              "Vesper's own echo never pauses the reply, and its delay is learned")
+        let over = BargeEval.pauses(played: played, heard: zip(echo, user).map(+), detector: &detector)
+        // It keeps talking, so after each pause (and a second's resume) it pauses again.
+        check(over.first.map { (6.0...6.45).contains($0.time) && abs($0.onset - 6) < 0.15 } == true,
+              "talking over Vesper pauses the reply within 0.45 s")
+        var earbuds = TalkDetector()
+        let quietEcho = echo.map { $0 * 0.001 }
+        let late = syllables(f0: 190, rate: 16_000, seconds: 8, from: 3, on: 0.16, off: 0.06, level: 0.015)
+        let heard = BargeEval.pauses(played: played, heard: zip(quietEcho, late).map(+), detector: &earbuds)
+        check(heard.first.map { (3.0...3.45).contains($0.time) } == true, "with earbuds it is a plain voice detector")
+
+        var transcript = DeepgramTranscript(since: 1.0)
+        let timed = #"{"is_final":true,"speech_final":true,"channel":{"alternatives":[{"transcript":"देख लो रुको पहले","confidence":0.9,"words":[{"word":"देख","start":0.2},{"word":"लो","start":0.5},{"word":"रुको","start":1.1,"punctuated_word":"रुको,"},{"word":"पहले","start":1.4}]}]}}"#
+        check((try? transcript.consume(Data(timed.utf8)))?.text == "रुको, पहले",
+              "words timed before the user cut in are Vesper's reply coming back")
+        check(Echo.foreignRun("ये रहा, देख लो ruko pehle mujhe batao", spoken: "ये रहा, देख लो। Approve करूँ?") == 4
+              && Echo.foreignRun("ये रहा देख लो approve करूं", spoken: "ये रहा, देख लो। Approve करूँ?") == 0,
+              "a run of words Vesper isn't saying is the user")
+        check(["हाँ", "Hmm.", "okay", "अच्छा"].allSatisfy { Assistant.backchannel.contains(Echo.key($0[...])) }
+              && !Assistant.backchannel.contains(Echo.key("ruko")), "a “hmm” over the reply lets it go on")
+    }
+
     private static func testHearing(_ check: (Bool, String) -> Void) {
         let hearing = Hearing(voice: 0.04)
         let quietRoom: Float = 0.002, tvRoom: Float = 0.01
@@ -461,7 +517,7 @@ enum SelfTest {
         let last = #"{"is_final":true,"speech_final":true,"channel":{"alternatives":[{"transcript":"kholo","confidence":0.8}]}}"#
         _ = try? deepgram.consume(Data(first.utf8))
         let heard = try? deepgram.consume(Data(last.utf8))
-        check(heard??.text == "chrome kholo" && abs((heard??.confidence ?? 0) - 0.6) < 0.0001,
+        check(heard?.text == "chrome kholo" && abs((heard?.confidence ?? 0) - 0.6) < 0.0001,
               "a turn's confidence is the mean of its parts")
     }
 

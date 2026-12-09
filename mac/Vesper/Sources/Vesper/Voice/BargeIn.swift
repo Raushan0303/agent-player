@@ -104,23 +104,26 @@ final class BandAnalyzer {
 /// the user in Vesper's gaps and in the bands where Vesper is quiet.
 struct TalkDetector {
     struct Calibration: Codable, Equatable {
-        /// ln(mic power ÷ played power) per band, against the echo of all likely delays.
-        var wide = [Float](repeating: 0, count: BandAnalyzer.count)
-        /// The same against the echo at the learned delay only, once that is known.
-        var near = [Float](repeating: 0, count: BandAnalyzer.count)
-        var nearFrames = 0
+        /// ln(mic power ÷ played power) per band, against the echo of every likely delay. It
+        /// starts 6.5 dB high: deaf for the first second on a new speaker rather than jumpy.
+        var wide = [Float](repeating: 1.5, count: BandAnalyzer.count)
+        /// The same against the echo at the learned delay only.
+        var near = [Float](repeating: 1.5, count: BandAnalyzer.count)
+        var nearLearned = false
         /// How many 10 ms frames after the playback clock the mic hears Vesper.
         var lag: Int?
         /// Output volume (dB) the gains were learned at.
         var volume: Float?
+        /// Extra care after a pause for nothing, fading as Vesper talks on.
+        var caution = [Float](repeating: 0, count: BandAnalyzer.count)
     }
 
-    struct Frame { let mic: [Float]; let echo: [Float]; let floor: [Float]; let near: Bool }
+    struct Frame { let mic: [Float]; let echo: [Float]; let floor: [Float]; let gains: [Float] }
 
     private struct Correlation {
         var n: Float = 0, x: Float = 0, y: Float = 0, xx: Float = 0, yy: Float = 0, xy: Float = 0
         mutating func add(_ a: Float, _ b: Float) {
-            let keep: Float = 0.996
+            let keep: Float = 0.997
             n = n * keep + 1; x = x * keep + a; y = y * keep + b
             xx = xx * keep + a * a; yy = yy * keep + b * b; xy = xy * keep + a * b
         }
@@ -133,20 +136,26 @@ struct TalkDetector {
     }
 
     static let lags = -10...30
-    /// Pipecat starts a user turn after 0.2 s of voice. Here: 150 ms of the last 300.
+    /// Pipecat starts a user turn after 0.2 s of voice. Here: 120 ms of the last 300 (simulated
+    /// rooms, 972 talk-overs: 96% caught, half within 0.29 s; 1 false pause in 1,080 replies).
     static let window = 30
-    static let needed = 15
+    nonisolated(unsafe) static var needed = 12
     static let speech = 0..<17 // 100 Hz – 4.4 kHz
     static let voiced = 0..<12 // 100 Hz – 2 kHz
+    /// What laptop speakers actually play (300 Hz – 4.4 kHz): the delay is found here.
+    static let passed = 2..<17
     /// The room's echo dies away about 1.2 dB every 10 ms.
     static let decay: Float = 0.76
     /// The user must be 4 dB over the predicted echo plus the room's noise…
-    static let margin: Float = 2.5
-    /// …and that unexplained voice must reach -45 dBFS.
+    nonisolated(unsafe) static var margin: Float = 2.5
+    /// …in at least three bands, and that unexplained voice must reach -45 dBFS.
+    nonisolated(unsafe) static var bands = 3
     static let level: Float = 3e-5
     static let rate = 24_000.0
 
     var calibration = Calibration()
+    /// `--barge-eval --trace`: every judged frame (time, mic, predicted echo, floor, voice).
+    var trace: ((Double, [Float], [Float], [Float], Bool) -> Void)?
     private var echo: [[Float]] = []
     private var played: [Float] = []
     private var peak = [Float](repeating: 0, count: BandAnalyzer.count)
@@ -158,6 +167,9 @@ struct TalkDetector {
     private(set) var lastVoice = -Double.infinity
     private var room: [Bool] = []
     private(set) var strict = false
+    private var wideRatios = [[Float]](repeating: [], count: BandAnalyzer.count)
+    private var nearRatios = [[Float]](repeating: [], count: BandAnalyzer.count)
+    private var judged = 0
     private var correlations = [Correlation](repeating: Correlation(), count: lags.count)
     private var correlated = 0
     private(set) var recent: [Frame] = []
@@ -177,10 +189,10 @@ struct TalkDetector {
         anchor = nil
         flags = []
         recent = []
-        correlations = [Correlation](repeating: Correlation(), count: Self.lags.count)
-        correlated = 0
+        wideRatios = [[Float]](repeating: [], count: BandAnalyzer.count)
+        nearRatios = [[Float]](repeating: [], count: BandAnalyzer.count)
         // Speech or music in the room just before Vesper spoke (a video, a call): be harder to convince.
-        strict = room.count >= 100 && room.filter { $0 }.count * 10 >= room.count * 4
+        strict = room.count >= 150 && room.filter { $0 }.count * 2 >= room.count
     }
 
     /// Reference frame `index` covers Vesper's samples up to (index + 1) × 240.
@@ -197,7 +209,7 @@ struct TalkDetector {
             smoothed[band] = max(bands[band], previous[band] * Self.decay)
             peak[band] = max(peak[band], bands[band])
         }
-        let total = bands.reduce(0, +)
+        let total = bands[Self.passed].reduce(0, +)
         if index < echo.count {
             echo[index] = smoothed
             played[index] = total
@@ -232,45 +244,46 @@ struct TalkDetector {
         guard playing, let anchor, time >= armedAfter else {
             if !playing {
                 room.append(plainVoice(mic))
-                if room.count > 200 { room.removeFirst() }
+                if room.count > 300 { room.removeFirst() }
             }
             return nil
         }
         let position = anchor.position + (time - anchor.host) * Self.rate
         let center = Int(((position + 144) / 240).rounded())
         let wide = expected(center: center, lags: Self.lags)
-        let useNear = calibration.lag != nil && calibration.nearFrames >= 100
         let narrow = calibration.lag.map { expected(center: center, lags: ($0 - 2)...($0 + 2)) }
+        learn(mic, wide: wide, narrow: narrow, center: center)
+        let useNear = narrow != nil && calibration.nearLearned
         let basis = useNear ? narrow! : wide
-        let gains = (useNear ? calibration.near : calibration.wide).map { exp($0) }
+        let used = useNear ? calibration.near : calibration.wide
         var predicted = [Float](repeating: 0, count: BandAnalyzer.count)
         for band in predicted.indices {
             var value = basis[band]
             // Small speakers smear a little of each band into the next.
             if band > 0 { value = max(value, basis[band - 1] * 0.05) }
             if band + 1 < basis.count { value = max(value, basis[band + 1] * 0.05) }
-            predicted[band] = gains[band] * value
+            predicted[band] = exp(used[band] + calibration.caution[band]) * value
         }
         let margin = strict ? 6 : Self.margin
-        var excess: Float = 0, voicedExcess: Float = 0
+        var excess: Float = 0, voicedExcess: Float = 0, over = 0
         for band in Self.speech {
             let extra = mic[band] - margin * (predicted[band] + floor[band])
             guard extra > 0 else { continue }
             excess += extra
+            over += 1
             if Self.voiced.contains(band) { voicedExcess += extra }
         }
-        let voice = voicedExcess >= Self.level && voicedExcess >= 0.25 * excess
+        let voice = over >= Self.bands && voicedExcess >= Self.level && voicedExcess >= 0.25 * excess
+        trace?(time, mic, predicted, floor, voice)
         if voice { lastVoice = time }
-        if !voice && time - lastVoice > 0.3 {
-            learn(mic, wide: wide, narrow: narrow, center: center)
-        }
-        recent.append(Frame(mic: mic, echo: basis, floor: floor, near: useNear))
+        calibration.caution = calibration.caution.map { $0 * 0.998 }
+        recent.append(Frame(mic: mic, echo: basis, floor: floor, gains: used))
         if recent.count > Self.window { recent.removeFirst() }
         flags.append((voice, time))
         if flags.count > Self.window { flags.removeFirst() }
-        let count = flags.filter(\.voice).count
-        let fresh = flags.suffix(6).filter(\.voice).count
-        guard count >= (strict ? 20 : Self.needed), fresh >= 2, let first = flags.first(where: \.voice) else { return nil }
+        let count = flags.filter { $0.voice }.count
+        let fresh = flags.suffix(6).filter { $0.voice }.count
+        guard count >= (strict ? 20 : Self.needed), fresh >= 2, let first = flags.first(where: { $0.voice }) else { return nil }
         playing = false // One alarm per reply until it plays on.
         flags = []
         return first.time - 0.016
@@ -293,30 +306,30 @@ struct TalkDetector {
         return voiced >= Self.level
     }
 
-    /// Only frames with no sign of the user teach it: rises are taken quickly (better deaf than
-    /// cutting itself off), falls slowly.
+    /// Every frame teaches it, even one with the user in it: the gains are a high percentile of
+    /// the last 4 s, and Vesper alone fills most of those, so a little talk over her barely moves them.
     private mutating func learn(_ mic: [Float], wide: [Float], narrow: [Float]?, center: Int) {
-        func update(_ gains: inout [Float], against reference: [Float]) {
-            for band in gains.indices where reference[band] > 1e-10 && reference[band] > peak[band] * 0.003 {
-                let ratio = log(max(mic[band] - floor[band], 1e-14) / reference[band])
-                gains[band] += (ratio > gains[band] ? 0.1 : 0.03) * (ratio - gains[band])
-                gains[band] = min(max(gains[band], -20), 3)
+        func add(_ ratios: inout [[Float]], _ reference: [Float]) {
+            for band in Self.speech where reference[band] > 1e-10 && reference[band] > peak[band] * 0.003 {
+                ratios[band].append(log(max(mic[band] - floor[band], 1e-14) / reference[band]))
+                if ratios[band].count > 400 { ratios[band].removeFirst() }
             }
         }
-        update(&calibration.wide, against: wide)
-        if let narrow {
-            update(&calibration.near, against: narrow)
-            calibration.nearFrames += 1
+        add(&wideRatios, wide)
+        if let narrow { add(&nearRatios, narrow) }
+        judged += 1
+        if judged % 10 == 0 {
+            Self.refresh(&calibration.wide, from: wideRatios)
+            if calibration.lag != nil, Self.refresh(&calibration.near, from: nearRatios) { calibration.nearLearned = true }
         }
         // The delay: where the mic's loudness follows Vesper's most closely.
-        guard wide.reduce(0, +) > 1e-9 else { return }
+        guard wide[Self.passed].reduce(0, +) > 1e-9 else { return }
         var heard: Float = 0
-        for band in Self.speech { heard += max(mic[band] - floor[band], 0) }
+        for band in Self.passed { heard += max(mic[band] - floor[band], 0) }
         let x = log(heard + 1e-12)
         for (slot, lag) in Self.lags.enumerated() {
             let index = center - lag
-            let y = played.indices.contains(index) ? log(played[index] + 1e-12) : log(Float(1e-12))
-            correlations[slot].add(x, y)
+            correlations[slot].add(x, log((played.indices.contains(index) ? played[index] : 0) + 1e-12))
         }
         correlated += 1
         guard correlated >= 150, correlated % 25 == 0 else { return }
@@ -324,33 +337,52 @@ struct TalkDetector {
         guard let best = values.indices.max(by: { values[$0] < values[$1] }) else { return }
         let others = values.enumerated().filter { abs($0.offset - best) > 3 }.map(\.element)
         let typical = others.isEmpty ? 0 : others.reduce(0, +) / Float(others.count)
-        guard values[best] >= 0.5, values[best] - typical >= 0.1 else { return }
+        guard values[best] >= 0.4, values[best] - typical >= 0.1 else { return }
         let lag = Self.lags.lowerBound + best
         if let known = calibration.lag, abs(known - lag) <= 1 { return }
-        if calibration.lag != nil { calibration.nearFrames = 0 }
-        calibration.near = calibration.wide
         calibration.lag = lag
+        calibration.nearLearned = false
+        nearRatios = [[Float]](repeating: [], count: BandAnalyzer.count)
     }
 
-    /// The reply was paused for nothing: no words came. Raise the gains so the same sound
-    /// would not have counted.
+    nonisolated(unsafe) static var percentile: Float = 0.9
+
+    /// `--barge-eval` tries other settings through the environment.
+    static func tune(_ environment: [String: String]) {
+        if let value = environment["BARGE_NEEDED"].flatMap(Int.init) { needed = value }
+        if let value = environment["BARGE_MARGIN"].flatMap(Float.init) { margin = value }
+        if let value = environment["BARGE_BANDS"].flatMap(Int.init) { bands = value }
+        if let value = environment["BARGE_PERCENTILE"].flatMap(Float.init) { percentile = value }
+    }
+
+    /// A high percentile (90th) of each band's ratios, once there are enough of them.
+    @discardableResult
+    private static func refresh(_ gains: inout [Float], from ratios: [[Float]]) -> Bool {
+        var changed = false
+        for band in speech where ratios[band].count >= 80 {
+            let sorted = ratios[band].sorted()
+            gains[band] = min(3, sorted[Int(Float(sorted.count - 1) * percentile)])
+            changed = true
+        }
+        return changed
+    }
+
+    /// The reply was paused for nothing: no words came. Extra care, so the same sound would not
+    /// have counted; it fades as Vesper talks on.
     mutating func falseAlarm() {
         let margin = strict ? 6 : Self.margin
         for frame in recent {
             for band in Self.speech where frame.echo[band] > 1e-10 {
-                let needed = log(max(frame.mic[band] / margin - frame.floor[band], 1e-14) / frame.echo[band]) + 0.1
-                if frame.near {
-                    calibration.near[band] = min(3, max(calibration.near[band], needed))
-                } else {
-                    calibration.wide[band] = min(3, max(calibration.wide[band], needed))
-                }
+                let needed = log(max(frame.mic[band] / margin - frame.floor[band], 1e-14) / frame.echo[band])
+                    - frame.gains[band] + 0.1
+                calibration.caution[band] = min(3, max(calibration.caution[band], needed))
             }
         }
     }
 
     /// How loud Vesper comes back through the room, in dB, for the log.
     var echoLevel: Float {
-        let gains = calibration.lag != nil && calibration.nearFrames >= 100 ? calibration.near : calibration.wide
+        let gains = calibration.lag != nil && calibration.nearLearned ? calibration.near : calibration.wide
         let voiced = gains[Self.voiced]
         return voiced.reduce(0, +) / Float(voiced.count) * 10 / Float(M_LN10)
     }
@@ -361,6 +393,8 @@ struct TalkDetector {
 /// What it learned about the room is kept per output device.
 final class BargeIn: @unchecked Sendable {
     static let shared = BargeIn()
+    /// Host time in seconds, the clock of `AudioFrame.time`.
+    static var clock: TimeInterval { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
     private let lock = NSLock()
     private var detector = TalkDetector()
     private let analyzer = BandAnalyzer(rate: 16_000)
@@ -428,7 +462,7 @@ final class BargeIn: @unchecked Sendable {
 
     /// Whether the mic has heard anything but Vesper in the last `seconds`.
     func heardVoice(within seconds: Double) -> Bool {
-        let now = AVAudioTime.seconds(forHostTime: mach_absolute_time())
+        let now = Self.clock
         return lock.withLock { now - detector.lastVoice < seconds }
     }
 

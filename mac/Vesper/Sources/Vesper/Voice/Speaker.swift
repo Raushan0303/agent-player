@@ -134,6 +134,18 @@ final class Speaker: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegat
         return AVSpeechSynthesisVoice(language: "en-IN") ?? AVSpeechSynthesisVoice(language: "hi-IN")
     }
 
+    /// The user started talking over the reply: the sound pauses where it is, mid-word.
+    func hold() {
+        pcm?.hold()
+        synth?.pauseSpeaking(at: .immediate)
+    }
+
+    /// Nothing was said after all: the reply goes on from the same sample.
+    func resume() {
+        pcm?.resume()
+        synth?.continueSpeaking()
+    }
+
     func stop() {
         completion = nil
         started = nil
@@ -259,7 +271,16 @@ final class PCMPlayback: @unchecked Sendable {
     private var timeline: AVAudioFramePosition = 0
     private var report = Report()
     private var booted = false, playing = false, ended = false, stopped = false
+    /// Paused because the user started talking over it.
+    private var held = false
     private var dry: DispatchTime?
+    // What is being played, for the barge-in detector (see BargeIn).
+    private let reference = BandAnalyzer(rate: rate)
+    private var referenced: AVAudioFramePosition = 0
+    private var referenceFrames = 0
+    private var latency = 0.0
+    private var ticks = 0
+    private var id: ObjectIdentifier { ObjectIdentifier(self) }
     private var onStart: (@MainActor @Sendable () -> Void)?
     private var onFinish: (@MainActor @Sendable (Report) -> Void)?
 
@@ -282,6 +303,8 @@ final class PCMPlayback: @unchecked Sendable {
             if Self.muted { engine.mainMixerNode.outputVolume = 0 }
             engine.prepare()
             try engine.start()
+            latency = engine.outputNode.presentationLatency
+            BargeIn.shared.began(id)
         }
         guard engine.isRunning else { throw VoiceIssue.device }
     }
@@ -322,6 +345,26 @@ final class PCMPlayback: @unchecked Sendable {
             waiting = []
             if playing { node.stop() }
             if booted { engine.stop() }
+            BargeIn.shared.ended(id)
+        }
+    }
+
+    func hold() {
+        queue.async { [self] in
+            guard !held, !stopped else { return }
+            held = true
+            if playing { node.pause() }
+            BargeIn.shared.hold(id)
+        }
+    }
+
+    func resume() {
+        queue.async { [self] in
+            guard held, !stopped else { return }
+            held = false
+            guard playing else { return }
+            node.play()
+            tick()
         }
     }
 
@@ -343,8 +386,9 @@ final class PCMPlayback: @unchecked Sendable {
         waiting.forEach(schedule)
         waiting = []
         waitingFrames = 0
-        node.play()
+        if !held { node.play() }
         playing = true
+        tick()
         if let dry {
             report.gap += Double(DispatchTime.now().uptimeNanoseconds - dry.uptimeNanoseconds) / 1e9
             self.dry = nil
@@ -366,6 +410,7 @@ final class PCMPlayback: @unchecked Sendable {
                 timeline = heard
             }
         }
+        listen(to: buffer, at: timeline)
         timeline += AVAudioFramePosition(buffer.frameLength)
         queued += 1
         node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -385,9 +430,44 @@ final class PCMPlayback: @unchecked Sendable {
         }
     }
 
+    /// The detector gets the exact sound, at its place on the player's timeline. A stretch the
+    /// player spent dry counts as silence.
+    private func listen(to buffer: AVAudioPCMBuffer, at position: AVAudioFramePosition) {
+        var frames: [[Float]] = []
+        if position > referenced {
+            let silence = [Float](repeating: 0, count: Int(position - referenced))
+            silence.withUnsafeBufferPointer { reference.push($0) { bands, _ in frames.append(bands) } }
+        }
+        if let channel = buffer.floatChannelData?[0] {
+            reference.push(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))) { bands, _ in frames.append(bands) }
+        }
+        referenced = max(referenced, position) + AVAudioFramePosition(buffer.frameLength)
+        guard !frames.isEmpty else { return }
+        BargeIn.shared.play(frames, from: referenceFrames, for: id)
+        referenceFrames += frames.count
+    }
+
+    /// Every 50 ms while sound plays: which sample is reaching the speaker now.
+    private func tick() {
+        ticks &+= 1
+        let current = ticks
+        queue.asyncAfter(deadline: .now() + 0.02) { [weak self] in self?.step(current) }
+    }
+
+    private func step(_ current: Int) {
+        guard current == ticks, playing, !held, !stopped else { return }
+        if let now = node.lastRenderTime, now.isHostTimeValid, let at = node.playerTime(forNodeTime: now) {
+            let position = Double(at.sampleTime) * Self.rate / at.sampleRate
+            let host = AVAudioTime.seconds(forHostTime: now.hostTime) + latency
+            BargeIn.shared.anchor(position: position, host: host, for: id)
+        }
+        queue.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.step(current) }
+    }
+
     private func finishIfDone() {
         guard ended, queued == 0, waiting.isEmpty, !stopped, let finished = onFinish else { return }
         onFinish = nil
+        BargeIn.shared.ended(id)
         report.trimmed = Double(trimmer.removed) / Self.rate
         let report = report
         Task { @MainActor in finished(report) }

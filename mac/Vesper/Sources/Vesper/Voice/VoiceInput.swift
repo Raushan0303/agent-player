@@ -24,7 +24,8 @@ struct PreRoll {
 }
 
 enum Summon {
-    case manual, push(TimeInterval), wake(TimeInterval?), interruption, followUp
+    /// `bargeIn`: the user started talking over Vesper at this host time.
+    case manual, push(TimeInterval), wake(TimeInterval?), interruption, followUp, bargeIn(TimeInterval)
 }
 
 @MainActor
@@ -55,7 +56,6 @@ final class VoiceInput {
     private var stopOnly = false
     private var followUp = false
     private var wakeEnabled = false
-    private var voicedDuration: TimeInterval = 0
     private var armedAt: TimeInterval = 0
     private(set) var lastSpeech: TimeInterval = 0
     private var lastText = ""
@@ -69,6 +69,8 @@ final class VoiceInput {
     /// What Vesper last said. The speakers reach the mic, so it can come back glued to the start of their next words.
     private var echo: (text: String, until: TimeInterval)?
     private var consumed = ""
+    /// The user talked over Vesper from this host time; a stream still opening drops what came before.
+    private var ignoreBefore: TimeInterval?
     private var lastRaw = ""
     private var lastNamed = false
     private var idle: Task<Void, Never>?
@@ -131,7 +133,6 @@ final class VoiceInput {
         wakeEnabled = false
         pending.removeAll()
         stripWake = false
-        voicedDuration = 0
         lastText = ""
         lastSpeech = 0
         ending = false
@@ -406,6 +407,9 @@ final class VoiceInput {
         case .followUp:
             // The local recognizer reports words ~1 s after they start; replay from there.
             pending = saved.audio(since: (heard ?? start - 1.5) - 0.2)
+        case .bargeIn(let onset):
+            // From just before their first word; the reply's sound before it is cut off by time.
+            pending = saved.audio(since: onset - 0.3)
         }
         if continuous { stripWake = true } // The name can come anywhere; it is dropped from the words.
         let replay = pending.reduce(0) { $0 + $1.duration }
@@ -431,6 +435,10 @@ final class VoiceInput {
                         self?.result($0)
                     }
                     deepgram = stream
+                    if let ignoreBefore {
+                        stream.ignore(before: ignoreBefore)
+                        self.ignoreBefore = nil
+                    }
                 } else {
                     conversing = false // Apple dictation hears one turn at a time.
                     if !UserDefaults.standard.bool(forKey: "didShowAppleHint") {
@@ -538,19 +546,12 @@ final class VoiceInput {
             } else { forward(frame) }
             return
         }
-        // Loudness fallback for "stop" only when the local recognizer isn't running.
-        if frame.time >= armedAt, speaking != nil && !wake.active {
-            voicedDuration = frame.rms > 0.065 ? voicedDuration + frame.duration : 0
-            if voicedDuration >= 0.15 {
-                onSummon(.interruption)
-                return
-            }
-        }
+        // Talking over Vesper is heard by BargeIn, which knows what she is playing.
         if wake.active { wake.append(frame) }
     }
 
     private func forward(_ frame: AudioFrame) {
-        if let deepgram { deepgram.append(frame.data) }
+        if let deepgram { deepgram.append(frame.data, at: frame.time) }
         else { apple.append(frame) }
     }
 
@@ -623,6 +624,22 @@ final class VoiceInput {
         deepgram?.flush()
     }
 
+    /// The user started talking over Vesper's reply (barge-in): hear them now, with no deaf spell.
+    /// Words Deepgram timed before `onset` are her reply coming back through the mic and are
+    /// dropped; a few of hers that overlap their first word are cut off by `Echo.strip`.
+    func hearOver(_ reply: String, since onset: TimeInterval) {
+        guard !Self.off, conversing else { return }
+        muted = nil
+        echo = (reply, now + 30)
+        deafUntil = 0
+        lastText = ""
+        consumed = ""
+        utteranceStart = onset
+        endpoint?.cancel()
+        if let deepgram { deepgram.ignore(before: onset - 0.15) } else { ignoreBefore = onset - 0.15 }
+        expect() // Talking over a reply is talking to Vesper.
+    }
+
     func unmute() {
         guard !Self.off else { return }
         guard conversing, muted != nil else { return }
@@ -654,7 +671,14 @@ final class VoiceInput {
             return
         }
         if let muted {
-            if Self.isInterruption(update.text, during: muted) { onSummon(.interruption) }
+            if Self.isInterruption(update.text, during: muted) {
+                onSummon(.interruption)
+            } else if Echo.foreignRun(update.text, spoken: muted) >= 4, BargeIn.shared.heardVoice(within: 2.5) {
+                // The sound alone wasn't clear (a soft voice under a loud reply), but Deepgram
+                // heard a run of words she isn't saying, and the mic heard someone besides her.
+                Log.note("barge-in: words over the reply")
+                onSummon(.bargeIn(clock - 1.5))
+            }
             return
         }
         guard now >= deafUntil || VoiceCommand.isHalt(update.text) else { deepgram?.flush(); return }
