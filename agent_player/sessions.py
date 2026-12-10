@@ -371,7 +371,7 @@ class Session:
         p = price_for(msg.get("model"))
         self.cost += (inp * p["inp"] + rd * p["read"] + wr * p["write"] + out * p["out"]) / 1e6
         if not is_sub:
-            self.ctx = inp + rd + wr + out
+            self.ctx = inp + rd + wr  # what Claude was just shown; output is not in the window until the next turn
             self.ctx_peak = max(self.ctx_peak, self.ctx)
         return inp + rd + wr + out
 
