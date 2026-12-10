@@ -20,7 +20,9 @@ enum Reflex {
 
     static let prompt = """
     You are Vesper's reflex on the user's Mac. They speak Hindi, English or Hinglish, in any words; \
-    work out what they mean. Each message starts with [context]. Reply with ONE JSON object, nothing else.
+    work out what they mean. Each message starts with [context], then the conversation so far when there is \
+    one: "haan kar do", "khol ke dikha", "wahi" mean what was just discussed, so do that. \
+    Reply with ONE JSON object, nothing else.
 
     1. An instruction these steps can do: {"actions":[...],"say":""}
        {"open_app":"Calculator"}  {"open_url":"https://...","app":"Google Chrome"} (give "app" only when they name one)
@@ -43,10 +45,12 @@ enum Reflex {
     Never open, read or control WhatsApp or Telegram: {"say":"WhatsApp और Telegram मैं नहीं खोलता, वो आपको खुद करना होगा।"}
     """
 
-    static let brain = WarmClaude(system: prompt, effort: "low", label: "reflex", timeout: 8, memory: 6) { decode($0) != nil }
+    /// No memory of their own: each request carries the conversation (both processes and the
+    /// computer agent read the same one; the early process once answered a question the other never saw).
+    static let brain = WarmClaude(system: prompt, effort: "low", label: "reflex", timeout: 8) { decode($0) != nil }
     /// A second warm process for the early start: it reads the words before Deepgram closes the
     /// sentence, and if the final words differ, `brain` is free at once instead of being cancelled.
-    static let early = WarmClaude(system: prompt, effort: "low", label: "reflex-early", timeout: 8, memory: 6) { decode($0) != nil }
+    static let early = WarmClaude(system: prompt, effort: "low", label: "reflex-early", timeout: 8) { decode($0) != nil }
 
     /// The same words, whatever Deepgram did to punctuation and case between interim and final.
     nonisolated static func sameWords(_ a: String, _ b: String) -> Bool {
@@ -56,13 +60,15 @@ enum Reflex {
         return !key(a).isEmpty && key(a) == key(b)
     }
 
-    /// The words with what Claude can't see: the time, the front app, what Vesper already opened.
-    static func request(_ text: String, opened: String?, now: Date = Date()) -> String {
+    /// The words with what Claude can't see: the time, the front app, what Vesper already opened,
+    /// and the conversation so far.
+    static func request(_ text: String, opened: String?, earlier: String = "", now: Date = Date(),
+                        front: String? = NSWorkspace.shared.frontmostApplication?.localizedName) -> String {
         let time = now.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())
-        let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"
-        var context = "Now: \(time). Front app: \(front)."
+        var context = "Now: \(time). Front app: \(front ?? "none")."
         if let opened { context += " Vesper already opened \(opened)." }
-        return "[\(context)] \(text)"
+        let conversation = earlier.isEmpty ? "" : "[The conversation so far, oldest first:\n\(earlier)]\n"
+        return "[\(context)]\n\(conversation)\(text)"
     }
 
     nonisolated static func decode(_ text: String) -> Outcome? {

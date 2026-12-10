@@ -237,6 +237,15 @@ enum SelfTest {
               && Reflex.decode(#"{"actions":[]}"#) == .act([], say: "")
               && Reflex.decode(#"{"actions":[{"click":"Send"}]}"#) == .agent && Reflex.decode("sorry") == nil,
               "reflex: reads actions, answers and hand-offs, and gives invented steps to the agent")
+        let earlier = Assistant.transcript([
+            .init(role: "user", text: "Chrome pe 10th class ke 10 toughest maths problems search kar paoge?", at: 0),
+            .init(role: "assistant", text: "हाँ, बोलिए तो अभी खोल देता हूँ।", at: 1)])
+        let followUp = Reflex.request("हां खोल दो", opened: nil, earlier: earlier, front: "Devin")
+        check(earlier == "User: Chrome pe 10th class ke 10 toughest maths problems search kar paoge?\nVesper: हाँ, बोलिए तो अभी खोल देता हूँ।"
+              && followUp.contains("The conversation so far") && followUp.contains("toughest maths")
+              && followUp.hasSuffix("\nहां खोल दो") && followUp.hasPrefix("[Now: ")
+              && !Reflex.request("chrome khol", opened: nil, front: "Devin").contains("conversation so far"),
+              "reflex: a follow-up carries the conversation, so 'haan khol do' knows what to open")
         // The Mac's own recognizer, for the seconds after the name, before Deepgram's socket opens.
         let macApps: Set<String> = ["calculator", "chrome", "notes", "calendar", "system settings"]
         func macReads(_ heard: String) -> Instant? {

@@ -629,7 +629,7 @@ final class Assistant {
         // One call at a time, two per sentence: a call is never cancelled (that restarts Claude).
         guard !earlyBusy, earlyCount < 2, let direct = directComputer(text, log: false), !direct.steering else { return }
         let opened = openedApp
-        let request = Reflex.request(text, opened: opened)
+        let request = Reflex.request(text, opened: opened, earlier: conversationSoFar(before: text))
         earlyBusy = true
         earlyCount += 1
         let reply = Task { [weak self] in
@@ -1403,7 +1403,8 @@ final class Assistant {
         self.early = nil
         if reply == nil {
             do {
-                reply = try await Reflex.brain.ask(Reflex.request(text, opened: opened), path: agent.claude, model: agent.model)
+                let request = Reflex.request(text, opened: opened, earlier: conversationSoFar(before: text))
+                reply = try await Reflex.brain.ask(request, path: agent.claude, model: agent.model)
             } catch {
                 if Task.isCancelled { return true }
                 Log.note("reflex: unavailable, the agent takes it")
@@ -1483,21 +1484,25 @@ final class Assistant {
 
     /// Hands a request to the computer agent. A request while one runs steers it:
     /// the agent interrupts itself and follows the newest words.
-    private func compute(_ request: String) {
+    private func compute(_ asked: String) {
         guard let configuration = ComputerAgent.Configuration() else {
             notice("Claude CLI nahi mila, computer ka kaam nahi ho sakta.")
             return
         }
-        var request = request
-        if let need = state.card?.asking.flatMap({ _ in state.card?.needs.first }), !request.contains(need.project) {
-            request = "(On screen: \(need.project)'s agent is waiting for this: \(need.reading?.ask ?? need.ask)) " + request
+        // What they said is the job; the conversation says what "haan khol do" refers to.
+        var request = asked
+        if let need = state.card?.asking.flatMap({ _ in state.card?.needs.first }), !asked.contains(need.project) {
+            request = "(Also on screen, only if their words are about it: \(need.project)'s agent is waiting for this: "
+                + "\(need.reading?.ask ?? need.ask))\n" + request
         }
+        let earlier = conversationSoFar(before: asked)
+        if !earlier.isEmpty { request = "(The conversation so far, oldest first:\n\(earlier))\n" + request }
         computeID &+= 1
         let id = computeID
         computing?.cancel()
-        computerTask = request
+        computerTask = asked
         heldReply = nil
-        Log.note("computer: \(request.prefix(160))")
+        Log.note("computer: \(asked.prefix(160))\(earlier.isEmpty ? "" : " (with the conversation so far)")")
         observe?("COMPUTER: " + request)
         computing = Task { [weak self] in
             await ComputerAgent.shared.warm(configuration)
@@ -1505,10 +1510,10 @@ final class Assistant {
                 let reply = try await ComputerAgent.shared.run(request) { step in
                     Task { @MainActor in self?.computerStepped(step, id: id) }
                 }
-                self?.computed(reply, request: request, id: id)
+                self?.computed(reply, request: asked, id: id)
             } catch is CancellationError {
             } catch {
-                self?.computeFailed(error, request: request, id: id)
+                self?.computeFailed(error, request: asked, id: id)
             }
         }
         computerStepped("Working", id: id)
@@ -1677,6 +1682,22 @@ final class Assistant {
 
     private func explain(_ error: Error) -> String {
         (error as? ServiceError ?? .unavailable).explanation
+    }
+
+    /// The conversation for a brain that wasn't in every turn (the reflex's two processes, the
+    /// computer agent): the last 8 lines of the past hour, across conversations, without the
+    /// words being answered now.
+    private func conversationSoFar(before current: String) -> String {
+        let cutoff = Date().timeIntervalSince1970 - HistoryStore.keep
+        var recent = Array(lines.filter { $0.at >= cutoff })
+        if let last = recent.last, last.role == "user", current.contains(last.text) || last.text == HistoryStore.clean(current) {
+            recent.removeLast()
+        }
+        return Self.transcript(recent.suffix(8))
+    }
+
+    nonisolated static func transcript(_ lines: some Sequence<HistoryStore.Line>) -> String {
+        lines.map { ($0.role == "user" ? "User: " : "Vesper: ") + String($0.text.prefix(300)) }.joined(separator: "\n")
     }
 
     private func remember(_ role: String, _ text: String) {
