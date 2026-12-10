@@ -848,6 +848,18 @@ enum SelfTest {
               "sparse task hides missing data, uses first sentence and caps dependencies")
         check(SessionDetails.reviewLinks("[review](https://example.org/a) https://web.whatsapp.com/ https://telegram.org./").map(\.absoluteString)
               == ["https://example.org/a"], "review parsing rejects blocked hosts and subdomains")
+        func entry(_ type: String, _ text: String, side: Bool = false) -> String {
+            let line: [String: Any] = ["type": type, "isSidechain": side,
+                                       "message": ["content": [["type": "text", "text": text], ["type": "tool_use", "name": "x"]]]]
+            return String(decoding: (try? JSONSerialization.data(withJSONObject: line)) ?? Data(), as: UTF8.self)
+        }
+        let long = { (n: Int) in "Message \(n): the build passed and the preview is ready to review now." }
+        let log = ["{broken", entry("assistant", long(1)), entry("user", long(9)), entry("assistant", "ok"),
+                   entry("assistant", long(2)), entry("assistant", long(8), side: true), entry("assistant", long(3)),
+                   entry("assistant", long(4))].joined(separator: "\n")
+        check(SessionDetails.agentMessages(in: Data(log.utf8)) == [long(2), long(3), long(4)]
+              && SessionDetails.agentMessages(in: Data()) == [],
+              "the agent's last three messages: main thread, assistant only, short and broken lines skipped, oldest first")
     }
 
     private static func testAudio() -> Bool {

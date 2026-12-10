@@ -610,9 +610,6 @@ final class VoiceInput {
 
     // MARK: Conversation
 
-    /// Words of a sentence that hasn't ended yet.
-    var midSentence: Bool { conversing && !lastText.isEmpty }
-
     /// Only a stop word counts until `unmute()`.
     var isMuted: Bool { muted != nil }
 
