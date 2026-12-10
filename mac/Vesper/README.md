@@ -26,7 +26,7 @@ Vesper reads credentials from the project’s private `.env`. Keep keys there. T
 - **Claude API (key)** uses Haiku over HTTPS. It requires `ANTHROPIC_API_KEY`. The API menu item is disabled when the key is missing. An unavailable API selection falls back to Max.
 - Say “API pe chal”, “Max pe chal”, “subscription pe chal”, “switch to API” or “switch to Max”. These are local commands.
 - **Voice input** uses Deepgram Nova-3 with `DEEPGRAM_API_KEY` and falls back to Apple Speech if the key is absent. **Speak answers aloud** starts on. With `ELEVENLABS_API_KEY`, Vesper streams ElevenLabs Flash v2.5 PCM as it arrives. The Mac speaker falls back to Deepgram Aura-2 and then system speech. Choose Ananya, Sarah, Alice or Gaurav from **Voice**. Relaunch after changing speech keys.
-- Vesper starts the local voice server on port 7788 for task details. With the API brain and all three keys available, hands-free mode uses Pipecat for WebRTC audio, echo cancellation, turn detection and synthesis. The Mac handles planning and actions for both input modes.
+- No server of its own: speech goes to Deepgram over a WebSocket and comes back from ElevenLabs over HTTPS. You can talk over a reply: it pauses, and your words become the next turn. Task details come from Agent Player plus the agent's own log in `~/.claude/projects` and the project's README, read by the app.
 
 Allow Microphone and Speech Recognition when prompted. Accessibility lets Vesper monitor Fn and double Option outside its own windows. If Fn opens the emoji picker, go to **System Settings → Keyboard** and set **Press 🌐 key to** to **Do Nothing**.
 
@@ -34,7 +34,7 @@ Allow Microphone and Speech Recognition when prompted. Accessibility lets Vesper
 
 | Gesture | Result |
 | --- | --- |
-| Hold Fn alone, then release | Ask one question. Taps shorter than 250 ms and shortcuts are discarded. The next press cuts off speech or a plan. In a Pipecat call it interrupts the bot. |
+| Hold Fn alone, then release | Ask one question. Taps shorter than 250 ms and shortcuts are discarded. The next press cuts off speech or a plan. |
 | Say “Vesper” or “Whisper”, double-tap Option, or press Control + Option + Space | Start a hands-free session. Say “so ja” or double-tap Option to end it. |
 | Press Escape twice within one second or say “ruko” | Stop the current reply, plan or pending send. |
 | Click the project heading | Open that task on the dashboard. |
