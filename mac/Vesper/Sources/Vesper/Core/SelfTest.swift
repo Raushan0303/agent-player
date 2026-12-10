@@ -480,9 +480,13 @@ enum SelfTest {
         // Vesper woke at 100 s and waits until 110 s.
         check(hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.05, floor: quietRoom, confidence: 0.9) == .accept,
               "a clear answer right after Vesper woke or spoke counts without the name")
-        check(hearing.verdict(named: false, started: 125, openUntil: 110, level: 0.05, floor: quietRoom, confidence: 0.9) == .unaddressed
+        check(hearing.verdict(named: false, started: 125, openUntil: 110, level: 0.012, floor: quietRoom, confidence: 0.9) == .unaddressed
               && hearing.verdict(named: true, started: 125, openUntil: 110, level: 0.05, floor: quietRoom, confidence: 0.9) == .accept,
-              "later, words need the name: room talk is never a turn on its own")
+              "later, a voice well below the user's needs the name: room talk is never a turn on its own")
+        check(hearing.verdict(named: false, started: 125, openUntil: 110, level: 0.05, floor: quietRoom, confidence: 0.9) == .accept
+              && hearing.verdict(named: false, started: 125, openUntil: 110, level: 0.021, floor: quietRoom, confidence: 0.9) == .accept
+              && hearing.verdict(named: false, started: 125, openUntil: 110, level: 0.019, floor: quietRoom, confidence: 0.9) == .unaddressed,
+              "the user at the Mac goes on talking without the name, any time in an open conversation")
         check(hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.006, floor: quietRoom, confidence: 0.9) == .quiet
               && hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.025, floor: tvRoom, confidence: 0.9) == .quiet
               && hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.05, floor: tvRoom, confidence: 0.9) == .accept,
@@ -511,6 +515,11 @@ enum SelfTest {
         let tv = [Float](repeating: 0.01, count: 400), talk = [Float](repeating: 0.06, count: 200)
         for frame in frames(tv + talk + tv) { room.add(frame) }
         check(abs(room.floor - 0.01) < 0.0005 && RoomLevel().floor == 0.003, "the room's level is the TV, not the user's voice")
+        var talky = RoomLevel()
+        // 30 s: a quiet room at -50 dBFS, the user talking 80% of the time at -20 dBFS.
+        let pattern = [Float](repeating: 0.1, count: 400) + [Float](repeating: 0.003, count: 100)
+        for frame in frames((0..<6).flatMap { _ in pattern }) { talky.add(frame) }
+        check(talky.floor < 0.005, "talking most of the time doesn't make the user's voice the room")
 
         var deepgram = DeepgramTranscript()
         let first = #"{"is_final":true,"speech_final":false,"channel":{"alternatives":[{"transcript":"chrome","confidence":0.4}]}}"#

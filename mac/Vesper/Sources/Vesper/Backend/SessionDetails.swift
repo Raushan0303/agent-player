@@ -1,6 +1,7 @@
 import Foundation
 
-/// The voice server enriches the brief with the agent's messages and the project's README.
+/// Agent Player's brief for one task, plus what the app reads itself: the agent's own last
+/// messages (its log in ~/.claude/projects) and the project's README. No server of its own.
 struct SessionDetails: Decodable, Equatable, Sendable {
     var project, state, task, goal, now, needs_the_user: String?
     var options: [String]?
@@ -59,32 +60,75 @@ struct SessionDetails: Decodable, Equatable, Sendable {
 
     @concurrent
     static func fetch(_ session: Session) async -> Self? {
+        // The id is letters, digits, "-" and "_" only, so it is safe in a URL and a file name.
         guard DashboardRoute.session(session.id) != nil else { return nil }
-        func get<T: Decodable>(_ url: URL, as: T.Type) async throws -> T {
-            let request = URLRequest(url: url, timeoutInterval: 1)
-            let (data, response) = try await Transport.session.data(for: request)
-            try Transport.validate(response)
-            return try JSONDecoder().decode(T.self, from: data)
-        }
-        let url = await VoiceServer.base.appendingPathComponent("details").appendingPathComponent(session.id)
-        if let detail = try? await get(url, as: Self.self) { return detail }
-        guard !Task.isCancelled else { return nil }
-        struct Short: Decodable {
+        struct Full: Decodable {
             let brief: Brief?
-            let firstPrompt, lastPrompt: String?
+            let goal, firstPrompt, lastPrompt: String?
             struct Step: Decodable { let kind: String?; let t: Double? }
             let stepList: [Step]?
         }
-        let fallback = API.request(.sessions).url!.appendingPathComponent(session.id)
-        guard let short = try? await get(fallback, as: Short.self) else { return nil }
-        let brief = short.brief?.stale == true ? nil : short.brief
-        let links = reviewLinks(brief?.review).map(\.absoluteString)
-        let stamp = short.stepList?.last(where: { $0.kind == "prompt" })?.t
-        return Self(project: session.projectName, state: session.signal.rawValue, task: brief?.task,
-                    goal: brief?.goal, now: brief?.headline, needs_the_user: brief?.ask,
+        let url = API.request(.sessions).url!.appendingPathComponent(session.id)
+        guard let (data, response) = try? await Transport.session.data(for: URLRequest(url: url, timeoutInterval: 1)),
+              (try? Transport.validate(response)) != nil,
+              let full = try? JSONDecoder().decode(Full.self, from: data), !Task.isCancelled else { return nil }
+        let brief = full.brief?.stale == true ? nil : full.brief
+        let messages = agentMessages(session.id)
+        var links: [String] = []
+        for source in messages.reversed() + [brief?.review, brief?.headline].compactMap({ $0 }) {
+            for link in reviewLinks(source).map(\.absoluteString) where !links.contains(link) { links.append(link) }
+        }
+        return Self(project: session.projectName, state: session.signal.rawValue,
+                    task: firstText(brief?.task, session.title), goal: firstText(brief?.goal, full.goal),
+                    now: brief?.headline, needs_the_user: firstText(brief?.ask, session.attention?.text),
                     options: brief?.needs_you?.options, review: brief?.review, next: brief?.next, after_goal: brief?.after_goal,
-                    dependencies: brief?.dependencies, first_request: short.firstPrompt,
-                    last_request: short.lastPrompt, last_request_at: stamp, links: links)
+                    dependencies: brief?.dependencies, first_request: full.firstPrompt.map { String($0.prefix(400)) },
+                    last_request: full.lastPrompt.map { String($0.prefix(400)) },
+                    last_request_at: full.stepList?.last(where: { $0.kind == "prompt" })?.t,
+                    agent_last_messages: messages.map { String($0.prefix(900)) }, links: Array(links.prefix(6)),
+                    about_the_project: about(session.cwd))
+    }
+
+    /// The agent's last few messages to the user, from the end of its own log.
+    static func agentMessages(_ id: String, count: Int = 3) -> [String] {
+        let projects = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects")
+        guard let folders = try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil) else { return [] }
+        for folder in folders {
+            let log = folder.appendingPathComponent(id + ".jsonl")
+            guard let file = try? FileHandle(forReadingFrom: log) else { continue }
+            defer { try? file.close() }
+            let size = (try? file.seekToEnd()) ?? 0
+            try? file.seek(toOffset: size > 600_000 ? size - 600_000 : 0)
+            return agentMessages(in: (try? file.readToEnd()) ?? Data(), count: count)
+        }
+        return []
+    }
+
+    /// Main-thread assistant text of more than 40 characters, oldest first.
+    static func agentMessages(in log: Data, count: Int = 3) -> [String] {
+        var texts: [String] = []
+        for line in log.split(separator: UInt8(ascii: "\n")).reversed() where texts.count < count {
+            guard let entry = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  entry["type"] as? String == "assistant", entry["isSidechain"] as? Bool != true,
+                  let blocks = (entry["message"] as? [String: Any])?["content"] as? [[String: Any]] else { continue }
+            let text = blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
+                .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.count > 40 { texts.append(text) }
+        }
+        return texts.reversed()
+    }
+
+    /// The start of the project's README (or CLAUDE.md).
+    static func about(_ cwd: String?) -> String? {
+        guard let cwd, !cwd.isEmpty else { return nil }
+        for name in ["README.md", "CLAUDE.md", "readme.md"] {
+            let path = URL(fileURLWithPath: cwd).appendingPathComponent(name)
+            guard let file = try? FileHandle(forReadingFrom: path) else { continue }
+            defer { try? file.close() }
+            let data = (try? file.read(upToCount: 1200)) ?? Data()
+            return String(decoding: data, as: UTF8.self)
+        }
+        return nil
     }
 }
 
