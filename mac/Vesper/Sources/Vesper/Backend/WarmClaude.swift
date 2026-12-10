@@ -24,6 +24,17 @@ enum ClaudeStream {
         guard line.contains("\"usage\""),
               let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
               event["type"] as? String == "result", let usage = event["usage"] as? [String: Any] else { return nil }
+        return summary(usage, label: label)
+    }
+
+    /// The same line for a Claude API reply.
+    static func usage(_ reply: Data, label: String) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: reply) as? [String: Any],
+              let usage = object["usage"] as? [String: Any] else { return nil }
+        return summary(usage, label: label)
+    }
+
+    private static func summary(_ usage: [String: Any], label: String) -> String {
         func count(_ key: String) -> Int { (usage[key] as? NSNumber)?.intValue ?? 0 }
         let cached = count("cache_read_input_tokens")
         let input = count("input_tokens") + count("cache_creation_input_tokens") + cached
@@ -34,6 +45,8 @@ enum ClaudeStream {
 
 /// One warm `claude -p` process per prompt: the planner, and the reflex that turns an
 /// instruction into direct actions. A turn costs one model call, not a process start.
+/// With an API key (ClaudeAPI.route) a turn goes to the Claude API instead and the process
+/// is started only when a call fails.
 actor WarmClaude {
     static let shared = WarmClaude(system: Orchestrator.system + "\nReply with only the JSON object, no other text.",
                                    label: "planner") { (try? Orchestrator.decode($0)) != nil }
@@ -43,15 +56,22 @@ actor WarmClaude {
     private let label: String
     private let valid: @Sendable (String) -> Bool
     private let timeout: Double
+    /// Earlier turns the API sees, as the warm process would ("isme 2 aur jod" needs the sum).
+    private let memory: Int
 
-    init(system: String, effort: String? = nil, label: String, timeout: Double = 30,
+    init(system: String, effort: String? = nil, label: String, timeout: Double = 30, memory: Int = 0,
          valid: @escaping @Sendable (String) -> Bool) {
         self.timeout = timeout
         self.system = system
         self.effort = effort
         self.label = label
+        self.memory = memory
         self.valid = valid
     }
+
+    private var exchanges: [(asked: String, answered: String)] = []
+    private var direct: Task<String, Error>?
+    private var directModel: String?
 
     private struct Child {
         let process: Process
@@ -79,9 +99,27 @@ actor WarmClaude {
     private var retry: Task<Void, Never>?
 
     func warm(path: String, model: String) {
+        if ClaudeAPI.route(for: model) != nil {
+            // The API answers; an idle process would only hold about 130 MB.
+            configuration = (path, model)
+            park()
+            return
+        }
+        launch(path: path, model: model)
+    }
+
+    private func launch(path: String, model: String) {
         if configuration?.path == path, configuration?.model == model, child?.process.isRunning == true { return }
         configuration = (path, model)
         replace()
+    }
+
+    private func park() {
+        guard pending == nil, child != nil else { return }
+        retry?.cancel()
+        generation = UUID()
+        child?.stop()
+        child = nil
     }
 
     /// Launch before retiring a healthy child. All stdout is scoped to that child's generation.
@@ -136,9 +174,18 @@ actor WarmClaude {
     /// The reply text of one turn, already checked to be the shape this prompt asks for.
     func ask(_ request: String, path: String, model: String) async throws -> String {
         try Task.checkCancellation()
+        if let route = ClaudeAPI.route(for: model) {
+            do {
+                return try await askAPI(request, route: route)
+            } catch let failure as ClaudeAPI.Failure {
+                try Task.checkCancellation()
+                if case .refused = failure { Log.note("\(label): claude api refused (\(failure.reason)), warm claude from now on") }
+                else { Log.note("\(label): claude api \(failure.reason), warm claude takes this turn") }
+            }
+        }
         // The app supersedes the previous turn. Its cancellation handler may still be queued.
         if let previous = pending { cancel(previous.id) }
-        warm(path: path, model: model)
+        launch(path: path, model: model)
         guard let child, child.process.isRunning else { throw ServiceError.unavailable }
         let line = try ClaudeStream.userLine(request)
         let id = UUID()
@@ -159,6 +206,29 @@ actor WarmClaude {
         } onCancel: {
             Task { await self.cancel(id) }
         }
+    }
+
+    /// A new turn replaces the one in flight, which costs nothing here: no process restarts.
+    private func askAPI(_ request: String, route: ClaudeAPI.Route) async throws -> String {
+        if directModel != route.model {
+            directModel = route.model
+            exchanges.removeAll()
+            Log.note("\(label): claude api \(route.model)")
+        }
+        direct?.cancel()
+        let history = exchanges, system = system, effort = effort, timeout = timeout, label = label
+        let call = Task {
+            try await ClaudeAPI.send(system: system, history: history, request: request, route: route,
+                                     effort: effort, timeout: timeout, label: label)
+        }
+        direct = call
+        let text = try await withTaskCancellationHandler { try await call.value } onCancel: { call.cancel() }
+        guard valid(text) else { throw ServiceError.invalidResponse }
+        if memory > 0 {
+            exchanges.append((request, text))
+            if exchanges.count > memory { exchanges.removeFirst(exchanges.count - memory) }
+        }
+        return text
     }
 
     private func received(_ text: String, from token: UUID) {
@@ -204,6 +274,8 @@ actor WarmClaude {
     func stop() {
         configuration = nil
         retry?.cancel()
+        direct?.cancel()
+        exchanges.removeAll()
         retire(CancellationError())
     }
 }

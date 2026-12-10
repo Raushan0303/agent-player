@@ -664,6 +664,31 @@ enum SelfTest {
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         check(Brain.defaultModel == "claude-haiku-5-5" && (fast?["thinking"] as? [String: String])?["type"] == "disabled"
               && fast?["fallbacks"] == nil, "voice turns default to Haiku without thinking")
+        check(ClaudeAPI.model(for: "sonnet") == "claude-sonnet-5-5" && ClaudeAPI.model(for: "haiku") == "claude-haiku-5-5"
+              && ClaudeAPI.model(for: "claude-opus-5-5") == "claude-opus-5-5" && ClaudeAPI.model(for: "gpt") == nil,
+              "reflex API model from the CLI alias")
+        check(ClaudeAPI.thinkingOff("claude-haiku-5-5") == ["type": "disabled"]
+              && ClaudeAPI.thinkingOff("claude-sonnet-5-5") == ["type": "between_tools"]
+              && ClaudeAPI.thinkingOff("claude-opus-5-5") == nil && ClaudeAPI.thinkingOff("claude-sonnet-5") == nil,
+              "thinking off the way each model accepts it")
+        let reflexBody = (try? ClaudeAPI.body(system: "S", history: [("a1", "r1"), ("a2", "r2")], request: "now",
+                                             model: "claude-sonnet-5-5", effort: "low"))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let turns = reflexBody?["messages"] as? [[String: Any]] ?? []
+        let last = (turns.last?["content"] as? [[String: Any]])?.first
+        let system = (reflexBody?["system"] as? [[String: Any]])?.first
+        check(turns.map { $0["role"] as? String ?? "" } == ["user", "assistant", "user", "assistant", "user"]
+              && turns[0]["content"] as? String == "a1" && turns[3]["content"] as? String == "r2"
+              && last?["text"] as? String == "now" && last?["cache_control"] != nil
+              && system?["text"] as? String == "S" && system?["cache_control"] != nil
+              && (reflexBody?["output_config"] as? [String: String])?["effort"] == "low"
+              && (reflexBody?["thinking"] as? [String: String])?["type"] == "between_tools"
+              && reflexBody?["temperature"] == nil && reflexBody?["fallbacks"] == nil,
+              "reflex API body: history in order, cached prompt and turn, low effort, no thinking")
+        check([400, 401, 403, 404].allSatisfy(ClaudeAPI.permanent) && ![429, 500, 529, 0].contains(where: ClaudeAPI.permanent),
+              "a refused key or account turns the API off; overload and rate limits don't")
+        let usage = ClaudeStream.usage(Data(#"{"usage":{"input_tokens":40,"cache_read_input_tokens":800,"cache_creation_input_tokens":60,"output_tokens":12}}"#.utf8), label: "reflex api")
+        check(usage == "tokens: reflex api 900 in (800 cached), 12 out", "API usage logged as counts only")
         let named = Orchestrator.request("kya bacha hai", sessions: [], screen: .init(), history: [], named: true)
         check(named.hasSuffix("USER NOW (said your name): kya bacha hai"), "the request says when the name was used")
         check(VoiceCommand.isSleep("Bhai ab so ja Whisper.") && VoiceCommand.isSleep("अब सो जा विस्पर")

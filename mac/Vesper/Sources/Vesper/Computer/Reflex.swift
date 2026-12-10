@@ -41,10 +41,10 @@ enum Reflex {
     Never open, read or control WhatsApp or Telegram: {"say":"WhatsApp और Telegram मैं नहीं खोलता, वो आपको खुद करना होगा।"}
     """
 
-    static let brain = WarmClaude(system: prompt, effort: "low", label: "reflex", timeout: 8) { decode($0) != nil }
+    static let brain = WarmClaude(system: prompt, effort: "low", label: "reflex", timeout: 8, memory: 6) { decode($0) != nil }
     /// A second warm process for the early start: it reads the words before Deepgram closes the
     /// sentence, and if the final words differ, `brain` is free at once instead of being cancelled.
-    static let early = WarmClaude(system: prompt, effort: "low", label: "reflex-early", timeout: 8) { decode($0) != nil }
+    static let early = WarmClaude(system: prompt, effort: "low", label: "reflex-early", timeout: 8, memory: 6) { decode($0) != nil }
 
     /// The same words, whatever Deepgram did to punctuation and case between interim and final.
     nonisolated static func sameWords(_ a: String, _ b: String) -> Bool {
