@@ -613,6 +613,9 @@ final class VoiceInput {
     /// Words of a sentence that hasn't ended yet.
     var midSentence: Bool { conversing && !lastText.isEmpty }
 
+    /// Only a stop word counts until `unmute()`.
+    var isMuted: Bool { muted != nil }
+
     /// Vesper is about to talk. The speakers reach the mic, so until `unmute()` only a
     /// stop word that isn't in the reply counts.
     func mute(during reply: String) {

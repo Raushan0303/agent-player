@@ -152,7 +152,7 @@ final class Assistant {
         keys.installDoubleOption() // ⌥ ⌥ opens Vesper.
         dashboard.onError = { [weak self] in self?.showAnswer($0) }
         call.onEvent = { [weak self] in self?.callEvent($0) }
-        voiceServer.start()
+        if Self.callsEnabled { voiceServer.start() }
 
         input.onSummon = { [weak self] in self?.summoned($0) }
         BargeIn.shared.onTalk { [weak self] in self?.summoned(.bargeIn($0)) }
@@ -454,8 +454,13 @@ final class Assistant {
         return task
     }
 
+    /// The Pipecat voice call (WebRTC in a web view) only when asked for with VESPER_VOICE_CALL=1.
+    /// The user wants conversations on Vesper's own loop (Deepgram over a WebSocket): with an API
+    /// key in .env the call used to take over every conversation by itself.
+    nonisolated static var callsEnabled: Bool { Secrets.settings()["VESPER_VOICE_CALL"] == "1" }
+
     private func connectIfReady() {
-        guard state.session, !pushActive, !calling, activeBrain == .api else { return }
+        guard Self.callsEnabled, state.session, !pushActive, !calling, activeBrain == .api else { return }
         connecting?.cancel()
         connecting = Task { [weak self] in
             guard let self, await voiceServer.check(), voiceServer.ready, !Task.isCancelled,
@@ -539,7 +544,14 @@ final class Assistant {
     /// the next turn; a cough, a "hmm" or nothing at all lets the reply go on. Work running in the
     /// background is not touched: only "ruko"/"stop" stops that.
     private func talkedOver(at onset: TimeInterval) {
-        guard !calling, !pushActive, paused == nil, state.phase == .speaking, let words = replying else { return }
+        guard !calling, !pushActive, paused == nil, state.phase == .speaking, let words = replying else {
+            // Words over a reply that has already ended: a mute left behind must not swallow them.
+            if !calling, paused == nil, state.phase == .listening, input.isMuted {
+                Log.note("barge-in: the reply had ended, listening again")
+                input.unmute()
+            }
+            return
+        }
         speaker.hold()
         paused = (words, now)
         Log.note(String(format: "barge-in: the reply paused %.0f ms after the user began", max(0, BargeIn.clock - onset) * 1000))
@@ -597,7 +609,7 @@ final class Assistant {
         if why == "no words" { BargeIn.shared.falseAlarm() }
         Log.note("barge-in: \(why), the reply goes on")
         phase(.speaking)
-        if state.session && input.conversing { input.mute(during: held.words) }
+        if state.session && input.conversing && !calling { input.mute(during: held.words) }
         speaker.resume()
     }
 
