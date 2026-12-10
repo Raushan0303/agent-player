@@ -117,6 +117,18 @@ enum SelfTest {
         check(Choice.affirm.pick(from: options) == options[0] && Choice.word("hold").pick(from: options) == options[1] &&
               Choice.ordinal(5).pick(from: options) == nil && CardView.chip(options[0]) == "go",
               "options resolve and show as short chips")
+        func keys(_ presses: [(UInt16, Double)], plain: Bool = true) -> [Bool] {
+            var m = DoubleM()
+            return presses.map { m.key(code: $0.0, plain: plain, repeated: false, at: $0.1) }
+        }
+        let m = DoubleM.code, c: UInt16 = 8, o: UInt16 = 31, h: UInt16 = 4
+        check(keys([(m, 10), (m, 10.2)]) == [false, true]
+              && keys([(c, 10), (o, 10.08), (m, 10.16), (m, 10.24)]) == [false, false, false, false] // "comm…"
+              && keys([(h, 20), (m, 20.1), (m, 20.2)]) == [false, false, false] // "hmm"
+              && keys([(o, 5), (m, 5.8), (m, 6.0)]) == [false, false, true] // after a pause in typing
+              && keys([(m, 30), (m, 30.6)]) == [false, false] // too slow
+              && keys([(m, 10), (m, 10.2)], plain: false) == [false, false], // ⇧M, ⌘M
+              "mic: M twice on its own, never 'mm' inside typing")
         var taps = OptionDoubleTap()
         let fired = [taps.flags(option: true, any: true, at: 0), taps.flags(option: false, any: false, at: 0.1),
                      taps.flags(option: true, any: true, at: 0.25), taps.flags(option: false, any: false, at: 0.33)]

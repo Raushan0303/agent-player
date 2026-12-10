@@ -139,6 +139,7 @@ final class Assistant {
         overlay.onCard = { [weak self] in self?.cardAction($0) }
         keys.toggle = { [weak self] in self?.toggle() }
         keys.stop = { [weak self] in self?.stop() }
+        keys.toggleMic = { [weak self] in self?.toggleMic() }
         _ = keys.install() // ⌃⌥Space, a quiet backup. Voice is the primary way in.
         keys.installDoubleOption() // ⌥ ⌥ opens Vesper.
         dashboard.onError = { [weak self] in self?.showAnswer($0) }
@@ -241,6 +242,39 @@ final class Assistant {
         }
     }
 
+    var micOff: Bool { input.micOff }
+
+    /// M twice (or the menu): the mic goes off. What they already said is still answered, and a
+    /// reply or a job running now finishes, but nothing new is heard: no wake word, no
+    /// conversation, no talking over. M twice again or ⌥⌥ turns it on; holding Fn always works.
+    func toggleMic() {
+        if input.micOff {
+            Log.note("mic: on")
+            input.turnMicOn()
+            if !busy { rest() } // the wake word listens again
+            notice("Mic चालू।")
+            return
+        }
+        Log.note("mic: off")
+        linger?.cancel()
+        state.lingering = false
+        askOnSummon?.cancel()
+        notice("Mic बंद। M दो बार दबाओ तो फिर चालू।")
+        input.turnMicOff { [weak self] in
+            guard let self else { return }
+            // The conversation is over; the turn they just finished goes on to its answer.
+            if state.session {
+                sessionEnded = now
+                state.session = false
+                sent.removeAll()
+            }
+            if state.phase == .listening && work == nil && computing == nil {
+                phase(.idle)
+                if state.hint.isEmpty { overlay.hide() }
+            }
+        }
+    }
+
     func toggleWake() {
         wakeEnabled.toggle()
         UserDefaults.standard.set(!wakeEnabled, forKey: "disableWake")
@@ -332,6 +366,12 @@ final class Assistant {
     }
 
     private func begin(_ source: Summon) {
+        if input.micOff {
+            // ⌥⌥ is asking to talk: the mic comes back on. Nothing else opens it.
+            guard case .manual = source else { return }
+            Log.note("mic: on (⌥⌥)")
+            input.turnMicOn()
+        }
         if let last = lines.last, Date().timeIntervalSince1970 - last.at > 30 * 60 {
             lines.removeAll()
             store.save([])

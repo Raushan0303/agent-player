@@ -26,6 +26,8 @@ struct PreRoll {
 enum Summon {
     /// `bargeIn`: the user started talking over Vesper at this host time.
     case manual, push(TimeInterval), wake(TimeInterval?), interruption, followUp, bargeIn(TimeInterval)
+
+    var isPush: Bool { if case .push = self { true } else { false } }
 }
 
 @MainActor
@@ -186,6 +188,45 @@ final class VoiceInput {
         recent = PreRoll()
     }
 
+    /// M twice: the mic is off. No wake word, no conversation, no talking over a reply; only
+    /// holding the talk key opens it until it's turned on again.
+    private(set) var micOff = false
+    private var muting: Task<Void, Never>?
+
+    /// What they already said is still heard: Deepgram is asked for its last words and given
+    /// 1.2 s, then the mic stops. `done` runs once nothing more can come.
+    func turnMicOff(_ done: @escaping @MainActor () -> Void) {
+        guard !micOff else { return }
+        micOff = true
+        guard conversing, muted == nil, deepgram != nil || apple.active else {
+            reset()
+            mic.stop()
+            done()
+            return
+        }
+        ending = true // no new audio goes out
+        deepgram?.finalize()
+        if apple.active { apple.finish() }
+        muting = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+            guard let self, micOff else { return }
+            // Deepgram's final didn't come: the words so far are the turn.
+            if conversing, firstText(lastText) != nil {
+                let said = lastText
+                lastText = ""
+                onTranscript(Transcript(text: said, final: true, named: lastNamed))
+            }
+            reset()
+            mic.stop()
+            done()
+        }
+    }
+
+    func turnMicOn() {
+        muting?.cancel()
+        micOff = false
+    }
+
     /// Keeps one Deepgram socket open for as long as Vesper runs, so a turn never waits for the
     /// connection. Idle, it carries no audio, only KeepAlive. New words for Deepgram (projects,
     /// apps) reach the next spare.
@@ -235,14 +276,15 @@ final class VoiceInput {
     }
 
     private func startMic() throws {
-        guard !Self.testAudio else { return }
+        guard !Self.testAudio, !micOff || pushToTalk else { return }
         try mic.start { [weak self] frame in self?.receive(frame) }
     }
 
     func monitor(wake: Bool, speaking text: String? = nil, followUp: Bool = false, stopOnly: Bool = false) {
         guard !Self.off else { return }
-        Log.note("monitor wake=\(wake) speaking=\(text != nil) followUp=\(followUp)")
+        Log.note("monitor wake=\(wake) speaking=\(text != nil) followUp=\(followUp)\(micOff ? " (mic off)" : "")")
         reset()
+        guard !micOff else { mic.stop(); return }
         wakeEnabled = wake
         let authorized = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         speaking = authorized ? text : nil
@@ -364,6 +406,10 @@ final class VoiceInput {
     /// seconds after Vesper woke, spoke or acted, and only when clear (see Hearing).
     func listen(_ source: Summon, credential: Task<String?, Never>, projects: [String], continuous: Bool = false, resuming: Bool = false) {
         guard !Self.off else { return }
+        if micOff, !source.isPush {
+            Log.note("listen: the mic is off")
+            return
+        }
         Log.note("listen \(source)\(continuous ? " (conversation)" : "")")
         let saved = recent
         let heard = wake.heardTime
@@ -671,14 +717,11 @@ final class VoiceInput {
             return
         }
         if let muted {
-            if Self.isInterruption(update.text, during: muted) {
-                onSummon(.interruption)
-            } else if Echo.foreignRun(update.text, spoken: muted) >= 4, BargeIn.shared.heardVoice(within: 2.5) {
-                // The sound alone wasn't clear (a soft voice under a loud reply), but Deepgram
-                // heard a run of words she isn't saying, and the mic heard someone besides her.
-                Log.note("barge-in: words over the reply")
-                onSummon(.bargeIn(clock - 1.5))
-            }
+            // A stop word cuts her off. Other words over the reply don't: Deepgram writes down every
+            // voice in the room, and in the real room that backup paused the reply for a TV or
+            // someone talking 3 times out of 3. The user's own voice is caught by the sound itself
+            // (BargeIn), which was right every time.
+            if Self.isInterruption(update.text, during: muted) { onSummon(.interruption) }
             return
         }
         guard now >= deafUntil || VoiceCommand.isHalt(update.text) else { deepgram?.flush(); return }
