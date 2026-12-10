@@ -1,6 +1,7 @@
 """Builds the two recordings for the muted room-noise test (scripts/gate-test.sh).
 
-Usage: python gate_scenario.py <dir>   (the dir holds the 16 kHz mono WAVs made by `say`)
+Usage: python3 gate_scenario.py <dir>   (the dir holds the 16 kHz mono WAVs made by `say`)
+Plain Python, no packages: the system python3 runs it.
 
 conversation.wav, with Vesper waiting for an answer at 0 s and 20 s (--expect 0,20):
    1 s  at the Mac, no name   "कैलकुलेटर खोलो"     -> REQUEST (just woken)
@@ -13,8 +14,7 @@ slowly and can run 5-8 s behind on a busy Mac; a shorter clip ends before its re
    7 s  TV across the room    "...whisper..."       -> ignored (too quiet)
   13 s  at the Mac            "Vesper"              -> SUMMON
 """
-import sys, wave, pathlib
-import numpy as np
+import array, math, pathlib, random, sys, wave
 
 RATE = 16_000
 NEAR, FAR, ROOM = -24.0, -46.0, -52.0  # dBFS: a voice at the Mac, a TV or person across the room, a fan
@@ -22,29 +22,38 @@ NEAR, FAR, ROOM = -24.0, -46.0, -52.0  # dBFS: a voice at the Mac, a TV or perso
 
 def load(path):
     with wave.open(str(path)) as w:
-        assert w.getframerate() == RATE and w.getnchannels() == 1, path
-        return np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float32) / 32768
+        assert w.getframerate() == RATE and w.getnchannels() == 1 and w.getsampwidth() == 2, path
+        samples = array.array("h", w.readframes(w.getnframes()))
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return [s / 32768 for s in samples]
 
 
 def at(x, dbfs):
-    voiced = x[np.abs(x) > 0.01]
-    rms = np.sqrt((voiced ** 2).mean()) if voiced.size else 1.0
-    return x * (10 ** (dbfs / 20) / rms)
+    voiced = [s for s in x if abs(s) > 0.01]
+    rms = math.sqrt(sum(s * s for s in voiced) / len(voiced)) if voiced else 1.0
+    gain = 10 ** (dbfs / 20) / rms
+    return [s * gain for s in x]
 
 
 def scene(seconds, parts):
-    rng = np.random.default_rng(7)
-    out = rng.uniform(-1, 1, int(seconds * RATE)).astype(np.float32) * (10 ** (ROOM / 20) * np.sqrt(3))
+    rng = random.Random(7)
+    hiss = 10 ** (ROOM / 20) * math.sqrt(3)  # uniform noise at ROOM dBFS
+    out = [rng.uniform(-1, 1) * hiss for _ in range(int(seconds * RATE))]
     for start, clip in parts:
         i = int(start * RATE)
-        out[i:i + clip.size] += clip[: out.size - i]
+        for j, s in enumerate(clip[: len(out) - i]):
+            out[i + j] += s
     return out
 
 
 def save(path, x):
+    samples = array.array("h", (int(max(-1.0, min(1.0, s)) * 32767) for s in x))
+    if sys.byteorder == "big":
+        samples.byteswap()
     with wave.open(str(path), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
-        w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
+        w.writeframes(samples.tobytes())
 
 
 if __name__ == "__main__":

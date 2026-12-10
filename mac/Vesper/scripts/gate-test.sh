@@ -7,7 +7,7 @@ set -euo pipefail
 cd "${0:A:h}/.."
 out=${1:-${TMPDIR:-/tmp}/vesper-gate}
 mkdir -p "$out"
-python=../../voice/.venv/bin/python
+python=/usr/bin/python3 # Plain Python: gate_scenario.py needs no packages.
 
 swift build
 ./.build/debug/Vesper --selftest | tail -3
@@ -28,7 +28,7 @@ clip name Rishi "Vesper"
 open -n -W build/Vesper.app --args --gate-test "$out/conversation.wav" "$out/conversation.txt" --expect 0,20
 open -n -W build/Vesper.app --args --gate-test "$out/wake.wav" "$out/wake.txt" --wake
 
-echo "== conversation (expect: calculator REQUEST; TV ignored twice; unnamed volume ignored, not addressed; named notes REQUEST)"
+echo "== conversation (expect: calculator REQUEST; TV ignored twice; unnamed volume at the Mac REQUEST; named notes REQUEST)"
 grep -E "gate-test: (REQUEST|SUMMON|Vesper waits)|heard:|ignored" "$out/conversation.txt" || true
 echo "== wake (expect: far 'whisper' ignored, too quiet; near 'Vesper' SUMMON)"
 grep -E "gate-test: SUMMON|wake word" "$out/wake.txt" || true
