@@ -6,7 +6,7 @@ import Foundation
 /// Claude entirely. Instructions and judgment calls never act here.
 enum Instant: Equatable, Sendable {
     case task(String)      // a project's single-task card
-    case open(String)      // "le chal": the project's page on the dashboard
+    case open(String)      // "le chal", "X ki window": the window the session runs in
     case pending
     case dashboard
     case app(String)       // "settings khol": an installed app, opened at once
@@ -33,6 +33,9 @@ enum Instant: Equatable, Sendable {
         "क्या हुआ", "क्या हाल", "स्टेटस", "अपडेट", "बताओ", "बता"
     ]
     private static let goThere = ["le chal", "le chalo", "le ja", "take me", "go to", "ले चल", "ले चलो", "ले जा"]
+    /// "Agent player ki window khol": the session's own window, not its card.
+    private static let windowWords = ["window", "windows", "editor", "devin", "vs code", "vscode", "cursor", "windsurf",
+                                      "विंडो", "डेविन", "एडिटर"]
     private static let pendingWords = [
         "pending", "kya bacha", "kya baki", "kya baaki", "kya zaroorat", "kya jarurat", "kya chahiye", "what needs me",
         "kis kis ko", "पेंडिंग", "क्या बचा", "क्या बाकी", "क्या ज़रूरत", "क्या जरूरत", "क्या चाहिए"
@@ -246,7 +249,7 @@ enum Instant: Equatable, Sendable {
         let pure = !wantsWords && core.count <= 6
 
         if let project = named.first?.name {
-            if has(goThere) { return Reading(action: .open(project), pure: pure) }
+            if has(goThere) || has(windowWords) { return Reading(action: .open(project), pure: pure) }
             if has(look) || has(pendingWords) { return Reading(action: .task(project), pure: pure) }
             return nil
         }
@@ -273,7 +276,7 @@ enum Instant: Equatable, Sendable {
     func done(_ sessionID: String?) -> String {
         switch self {
         case .task(let project): "opened \(project)'s task card (session \(sessionID ?? "?"))"
-        case .open(let project): "took them to \(project)'s page on the dashboard (session \(sessionID ?? "?"))"
+        case .open(let project): "brought \(project)'s window to the front (session \(sessionID ?? "?"))"
         case .pending: "opened the pending list"
         case .dashboard: "opened the dashboard"
         case .app(let name): "opened the \(name) app and brought it to the front"

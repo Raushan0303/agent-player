@@ -37,7 +37,9 @@ enum Reflex {
     3. Anything else: {"agent":true}. That means reading or looking at the screen, clicking, live facts \
     (weather, news, prices, what's in an app), files, settings, sending or posting anything, deleting, \
     forms, or anything you are unsure of.
-    4. Words not meant for Vesper (talking to someone else, half a sentence): {"actions":[]}
+    4. Words said to someone else (a person in the room, a call) or an unfinished sentence: {"actions":[]}. \
+    Vesper keeps those words and reads them again with whatever the user says next. In a conversation the \
+    user is talking to Vesper: words that could be a request or a question for Vesper are one.
     Never open, read or control WhatsApp or Telegram: {"say":"WhatsApp और Telegram मैं नहीं खोलता, वो आपको खुद करना होगा।"}
     """
 

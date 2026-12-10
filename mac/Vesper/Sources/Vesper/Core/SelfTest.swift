@@ -155,6 +155,18 @@ enum SelfTest {
         check(read("doubt wala khol") == .init(action: .task("doubt-platform"), pure: true)
               && read("doubt platform pe le chal") == .init(action: .open("doubt-platform"), pure: true),
               "hybrid: bare project commands skip Claude")
+        check(read("agent player ki window khol")?.action == .open("agent-player")
+              && read("मुझे agent player का Devin window खोलना है")?.action == .open("agent-player")
+              && read("doubt platform ka editor khol")?.action == .open("doubt-platform"),
+              "hybrid: 'X ki window' goes to the session's own window, not its card")
+        let names: Set<String> = ["agent-player"]
+        check(SessionWindow.matches("Assistant.swift — agent-player", names, exact: true)
+              && SessionWindow.matches("● Hearing.swift — agent-player — Devin", names, exact: true)
+              && SessionWindow.matches("agent-player", names, exact: true)
+              && !SessionWindow.matches("agent-player-old — notes.md", names, exact: true)
+              && SessionWindow.matches("agent-player (Workspace)", names, exact: false)
+              && !SessionWindow.matches("doubt-platform — README.md", names, exact: false),
+              "window: an editor title names the session's folder")
         check(read("mere ko batao doubt ka kya scene hai")?.action == .task("doubt-platform"),
               "hybrid: 'mere ko batao' asks Vesper, not the agent")
         check(["doubt platform ko bolo ki tests chala de", "isme kya hoga", "approve karo", "usko bolo deploy kare",

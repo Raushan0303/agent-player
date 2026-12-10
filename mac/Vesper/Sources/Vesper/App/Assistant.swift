@@ -82,7 +82,10 @@ final class Assistant {
     private var earlyBusy = false
     private var earlyCount = 0
     /// One word ended by a pause ("Calculator… khol"): joined to the next words if they come soon.
+    /// Words that came to nothing (one word, half a sentence, a pause mid-command), read again
+    /// with the next words: "agent player ki" + "window pe le chal".
     private var fragment: (text: String, at: TimeInterval)?
+    static let fragmentSeconds: TimeInterval = 10
     private var saidNamed = false
     private var turn = 0
     private var swallowHalt = false     // the "ruko" that already stopped a send or a reply
@@ -256,8 +259,10 @@ final class Assistant {
 
     func toggle() {
         if pushActive { cancelPush() }
-        else if state.session { goToSleep() }
-        else { begin(.manual) }
+        else if state.session {
+            Log.note("conversation: ended by the shortcut")
+            goToSleep()
+        } else { begin(.manual) }
     }
 
     func stop() {
@@ -267,6 +272,7 @@ final class Assistant {
             return
         }
         if stopCurrent() { return }
+        if state.session { Log.note("conversation: ended by the stop key") }
         if state.session { goToSleep(notice: nil) } else { rest() }
     }
 
@@ -689,7 +695,11 @@ final class Assistant {
         }
         guard update.final else { return }
         let text = update.text
-        if VoiceCommand.isSleep(text) { goToSleep(); return }
+        if VoiceCommand.isSleep(text) {
+            Log.note("conversation: ended by a sleep word")
+            goToSleep()
+            return
+        }
         if VoiceCommand.isHalt(text) {
             if let at = talkedOverAt, now - at < 8 {
                 // "ruko" said over a reply: an interrupt command. The reply has stopped; so does any work.
@@ -704,7 +714,10 @@ final class Assistant {
                 swallowHalt = false
                 return
             }
-            goToSleep()
+            // Nothing to stop: "ruk", "wait", "bas" mid-thought, or the TV. Ending the
+            // conversation here made Vesper deaf to the next command; "so ja" or "bye" ends it.
+            Log.note("conversation: a stop word with nothing to stop, still listening")
+            settle()
             return
         }
         swallowHalt = false
@@ -761,8 +774,8 @@ final class Assistant {
         guard named || (VoiceCommand.readable(text) && !(state.session && command == .question && words < 2)) else {
             // Never the words themselves: only why, so a lost turn shows up in the log.
             if VoiceCommand.readable(text) {
-                Log.note("dropped: one word, kept 4 s to join the next words")
-                fragment = (text, now)
+                Log.note("dropped: one word, kept \(Int(Self.fragmentSeconds)) s to join the next words")
+                keepFragment(text)
             } else {
                 Log.note("dropped: unreadable script (\(VoiceCommand.scriptMix(text)))")
             }
@@ -894,7 +907,8 @@ final class Assistant {
         try Task.checkCancellation()
         timing?.planned = now
         guard result.actions.contains(where: { $0.kind != nil }) || firstText(result.say) != nil else {
-            Log.note("plan: nothing to do (\(named ? "named" : "not named"), \(text.split(separator: " ").count) words)")
+            Log.note("plan: nothing to do (\(named ? "named" : "not named"), \(text.split(separator: " ").count) words), kept to join the next words")
+            keepFragment(text)
             settle()
             return
         }
@@ -1116,8 +1130,22 @@ final class Assistant {
         return sessions.max(by: newest).map(enriched)
     }
 
+    /// "Le chal", "X ki window": the window the session runs in (its editor, the Claude app or
+    /// a terminal), brought to the front. The dashboard page only when no such window is open.
     private func openTask(_ id: String) throws {
         guard let session = index.sessions[id] else { throw ServiceError.unknownProject }
+        let project = session.projectName ?? ""
+        if let outcome = SessionWindow.bringForward(project: project, cwd: session.cwd, entrypoint: session.entrypoint) {
+            switch outcome {
+            case .raised(let app): Log.note("open: the session's window in \(app)")
+            case .opened(let app): Log.note("open: the session's folder in \(app)")
+            }
+            // The window is the answer; a card over it would only cover it.
+            conversation.remember("Ye raha \(project) ka window.", ids: [id])
+            closeCard()
+            return
+        }
+        Log.note("open: no window for the session, the dashboard page")
         try dashboard.show(id: id)
         focus(NeedCard(session: session))
     }
@@ -1329,8 +1357,13 @@ final class Assistant {
         return index.projects + running + appTerms
     }
 
+    /// The last 30 words at most: side talk that goes on doesn't pile up.
+    private func keepFragment(_ text: String) {
+        fragment = (text.split(separator: " ").suffix(30).joined(separator: " "), now)
+    }
+
     private func fragmentJoined(_ words: String) -> String {
-        guard let fragment, now - fragment.at < 4 else { return words }
+        guard let fragment, now - fragment.at < Self.fragmentSeconds else { return words }
         return fragment.text + " " + words
     }
 
@@ -1397,7 +1430,8 @@ final class Assistant {
                 Log.note("reflex: needs care, the agent takes it")
                 return false
             }
-            Log.note("reflex: \(steps.isEmpty ? "nothing for Vesper" : Reflex.kinds(steps)) (\(ms))")
+            Log.note("reflex: \(steps.isEmpty ? "nothing for Vesper, kept to join the next words" : Reflex.kinds(steps)) (\(ms))")
+            if steps.isEmpty && say.isEmpty { keepFragment(text) }
             observe?("REFLEX: " + (steps.isEmpty ? "nothing" : Reflex.describe(steps)))
             timing?.brain = "reflex"
             timing?.planned = now

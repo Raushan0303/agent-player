@@ -77,7 +77,9 @@ enum Orchestrator {
     about one project means show_task, never show_pending.
     - show_pending: show the queue only for a general request across projects ("kya pending hai", \
     "kis kis ko meri zaroorat hai", "what needs me").
-    - open_task(session_id): take them to a task page on the dashboard ("le chalo", "open X").
+    - open_task(session_id): take them to the task: brings forward the window it runs in, their \
+    editor (Devin, VS Code, Cursor), the Claude app or a terminal ("le chalo", "open X", "X ki window", \
+    "X ka Devin/editor khol"). If that window isn't open, the task's page on the dashboard.
     - open_url(session_id, text): open an agent's preview, deployment or PR. Copy the exact URL from \
     this session's DETAILS links only. For "kaam ho gaya? dikha" do show_task then open_url and say \
     "ये रहा, देख लो। Approve करूँ?" If no link is available show the task and say so.
