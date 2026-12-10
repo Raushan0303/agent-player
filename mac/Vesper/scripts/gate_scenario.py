@@ -6,11 +6,12 @@ conversation.wav, with Vesper waiting for an answer at 0 s and 20 s (--expect 0,
    1 s  at the Mac, no name   "कैलकुलेटर खोलो"     -> REQUEST (just woken)
   12 s  TV across the room    a long sentence       -> ignored (too quiet)
   21 s  TV across the room    the same sentence     -> ignored (too quiet), though Vesper is waiting
-  33 s  at the Mac, no name   "वॉल्यूम कम करो"        -> ignored (not addressed: nobody asked)
+  33 s  at the Mac, no name   "वॉल्यूम कम करो"        -> REQUEST (the user's own voice, conversation open)
   40 s  at the Mac, named     "Vesper, notes kholo" -> REQUEST (named)
-wake.wav (--wake):
-   1 s  TV across the room    "...whisper..."       -> ignored (too quiet)
-   7 s  at the Mac            "Vesper"              -> SUMMON
+wake.wav (--wake): 6 s of room first and 15 s after, because the on-device recognizer warms up
+slowly and can run 5-8 s behind on a busy Mac; a shorter clip ends before its results arrive.
+   7 s  TV across the room    "...whisper..."       -> ignored (too quiet)
+  13 s  at the Mac            "Vesper"              -> SUMMON
 """
 import sys, wave, pathlib
 import numpy as np
@@ -51,5 +52,5 @@ if __name__ == "__main__":
     near1, tv, near2, named = (load(d / f"{n}.wav") for n in ("near1", "tv", "near2", "named"))
     save(d / "conversation.wav", scene(46, [(1, at(near1, NEAR)), (12, at(tv, FAR)), (21, at(tv, FAR)),
                                            (33, at(near2, NEAR)), (40, at(named, NEAR))]))
-    save(d / "wake.wav", scene(12, [(1, at(load(d / "whisper.wav"), FAR)), (7, at(load(d / "name.wav"), NEAR))]))
+    save(d / "wake.wav", scene(30, [(7, at(load(d / "whisper.wav"), FAR)), (13, at(load(d / "name.wav"), NEAR))]))
     print("scenarios written to", d)

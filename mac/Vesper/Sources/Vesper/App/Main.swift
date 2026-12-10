@@ -159,14 +159,6 @@ struct VesperMain {
             Task { @MainActor in exit(await CardDemo.ui(into: folder) ? EXIT_SUCCESS : EXIT_FAILURE) }
             application.run()
         }
-        if CommandLine.arguments.contains("--call-test") {
-            // `open -n Vesper.app --args --call-test` against a server started with
-            // VESPER_VOICE_SELFTEST=1: the call connects, Vesper speaks once (muted), an action arrives.
-            let application = NSApplication.shared
-            application.setActivationPolicy(.accessory)
-            Task { @MainActor in exit(await CallTest.run() ? EXIT_SUCCESS : EXIT_FAILURE) }
-            application.run()
-        }
         if let index = CommandLine.arguments.firstIndex(of: "--snapshot-orb"), index + 1 < CommandLine.arguments.count {
             exit(OrbSnapshot.write(to: CommandLine.arguments[index + 1]) ? EXIT_SUCCESS : EXIT_FAILURE)
         }

@@ -25,15 +25,6 @@ final class Assistant {
     private lazy var speaker = Speaker(credentials: credentials)
     private let keys = HotKeys()
     private let dashboard = Dashboard()
-    private let voiceServer = VoiceServer()
-    private let call = VoiceCall()
-    // A conversation on the Pipecat call (agent-player/voice). The app hears the
-    // first sentence itself while the call connects, then hands the mic over.
-    private var calling = false
-    private var callReady = false
-    private var handedOver = false
-    private var firstWords: String?
-    private var botTalking = false
     /// The words Vesper is saying now.
     private var replying: String?
     /// The reply, paused because the user started talking over it (see `talkedOver`).
@@ -41,8 +32,6 @@ final class Assistant {
     private var pausedWait: Task<Void, Never>?
     /// When the user's own words last cut a reply short: a "ruko" then is meant for everything.
     private var talkedOverAt: TimeInterval?
-    private var callIdle: Task<Void, Never>?
-    private var thinkingTimeout: Task<Void, Never>?
     private var feed: Task<Void, Never>?
     private var work: Task<Void, Never>?
     private var hideNotice: Task<Void, Never>?
@@ -59,7 +48,6 @@ final class Assistant {
     private var sent: [String: [SentMessage]] = [:]
     private var indexUpdated: TimeInterval = -.infinity
     private var refreshing: Task<Void, Never>?
-    private var connecting: Task<Void, Never>?
     private var batch = BriefingBatcher()
     private var index = SessionIndex()
     // The conversation, saved on this Mac so a restart within the hour keeps the thread.
@@ -151,8 +139,6 @@ final class Assistant {
         _ = keys.install() // ⌃⌥Space, a quiet backup. Voice is the primary way in.
         keys.installDoubleOption() // ⌥ ⌥ opens Vesper.
         dashboard.onError = { [weak self] in self?.showAnswer($0) }
-        call.onEvent = { [weak self] in self?.callEvent($0) }
-        if Self.callsEnabled { voiceServer.start() }
 
         input.onSummon = { [weak self] in self?.summoned($0) }
         BargeIn.shared.onTalk { [weak self] in self?.summoned(.bargeIn($0)) }
@@ -187,10 +173,7 @@ final class Assistant {
         input.stop()
         input.closeSpare()
         speaker.stop()
-        call.stop()
-        voiceServer.stop()
         refreshing?.cancel()
-        connecting?.cancel()
         Task { await WarmClaude.shared.stop() }
         Task { await Reflex.brain.stop() }
         Task { await Reflex.early.stop() }
@@ -246,10 +229,6 @@ final class Assistant {
         brain = Brain.Configuration()
         activateBrain()
         if !spoken { interrupt(keepSend: true) }
-        if calling && activeBrain != .api {
-            endCall()
-            resumeConversation()
-        }
         if spoken {
             let reply = brain.selection.missingKey ? "API key नहीं है, Max पे हूँ।"
                 : activeBrain == .api ? "ठीक है, API पे हूँ।" : "ठीक है, Max पे हूँ।"
@@ -269,7 +248,6 @@ final class Assistant {
         state.quiet.toggle()
         UserDefaults.standard.set(!state.quiet, forKey: "speakAloud")
         guard state.quiet, state.phase == .speaking else { return }
-        if calling { call.say("interrupt", [:]) }
         interrupt(keepSend: true)
         settle()
     }
@@ -283,7 +261,6 @@ final class Assistant {
     }
 
     func stop() {
-        if calling { call.say("interrupt", [:]) }
         if pushActive {
             cancelPendingSend()
             cancelPush()
@@ -307,22 +284,15 @@ final class Assistant {
     private func fn(_ event: FnHold.Event) {
         switch event {
         case .press(let time):
-            if calling {
-                call.say("interrupt", [:])
-                firstWords = nil
-                interrupt(keepSend: true)
-                phase(.listening)
-            } else {
-                interrupt(keepSend: true)
-                instant.reset()
-                instantDone = nil
-                pushActive = true
-                turnSource = .push(time)
-                phase(.listening)
-                overlay.present()
-                input.listen(.push(time), credential: credentials.deepgram, projects: vocabulary)
-                prefetch()
-            }
+            interrupt(keepSend: true)
+            instant.reset()
+            instantDone = nil
+            pushActive = true
+            turnSource = .push(time)
+            phase(.listening)
+            overlay.present()
+            input.listen(.push(time), credential: credentials.deepgram, projects: vocabulary)
+            prefetch()
             let defaults = UserDefaults.standard
             if !defaults.bool(forKey: "fnTipShown"),
                let usage = defaults.persistentDomain(forName: "com.apple.HIToolbox")?["AppleFnUsageType"],
@@ -349,7 +319,7 @@ final class Assistant {
     }
 
     private func resumeConversation() {
-        guard state.session, !calling else { return }
+        guard state.session else { return }
         input.listen(.manual, credential: credentials.deepgram, projects: vocabulary,
                      continuous: true, resuming: true)
         input.expect()
@@ -370,7 +340,6 @@ final class Assistant {
         input.listen(source, credential: credentials.deepgram, projects: vocabulary, continuous: true)
         input.expect() // Just woken: the first words need no name.
         prefetch()
-        connectIfReady()
         switch source {
         case .wake, .manual: askIfWaiting()
         default: break
@@ -454,21 +423,6 @@ final class Assistant {
         return task
     }
 
-    /// The Pipecat voice call (WebRTC in a web view) only when asked for with VESPER_VOICE_CALL=1.
-    /// The user wants conversations on Vesper's own loop (Deepgram over a WebSocket): with an API
-    /// key in .env the call used to take over every conversation by itself.
-    nonisolated static var callsEnabled: Bool { Secrets.settings()["VESPER_VOICE_CALL"] == "1" }
-
-    private func connectIfReady() {
-        guard Self.callsEnabled, state.session, !pushActive, !calling, activeBrain == .api else { return }
-        connecting?.cancel()
-        connecting = Task { [weak self] in
-            guard let self, await voiceServer.check(), voiceServer.ready, !Task.isCancelled,
-                  activeBrain == .api, state.session, !calling, !pushActive, state.phase == .listening else { return }
-            startCall()
-        }
-    }
-
     private func goToSleep(notice text: String? = "Sleeping. Say “Vesper” when you need me.", keepCard: Bool = false) {
         interrupt()
         if keepCard, state.card != nil {
@@ -479,7 +433,6 @@ final class Assistant {
     }
 
     private func finishSession() {
-        if calling { endCall() }
         guard state.session else { return }
         sessionEnded = now
         state.session = false
@@ -507,7 +460,6 @@ final class Assistant {
         pausedWait?.cancel()
         work?.cancel()
         work = nil
-        connecting?.cancel()
         said = nil
         timing = nil
         releasedAt = nil
@@ -539,14 +491,14 @@ final class Assistant {
 
     // MARK: Talking over Vesper (barge-in)
 
-    /// The user started talking while Vesper speaks, as in a real conversation (and as Pipecat
-    /// does it): the sound pauses at once and Vesper listens. Their words end the reply and become
+    /// The user started talking while Vesper speaks, as in a real conversation: the sound
+    /// pauses at once and Vesper listens. Their words end the reply and become
     /// the next turn; a cough, a "hmm" or nothing at all lets the reply go on. Work running in the
     /// background is not touched: only "ruko"/"stop" stops that.
     private func talkedOver(at onset: TimeInterval) {
-        guard !calling, !pushActive, paused == nil, state.phase == .speaking, let words = replying else {
+        guard !pushActive, paused == nil, state.phase == .speaking, let words = replying else {
             // Words over a reply that has already ended: a mute left behind must not swallow them.
-            if !calling, paused == nil, state.phase == .listening, input.isMuted {
+            if paused == nil, state.phase == .listening, input.isMuted {
                 Log.note("barge-in: the reply had ended, listening again")
                 input.unmute()
             }
@@ -609,7 +561,7 @@ final class Assistant {
         if why == "no words" { BargeIn.shared.falseAlarm() }
         Log.note("barge-in: \(why), the reply goes on")
         phase(.speaking)
-        if state.session && input.conversing && !calling { input.mute(during: held.words) }
+        if state.session && input.conversing { input.mute(during: held.words) }
         speaker.resume()
     }
 
@@ -720,7 +672,6 @@ final class Assistant {
             startTurn(words, named: true, released: releasedAt, push: true)
             return
         }
-        if calling { firstSentence(update); return }
         if state.session && input.conversing { heard(update); return }
         guard state.phase == .listening, update.final else { return }
         finishSession()
@@ -751,7 +702,6 @@ final class Assistant {
             }
             if swallowHalt || stopCurrent() {
                 swallowHalt = false
-                if calling { phase(.listening) }
                 return
             }
             goToSleep()
@@ -765,7 +715,7 @@ final class Assistant {
             named = named || saidNamed
         }
         let lastVoice = input.lastSpeech
-        let endpoint = !calling && lastVoice > 0 && now - lastVoice < 5 ? lastVoice : nil
+        let endpoint = lastVoice > 0 && now - lastVoice < 5 ? lastVoice : nil
         startTurn(words, named: named, released: releasedAt ?? endpoint)
     }
 
@@ -1049,12 +999,6 @@ final class Assistant {
             return
         }
         if timing?.brain == "local" { remember("assistant", words) }
-        if calling {
-            call.say("speak", ["text": words])
-            expectAnswer()
-            fadeCard()
-            return
-        }
         linger?.cancel()
         state.lingering = false
         overlay.present()
@@ -1081,13 +1025,12 @@ final class Assistant {
             return
         }
         if state.session {
-            if !calling { input.unmute() }
+            input.unmute()
             // Vesper just answered or acted: a reply in the next few seconds needs no name.
             input.expect()
-            phase(botTalking ? .speaking : .listening)
+            phase(.listening)
             overlay.present()
             fadeCard()
-            connectIfReady()
             return
         }
         if state.hint.isEmpty { overlay.hide() }
@@ -1302,7 +1245,6 @@ final class Assistant {
         case .cancel:
             cancelPendingSend()
             if !pushActive && work == nil {
-                if calling { call.say("interrupt", [:]) }
                 speaker.stop()
                 settle()
             }
@@ -1615,115 +1557,6 @@ final class Assistant {
         notice("WhatsApp ya Telegram saamne aaya, isliye computer ka kaam rok diya.")
     }
 
-    // MARK: The voice call
-
-    private func startCall() {
-        Log.note("conversation on the voice call")
-        calling = true
-        callReady = false
-        handedOver = false
-        firstWords = nil
-        botTalking = false
-        call.start(mic: false)
-        restartCallIdle()
-    }
-
-    private func endCall() {
-        Log.note("voice call over")
-        calling = false
-        callReady = false
-        botTalking = false
-        callIdle?.cancel()
-        thinkingTimeout?.cancel()
-        call.stop()
-    }
-
-    /// Before the call is up the app hears the first sentence ("Vesper, kya pending
-    /// hai") itself. Nothing is shown: the user asked for no words on screen.
-    private func firstSentence(_ update: Transcript) {
-        guard update.final, !handedOver else { return }
-        if VoiceCommand.isSleep(update.text) { goToSleep(); return }
-        firstWords = [firstWords, update.text].compactMap { $0 }.joined(separator: " ")
-        Log.note("first sentence heard before the call was up")
-        handOver()
-    }
-
-    /// The call takes the mic once it is ready and no sentence is half said.
-    private func handOver() {
-        guard calling, callReady, !handedOver, !input.midSentence else { return }
-        handedOver = true
-        input.stop()
-        call.mic(true)
-        if let words = firstWords {
-            heard(Transcript(text: words, final: true, named: true))
-        } else {
-            phase(.listening)
-        }
-        firstWords = nil
-        Log.note("mic handed to the voice call")
-    }
-
-    private func callEvent(_ event: VoiceCall.Event) {
-        guard calling else { return }
-        switch event {
-        case .ready:
-            Log.note("voice call ready")
-            callReady = true
-            handOver()
-        case .userSpeaking(let speaking):
-            restartCallIdle()
-            if speaking {
-                if botTalking || work != nil || state.card?.sending != nil { swallowHalt = true }
-                prefetch()
-                interrupt()
-                phase(.listening)
-            } else if !botTalking {
-                releasedAt = now
-                phase(.thinking)
-                expectAnswer()
-            }
-        case .botSpeaking(let speaking):
-            botTalking = speaking
-            thinkingTimeout?.cancel()
-            if speaking { firstAudio() }
-            if work == nil { phase(speaking ? .speaking : .listening) }
-        case .heard(let text, _):
-            restartCallIdle()
-            interim(text)
-            if VoiceCommand.isHalt(text) { call.say("interrupt", [:]); cancelPendingSend() }
-        case .action(let data):
-            if data["action"] == "turn", let text = firstText(data["text"]) {
-                heard(Transcript(text: WakeWord.removingName(text), final: true, named: WakeWord.matches(text)))
-            } else if data["action"] == "show_pending" {
-                showQueue()
-            }
-        case .ended(let problem):
-            endCall()
-            guard state.session else { return }
-            goToSleep(notice: problem ?? "Sleeping. Say “Vesper” when you need me.")
-        }
-    }
-
-    /// The orb says "Thinking" only while an answer is on its way.
-    private func expectAnswer() {
-        thinkingTimeout?.cancel()
-        thinkingTimeout = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(8)) } catch { return }
-            guard let self, calling, state.phase == .thinking else { return }
-            if work == nil { phase(.listening) }
-        }
-    }
-
-    /// Five quiet minutes end the call, as they end the app's own conversation.
-    private func restartCallIdle() {
-        callIdle?.cancel()
-        callIdle = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(300)) } catch { return }
-            guard let self, calling else { return }
-            goToSleep(notice: VoiceIssue.idle.message)
-        }
-    }
-
     // MARK: Follow-ups, failures, status
 
     /// Keep listening a while so a follow-up needs no wake word, then fade away.
@@ -1791,7 +1624,7 @@ final class Assistant {
 
     /// Picked from the menu: one line in the new voice, so they hear it straight away.
     func previewVoice() {
-        guard state.phase == .idle, !calling else { return }
+        guard state.phase == .idle else { return }
         respond("ठीक है, अब मैं इस आवाज़ में बोलूँगा।", force: true)
     }
 
