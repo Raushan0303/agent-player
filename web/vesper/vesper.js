@@ -899,7 +899,8 @@ $('#composer').addEventListener('submit', (ev) => {
   }
 });
 function closeMenus(restore = false) {
-  for (const trigger of document.querySelectorAll('[aria-expanded="true"]')) {
+  // Only menu triggers (they name their menu in aria-controls); the agents view's helper toggles also use aria-expanded.
+  for (const trigger of document.querySelectorAll('[aria-controls][aria-expanded="true"]')) {
     trigger.setAttribute('aria-expanded', 'false');
     $('#' + trigger.getAttribute('aria-controls')).hidden = true;
     if (restore) trigger.focus();
@@ -987,7 +988,7 @@ document.addEventListener('click', (ev) => {
 document.addEventListener('keydown', (ev) => {
   if ($('dialog[open]')) return;
   if (ev.key === 'Escape') {
-    if ($('[aria-expanded="true"]')) closeMenus(true);
+    if ($('[aria-controls][aria-expanded="true"]')) closeMenus(true);
     else if (recognition) stopDictation();
     else if (utterance) stopReading();
     else if (state.sid) location.hash = state.previous;

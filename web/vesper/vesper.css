@@ -769,3 +769,100 @@ body[data-view=board] { --gutter: clamp(24px, 4.4vw, 88px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* All agents (#/agents): one card per session's lead agent with what it is doing now, its state,
+   and what it is waiting on; its helpers are listed underneath. Rendered by renderAgents() in vesper.js. */
+.ros-sum { margin: -8px 0 18px; font-size: .9em; color: var(--muted); }
+.ros-sum b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ros { display: grid; gap: 12px; }
+.ros-card { padding: 18px 20px 16px; border-radius: 24px; background: #33233e9e; border: 1px solid #fff7ee21; }
+.ros-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ros-head > .dot { margin-inline: 2px 1px; }
+.ros-title { flex: 1; min-width: 0; font-size: 1.02em; font-weight: 600; letter-spacing: -.015em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ros-title:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+.ros-head .tag { font-size: .76em; }
+.ros-meta { margin: 3px 0 0 20px; font-size: .8em; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ros-lines { display: grid; gap: 8px; margin-top: 14px; }
+.ros-lines:empty { display: none; }
+.ros-line { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 12px; align-items: baseline; font-size: .9em; line-height: 1.45; }
+.ros-k { font-size: .84em; font-weight: 500; color: var(--muted); }
+.ros-v { min-width: 0; overflow-wrap: anywhere; }
+.ros-t { font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* What it is waiting on is the line to read first; its colour says on whom. */
+.ros-line--wait { --c: var(--stuck); margin-inline: -12px; padding: 9px 12px; border-radius: 14px; background: #ffffff0d; border: 1px solid #fff7ee1a; }
+.ros-line--wait.on-you { --c: var(--needs); background: #ffd19817; border-color: #ffd1984d; }
+.ros-line--wait.on-agents { --c: var(--working); }
+.ros-line--wait.on-command { --c: var(--done); }
+.ros-on { display: inline-block; margin-right: 8px; padding: 1px 9px; border-radius: 99px; font-size: .82em; font-weight: 650; color: var(--plum); background: var(--c); }
+.ros-deps { display: flex; flex-wrap: wrap; gap: 6px; }
+.ros-dep { padding: 2px 10px; border-radius: 99px; font-size: .92em; background: #ffffff0f; border: 1px solid #fff7ee24; }
+.ros-dep i { font-style: normal; color: var(--muted); }
+.ros-dep.is-blocked { border-color: #ffa6ae80; }
+.ros-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.ros-actions > a, .ros-actions > button {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 34px; padding: 6px 14px;
+  border-radius: 99px; font-size: .84em; font-weight: 500; background: #ffffff14; border: 1px solid #fff7ee33;
+}
+.ros-actions > a:hover, .ros-actions > button:hover { background: #ffffff26; }
+.ros-actions .icon { width: 1.05em; height: 1.05em; }
+.ros-actions > .ros-primary { color: var(--plum); background: var(--cream); border-color: var(--cream); }
+.ros-actions > .ros-primary:hover { background: #fff; }
+.ros-actions > .ros-opt { display: inline-block; max-width: min(100%, 300px); line-height: 20px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ros-team {
+  display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 14px; padding: 12px 2px 0;
+  border-top: 1px solid #fff7ee17; font-size: .84em; color: var(--muted); text-align: left;
+}
+.ros-team:hover { color: var(--ink); }
+.ros-team .icon { width: 1.1em; height: 1.1em; }
+.ros-team .icon:last-child { margin-left: auto; transition: transform .3s var(--ease); }
+.ros-team[aria-expanded=true] .icon:last-child { transform: rotate(180deg); }
+.ros-subs { list-style: none; display: grid; gap: 4px; margin-top: 8px; padding: 0; }
+.ros-sub { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 9px 12px; border-radius: 14px; background: #ffffff0a; }
+.ros-sub > .dot { margin-top: .6em; }
+.ros-sub__body { min-width: 0; font-size: .9em; }
+.ros-sub__body b { display: block; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ros-sub__body small { display: block; margin-top: 2px; font-size: .88em; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ros-sub__body .ros-sub__wait { color: #ffd9a8; }
+.ros-sub__state { padding-top: 2px; font-size: .78em; color: var(--muted); white-space: nowrap; }
+.ros-more { padding: 4px 12px; font-size: .8em; color: var(--muted); }
+.ros-runs { margin-top: 12px; }
+.ros-runs__h { display: flex; align-items: center; gap: 8px; font-size: .92em; font-weight: 600; }
+.ros-runs__h b { padding: 0 8px; border-radius: 99px; font-size: .86em; background: var(--chip); font-variant-numeric: tabular-nums; }
+.ros-stop { align-self: center; padding: 5px 12px; border-radius: 99px; font-size: .8em; font-weight: 500; color: var(--stuck); border: 1px solid #ffa6ae66; }
+.ros-stop:hover { background: #ffa6ae1f; }
+
+@media (min-width: 821px) {
+  .ros-card {
+    background: var(--glass-dark); box-shadow: var(--glass-hi), var(--glass-shadow);
+    backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  }
+  /* Needs you: the same warm glass as the board's cards. */
+  .ros-card--needs {
+    border-color: #ffd7a661;
+    background: linear-gradient(162deg, #ffd9a83d 0%, #ffffff1f 28%, #ffffff0f 60%, #ffc98a21 100%), #3a28480f;
+    box-shadow: inset 0 1px 0 #ffeacc99, inset 0 0 26px #ffd09814, 0 24px 52px -26px #b8641acc;
+  }
+  .ros-actions > a, .ros-actions > button:not(.ros-primary) { box-shadow: inset 0 1px 0 #ffffff24; }
+}
+
+@media (max-width: 820px) {
+  .ros-sum { margin: 0 0 14px; color: var(--dim); }
+  .ros { gap: 10px; }
+  .ros-card { padding: 16px 16px 14px; background: var(--card); border-color: rgba(255, 255, 255, .9); box-shadow: var(--shadow); backdrop-filter: blur(18px); }
+  .ros-card--needs { background: #fffaf2; }
+  .ros-head .tag { background: var(--s); color: var(--ink-2); }
+  .ros-meta, .ros-k, .ros-t, .ros-dep i, .ros-team, .ros-sub__state, .ros-more, .ros-sub__body small { color: var(--dim); }
+  .ros-line { grid-template-columns: 1fr; gap: 2px; }
+  .ros-line--wait { margin-inline: -8px; padding: 9px 10px; background: var(--surface-2); border: 0; border-left: 3px solid var(--c); }
+  .ros-line--wait.on-you { background: var(--needs-soft); }
+  .ros-on { color: var(--ink); background: #fff; box-shadow: inset 0 0 0 1px var(--line-2); }
+  .ros-dep { background: var(--surface-2); border-color: var(--line-2); }
+  .ros-actions > a, .ros-actions > button { background: var(--surface-2); border-color: var(--line-2); }
+  .ros-actions > .ros-primary { color: #fff; background: var(--ink); border-color: var(--ink); }
+  .ros-team { border-top-color: var(--line-2); }
+  .ros-team:hover { color: var(--ink); }
+  .ros-sub { background: var(--surface-2); }
+  .ros-sub__body .ros-sub__wait { color: #9a5a00; }
+  .ros-runs__h b { background: var(--surface-2); }
+  .ros-stop { color: #b3263a; border-color: #ef5a6f66; }
+}
