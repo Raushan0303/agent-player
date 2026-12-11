@@ -628,6 +628,13 @@ def test_notification():
     return dict(ok=True)
 
 
+@app.get("/api/agents")
+def agent_roster():
+    """Every agent in one list: what it's doing now, its state, and what it's waiting on (see roster.py)."""
+    from . import roster
+    return roster.build(store, runner, missions)
+
+
 @app.get("/")
 def index():
     return FileResponse(WEB / "vesper" / "index.html")

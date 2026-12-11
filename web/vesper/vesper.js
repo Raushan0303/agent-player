@@ -103,18 +103,127 @@ function renderSide(all) {
     </a>`).join(''));
 }
 
+// All agents: one place for every agent (each session's lead and its helpers) showing what it
+// is doing now, its state, and what it is waiting on. The roster comes from /api/agents.
+const AGENT_STATE = { needs: 'Needs you', working: 'Working', waiting: 'Waiting', quiet: 'Quiet', done: 'To review', stuck: 'Stopped', idle: 'Idle', stopped: 'Stopped' };
+const STATE_COL = { needs: 'needs', working: 'working', waiting: 'working', quiet: 'stuck', done: 'done', stuck: 'stuck', idle: 'stuck', stopped: 'stuck' };
+const WAIT_ON = { you: 'You', agents: 'Agents', command: 'Command', unknown: 'Unclear' };
+const RUN_KIND = { task: 'New task', reply: 'Reply', mission: 'Mission step', repomap: 'Repo map' };
+const roster = { data: null, at: 0, loading: false, timer: 0, opened: new Set(), closed: new Set() };
+const span = (t) => {
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  return s < 60 ? `${Math.max(1, Math.round(s))}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`;
+};
+async function loadRoster() {
+  if (roster.loading) return;
+  roster.loading = true;
+  try {
+    roster.data = await api('/api/agents');
+    roster.at = Date.now();
+  } catch { /* keep the last roster; the summaries still render */ }
+  finally { roster.loading = false; }
+  if (state.view === 'agents') schedule();
+}
+// Live updates arrive many times a second; refetch at most every 3 s, and only on this view.
+function wantRoster() {
+  if (state.view !== 'agents' || roster.timer) return;
+  roster.timer = setTimeout(() => { roster.timer = 0; loadRoster(); }, Math.max(0, roster.at + 3000 - Date.now()));
+}
+function waitLine(w, extra = '') {
+  if (!w) return '';
+  const on = w.on || 'unknown';
+  return `<div class="ros-line ros-line--wait on-${esc(on)}"><span class="ros-k">Waiting on</span>
+    <span class="ros-v"><b class="ros-on">${esc(WAIT_ON[on] || on)}</b>${esc(w.text || '')}${w.since ? ` <i class="ros-t">· ${span(w.since)}</i>` : ''}${extra}</span></div>`;
+}
+function nowLine(doing, since) {
+  return doing ? `<div class="ros-line"><span class="ros-k">Now</span><span class="ros-v">${esc(doing)}${since ? ` <i class="ros-t">· ${span(since)}</i>` : ''}</span></div>` : '';
+}
+function rosterActions(r) {
+  const w = r.waiting || {};
+  const open = `<a href="${sessionLink(r.sid)}">Open ${icon('forward')}</a>`;
+  if (w.on === 'you' && ['permission', 'question', 'plan'].includes(w.kind)) {
+    return `<button type="button" class="ros-primary" data-focus-sid="${esc(r.sid)}">Answer in Devin</button>${open}`;
+  }
+  if (w.on === 'you' && w.kind === 'reply') {
+    const opts = (w.options || []).slice(0, 3).map((o) =>
+      `<button type="button" class="ros-opt" data-draft="${esc(o)}" data-sid="${esc(r.sid)}" title="Draft this reply: ${esc(o)}">${esc(clip(String(o), 48))}</button>`).join('');
+    return `${opts}<a class="ros-primary" href="${sessionLink(r.sid)}">Reply ${icon('forward')}</a>`;
+  }
+  if (w.on === 'you' && w.kind === 'review') {
+    return `<a class="ros-primary" href="${sessionLink(r.sid)}">Review ${icon('forward')}</a><button type="button" data-mark="${esc(r.sid)}">Mark reviewed</button>`;
+  }
+  return `${open}${r.cwd ? `<button type="button" data-focus-sid="${esc(r.sid)}">Open in Devin</button>` : ''}`;
+}
+function subRow(a) {
+  const col = STATE_COL[a.state] || 'stuck';
+  const live = ['working', 'waiting', 'quiet'].includes(a.state);
+  const what = live ? (a.doing ? `${a.doing}${a.since ? ` · ${span(a.since)}` : ''}` : '') : (a.result || a.said || '');
+  return `<li class="ros-sub">
+    <i class="dot st-${col}${a.state === 'working' ? ' pulse' : ''}" aria-hidden="true"></i>
+    <div class="ros-sub__body"><b>${esc(a.name)}</b>${what ? `<small>${esc(what)}</small>` : ''}
+      ${a.waiting ? `<small class="ros-sub__wait">Waiting on ${esc(a.waiting.text)}</small>` : ''}</div>
+    <span class="ros-sub__state">${esc(AGENT_STATE[a.state] || a.state)}${a.background ? ' · bg' : ''}</span>
+  </li>`;
+}
+function rosterCard(it, r) {
+  if (!r) {  // not in the roster yet (older than 72 h or still loading): the summary is enough
+    return `<article class="ros-card"><header class="ros-head"><i class="dot st-${it.col}"></i>
+      <a class="ros-title" href="${sessionLink(it.s.id)}">${esc(task(it))}</a><span class="tag st-${it.col}">${LABEL[it.col]}</span></header>
+      <div class="ros-meta">${esc(project(it.s))}${it.t ? ' · ' + ago(it.t) : ''}</div></article>`;
+  }
+  const col = STATE_COL[r.state] || it.col;
+  const name = it.b.task || r.name || task(it);
+  const meta = [project(it.s), r.updatedAt ? ago(r.updatedAt) : '', r.cost ? money(r.cost) : '', r.ctx ? `context ${r.ctx}%` : ''].filter(Boolean).join(' · ');
+  const deps = (r.deps || []).filter((d) => !(r.waiting?.on === 'you' && d.on === 'you'));
+  const fallback = !r.doing && !r.waiting ? (it.b.headline || r.headline || r.said) : '';
+  const team = r.agents || [];
+  const expanded = roster.opened.has(r.sid) || (r.team.running > 0 && !roster.closed.has(r.sid));
+  const teamBits = [`${r.team.total} helper${r.team.total === 1 ? '' : 's'}`, r.team.running && `${r.team.running} running`].filter(Boolean).join(' · ');
+  return `<article class="ros-card ros-card--${esc(r.state)}">
+    <header class="ros-head"><i class="dot st-${col}${r.state === 'working' ? ' pulse' : ''}" aria-hidden="true"></i>
+      <a class="ros-title" href="${sessionLink(r.sid)}">${esc(name)}</a>
+      <span class="tag st-${col}">${esc(AGENT_STATE[r.state] || r.state)}</span></header>
+    <div class="ros-meta">${esc(meta)}</div>
+    <div class="ros-lines">${nowLine(r.doing, r.since)}${waitLine(r.waiting)}
+      ${fallback ? `<div class="ros-line"><span class="ros-k">Last</span><span class="ros-v">${esc(clip(fallback, 160))}</span></div>` : ''}
+      ${deps.length ? `<div class="ros-line"><span class="ros-k">Depends on</span><span class="ros-v ros-deps">${deps.map((d) =>
+        `<span class="ros-dep is-${esc(d.state || 'waiting')}">${esc(clip(d.what || '', 60))}${d.on ? ` <i>· ${esc(OWNERS[d.on] || d.on)}</i>` : ''}</span>`).join('')}</span></div>` : ''}
+    </div>
+    <div class="ros-actions">${rosterActions(r)}</div>
+    ${team.length ? `<button type="button" class="ros-team" data-team="${esc(r.sid)}" aria-expanded="${expanded}">${icon('group')}${esc(teamBits)}${icon('down')}</button>
+      ${expanded ? `<ul class="ros-subs">${team.map(subRow).join('')}${r.team.hidden ? `<li class="ros-more">${r.team.hidden} earlier helpers finished</li>` : ''}</ul>` : ''}` : ''}
+  </article>`;
+}
 function renderAgents(all) {
   const list = state.filter === 'all' ? all : all.filter((it) => it.col === state.filter);
   const filters = Object.entries({ all: 'All', ...LABEL }).map(([k, name]) =>
     `<a href="#/agents${k === 'all' ? '' : '?' + k}" ${current(state.filter === k)}>${name}</a>`).join('');
+  const recs = new Map((roster.data?.items || []).map((r) => [r.sid, r]));
+  const runs = roster.data?.runs || [];
+  // One line that answers "where do things stand" across every agent, helpers included.
+  let live = 0, you = 0, onAgents = 0, quiet = 0;
+  for (const it of all) {
+    const r = recs.get(it.s.id);
+    if (!r) continue;
+    if (['working', 'waiting', 'quiet'].includes(r.state)) live++;
+    if (r.state === 'needs') you++;
+    if (r.waiting?.on === 'agents') onAgents++;
+    if (r.state === 'quiet') quiet++;
+    for (const a of r.agents || []) if (['working', 'waiting', 'quiet'].includes(a.state)) live++;
+  }
+  live += runs.length;
+  const sum = [`<b>${live}</b> ${live === 1 ? 'agent' : 'agents'} running`, you && `<b>${you}</b> waiting on you`,
+    onAgents && `<b>${onAgents}</b> waiting on other agents`, quiet && `<b>${quiet}</b> gone quiet`].filter(Boolean).join(' · ');
+  const showRuns = runs.length && (state.filter === 'all' || state.filter === 'working');
   paint($('#view-agents'), `
     <nav class="filters" aria-label="Filter agents">${filters}</nav>
-    <div class="agents">${list.map((it) => `
-      <a class="agent" href="${sessionLink(it.s.id)}">
-        <i class="dot st-${it.col}"></i>
-        <div><b>${esc(task(it))}</b><small>${esc(project(it.s))}${it.t ? ' · ' + ago(it.t) : ''}</small></div>
-        <span class="status">${LABEL[it.col]}</span>${icon('forward')}
-      </a>`).join('') || '<p class="empty">No agents in this view.</p>'}</div>`);
+    ${roster.data ? `<p class="ros-sum">${sum}</p>` : ''}
+    <div class="ros">${list.map((it) => rosterCard(it, recs.get(it.s.id))).join('') || '<p class="empty">No agents in this view.</p>'}</div>
+    ${showRuns ? `<section class="ros-card ros-runs"><h2 class="ros-runs__h">Started from Vesper <b>${runs.length}</b></h2><ul class="ros-subs">${runs.map((x) => `
+      <li class="ros-sub"><i class="dot st-working pulse" aria-hidden="true"></i>
+        <div class="ros-sub__body">${x.sid ? `<a href="${sessionLink(x.sid)}"><b>${esc(x.name)}</b></a>` : `<b>${esc(x.name)}</b>`}
+          <small>${esc([RUN_KIND[x.kind] || x.kind, x.project, x.doing].filter(Boolean).join(' · '))} · ${span(x.since || x.startedAt)}</small></div>
+        <button type="button" class="ros-stop" data-stop="${esc(x.runId)}">Stop</button></li>`).join('')}</ul></section>` : ''}`);
 }
 
 // Daily brief and chat
@@ -807,6 +916,7 @@ async function refresh() {
   stopReading();
   if (state.sid) return loadSession(true);
   if (state.offline || state.view === 'agents' || state.view === 'board') await loadSummaries();
+  if (state.view === 'agents') await loadRoster();
   if (state.view === 'ask') dailyBrief(true);
 }
 
@@ -830,6 +940,31 @@ document.addEventListener('click', (ev) => {
     location.hash = sessionLink(pick.dataset.sid);
   }
   if (on('[data-focus]')) focusEditor(state.sid);
+  if (on('[data-focus-sid]')) focusEditor(on('[data-focus-sid]').dataset.focusSid);
+  if (on('[data-team]')) {
+    const sid = on('[data-team]').dataset.team;
+    const open = on('[data-team]').getAttribute('aria-expanded') === 'true';
+    (open ? roster.closed : roster.opened).add(sid);
+    (open ? roster.opened : roster.closed).delete(sid);
+    schedule();
+  }
+  if (on('[data-mark]')) {
+    const sid = on('[data-mark]').dataset.mark;
+    post(sessionPath(sid) + '/reviewed').then(() => {
+      const s = state.sessions.get(sid);
+      if (s?.brief) s.brief.reviewed = true;
+      toast('Marked as reviewed.');
+      loadRoster();
+    }).catch(() => toast('I couldn’t mark this session as reviewed.'));
+  }
+  if (on('[data-stop]')) {
+    const button = on('[data-stop]');
+    button.disabled = true;
+    post('/api/runs/' + encodeURIComponent(button.dataset.stop) + '/stop').then((r) => {
+      toast(r.stopped ? 'Stopped.' : 'It had already finished.');
+      loadRoster();
+    }).catch(() => { button.disabled = false; toast('I couldn’t stop that agent.'); });
+  }
   if (on('[data-reviewed]')) markReviewed();
   if (on('[data-new]')) newTask();
   if (on('[data-refresh]')) refresh();
@@ -1021,6 +1156,7 @@ function route() {
     paint($('#heading'), view === 'agents' ? 'All agents' : view === 'board'
       ? '<nav class="seg" aria-label="Views"><a href="#/" aria-current="page">Tasks</a><a href="#/ask">Chat</a></nav>' : '');
   }
+  if (view === 'agents') loadRoster();
   renderView();
   updateControls();
   if (tab === 'needs' && mobile.matches) $('#queue')?.scrollIntoView();
@@ -1045,6 +1181,7 @@ function updateSessions(data) {
     refreshTimer = setTimeout(() => loadSession(), delay);
   }
   state.offline = false;
+  wantRoster();
   schedule();
 }
 async function loadSummaries() {
@@ -1069,9 +1206,11 @@ async function boot() {
     else if (msg.type === 'attention') {
       const note = msg.kind === 'permission' ? 'Review a permission request' : prose(msg.text) || msg.title;
       toast(`${msg.project || 'Vesper'} · ${note}`, msg.sessionId);
-    }
+    } else if (msg.type === 'hook' || msg.type === 'run') wantRoster();
   };
   setInterval(schedule, 30000);
+  // The agents view shows live timers ("· 2m") and states that change with time (gone quiet).
+  setInterval(() => { if (state.view === 'agents' && !document.hidden) { wantRoster(); schedule(); } }, 5000);
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 {
