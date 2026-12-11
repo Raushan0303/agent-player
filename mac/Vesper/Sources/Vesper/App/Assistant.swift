@@ -761,8 +761,10 @@ final class Assistant {
             return
         }
         swallowHalt = false
+        // Words that cut a reply short are for Vesper, as much as words with her name.
+        let talkedOver = talkedOverAt.map { now - $0 < 8 } ?? false
         talkedOverAt = nil
-        var words = text, named = update.named
+        var words = text, named = update.named || talkedOver
         if let previous = said, work != nil, state.phase == .thinking, VoiceCommand.brainChoice(text) == nil {
             words = previous + " " + text
             named = named || saidNamed
@@ -839,7 +841,7 @@ final class Assistant {
         // to a job it is doing or a question it asked.
         if let direct = directComputer(text) {
             remember("user", text)
-            if !direct.steering, await reflex(text) { return }
+            if !direct.steering, await reflex(text, addressed: named) { return }
             guard !Task.isCancelled else { return }
             timing?.brain = "direct"
             timing?.planned = now
@@ -949,6 +951,13 @@ final class Assistant {
         guard result.actions.contains(where: { $0.kind != nil }) || firstText(result.say) != nil else {
             Log.note("plan: nothing to do (\(named ? "named" : "not named"), \(text.split(separator: " ").count) words), kept to join the next words")
             keepFragment(text)
+            if named {
+                // Called by name: silence felt stuck. Ask what to do.
+                let ask = "हाँ, बताइए क्या करना है?"
+                remember("assistant", ask)
+                respond(ask)
+                return
+            }
             settle()
             return
         }
@@ -1429,7 +1438,7 @@ final class Assistant {
     }
 
     /// True when the turn is over: done, answered, or cancelled. False hands it to the agent.
-    private func reflex(_ text: String) async -> Bool {
+    private func reflex(_ text: String, addressed: Bool) async -> Bool {
         guard let agent = ComputerAgent.Configuration() else { return false }
         let opened = openedApp
         let asked = now
@@ -1438,12 +1447,14 @@ final class Assistant {
         if let early, Reflex.sameWords(early.text, text), early.opened == opened {
             self.early = nil
             reply = await early.reply.value
+            // The early call didn't know the name was said; "nothing for Vesper" is asked again.
+            if addressed, let value = reply, Reflex.decode(value) == .act([], say: "") { reply = nil }
             if reply != nil { started = "early" }
         }
         self.early = nil
         if reply == nil {
             do {
-                let request = Reflex.request(text, opened: opened, earlier: conversationSoFar(before: text))
+                let request = Reflex.request(text, opened: opened, earlier: conversationSoFar(before: text), addressed: addressed)
                 reply = try await Reflex.brain.ask(request, path: agent.claude, model: agent.model)
             } catch {
                 if Task.isCancelled { return true }
@@ -1470,6 +1481,17 @@ final class Assistant {
             guard Reflex.safe(steps) else {
                 Log.note("reflex: needs care, the agent takes it")
                 return false
+            }
+            if steps.isEmpty && say.isEmpty && addressed {
+                // Called by name and still nothing: silence felt stuck. Ask what to do.
+                Log.note("reflex: for Vesper but nothing asked yet, she asks what to do (\(ms))")
+                keepFragment(text)
+                timing?.brain = "reflex"
+                timing?.planned = now
+                let ask = "हाँ, बताइए क्या करना है?"
+                remember("assistant", ask)
+                respond(ask)
+                return true
             }
             Log.note("reflex: \(steps.isEmpty ? "nothing for Vesper, kept to join the next words" : Reflex.kinds(steps)) (\(ms))")
             if steps.isEmpty && say.isEmpty { keepFragment(text) }

@@ -258,6 +258,10 @@ enum SelfTest {
               && followUp.hasSuffix("\nहां खोल दो") && followUp.hasPrefix("[Now: ")
               && !Reflex.request("chrome khol", opened: nil, front: "Devin").contains("conversation so far"),
               "reflex: a follow-up carries the conversation, so 'haan khol do' knows what to open")
+        check(Reflex.request("काम करते हैं", opened: nil, addressed: true, front: "Devin").contains("these words are for Vesper")
+              && !Reflex.request("काम करते हैं", opened: nil, front: "Devin").contains("for Vesper")
+              && Reflex.prompt.contains("never {\"actions\":[]}"),
+              "reflex: told when the name was said, so 'Vesper, kaam karte hain' is never met with silence")
         // The Mac's own recognizer, for the seconds after the name, before Deepgram's socket opens.
         let macApps: Set<String> = ["calculator", "chrome", "notes", "calendar", "system settings"]
         func macReads(_ heard: String) -> Instant? {

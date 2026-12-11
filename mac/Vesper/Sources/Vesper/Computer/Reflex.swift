@@ -42,6 +42,8 @@ enum Reflex {
     4. Words said to someone else (a person in the room, a call) or an unfinished sentence: {"actions":[]}. \
     Vesper keeps those words and reads them again with whatever the user says next. In a conversation the \
     user is talking to Vesper: words that could be a request or a question for Vesper are one.
+    5. When [context] says the words are for Vesper, never {"actions":[]}. If they don't say what to do \
+    yet ("kaam karte hain", "sun", "ek kaam kar"), ask in a few words: {"say":"हाँ, बताइए क्या करना है?"}
     Never open, read or control WhatsApp or Telegram: {"say":"WhatsApp और Telegram मैं नहीं खोलता, वो आपको खुद करना होगा।"}
     """
 
@@ -62,11 +64,13 @@ enum Reflex {
 
     /// The words with what Claude can't see: the time, the front app, what Vesper already opened,
     /// and the conversation so far.
-    static func request(_ text: String, opened: String?, earlier: String = "", now: Date = Date(),
+    static func request(_ text: String, opened: String?, earlier: String = "", addressed: Bool = false, now: Date = Date(),
                         front: String? = NSWorkspace.shared.frontmostApplication?.localizedName) -> String {
         let time = now.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())
         var context = "Now: \(time). Front app: \(front ?? "none")."
         if let opened { context += " Vesper already opened \(opened)." }
+        // Deepgram takes the name out of the words, so say it was there.
+        if addressed { context += " They called Vesper by name or talked over her: these words are for Vesper." }
         let conversation = earlier.isEmpty ? "" : "[The conversation so far, oldest first:\n\(earlier)]\n"
         return "[\(context)]\n\(conversation)\(text)"
     }
