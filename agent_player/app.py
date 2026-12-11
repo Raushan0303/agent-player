@@ -23,6 +23,8 @@ from pydantic import BaseModel, Field
 from .broker import Broker
 from .missions import MissionManager
 from .repomap import RepoMaps
+from .briefs import Briefs
+from . import hooks as cc_hooks
 from .runner import MODES, Runner
 from .sessions import SUMMARY_HOOKS, SessionStore
 
@@ -110,8 +112,10 @@ async def _watch() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     task = asyncio.create_task(_watch())
+    btask = asyncio.create_task(briefs.run())
     yield
     task.cancel()
+    btask.cancel()
     if store.ready:
         store.save(CACHE)
 
@@ -503,6 +507,204 @@ async def stop_trace(body: RepoReq):
     return dict(stopped=await repomaps.stop(_repo_cwd(body.cwd)))
 
 
+# ---- attention: notifications, briefs, hooks --------------------------------
+_recent_notes: dict[tuple, float] = {}
+
+
+def _osascript(title: str, subtitle: str, text: str) -> None:
+    import subprocess
+
+    q = lambda x: str(x).replace("\\", "").replace('"', "'")[:220]
+    script = f'display notification "{q(text)}" with title "{q(title)}" subtitle "{q(subtitle)}" sound name "Glass"'
+    try:
+        subprocess.Popen(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def notify_raw(title: str, text: str, url: str, project: str, kind: str = "info", sid: str | None = None, session_title: str = "") -> None:
+    key = (sid or url, kind, (text or "")[:80])
+    now = time.time()
+    if now - _recent_notes.get(key, 0) < 90:
+        return
+    _recent_notes[key] = now
+    broker.publish(dict(type="attention", kind=kind, title=title, text=text, url=url, project=project, sessionTitle=session_title, sessionId=sid, t=now * 1000))
+    if _load("notify.json", {}).get("desktop", True):
+        _osascript(f"Agent Player · {title}", f"{project} · {session_title}"[:120] if session_title else project, text or "")
+
+
+def notify_session(sid: str, title: str, text: str, kind: str = "info") -> None:
+    s = store.get(sid)
+    if s and s.sidechain:
+        return
+    sm = s.summary() if s else {}
+    notify_raw(title, text, f"#/s/{sid}", sm.get("projectName") or "", kind, sid, (sm.get("title") or "")[:60])
+
+
+briefs = Briefs(store, broker, DATA, notify_session, owned=lambda sid: sid in runner.launched)
+SUMMARY_HOOKS.append(briefs.overlay)
+missions.notify = lambda title, text, url, project: notify_raw(title, text, url, project, "mission")
+
+
+@app.post("/api/hook")
+async def hook(request: Request):
+    try:
+        payload = await request.json()
+    except ValueError:
+        return dict(ok=False)
+    if isinstance(payload, dict):
+        briefs.on_hook(payload)
+    return dict(ok=True)
+
+
+@app.get("/api/sessions/{sid}/context")
+async def context_xray(sid: str):
+    s = store.get(sid)
+    if not s:
+        raise HTTPException(404, "unknown session")
+    from .context import xray
+    from .sessions import window_for
+    try:
+        return await asyncio.to_thread(xray, s.tail.path, s.ctx, window_for(s.model), bool(s.sidechain))
+    except OSError as e:
+        raise HTTPException(500, str(e))
+
+
+@app.get("/api/sessions/{sid}/brief")
+def get_brief(sid: str):
+    if not store.get(sid):
+        raise HTTPException(404, "unknown session")
+    rec = briefs.get(sid)
+    return dict(rec or {}, stale=not rec or rec.get("key") != briefs.key(sid))
+
+
+@app.post("/api/sessions/{sid}/brief")
+async def refresh_brief(sid: str):
+    if not store.get(sid):
+        raise HTTPException(404, "unknown session")
+    rec = await briefs.brief(sid, force=True)
+    if not rec:
+        raise HTTPException(502, "could not write a brief right now")
+    return rec
+
+
+@app.post("/api/sessions/{sid}/reviewed")
+async def reviewed(sid: str):
+    briefs.mark_reviewed(sid)
+    s = store.get(sid)
+    if s:
+        broker.publish(dict(type="sessions", items=[s.summary()]))
+    return dict(ok=True)
+
+
+@app.get("/api/attention/settings")
+def attention_settings():
+    return dict(desktop=_load("notify.json", {}).get("desktop", True), hooks=cc_hooks.status(), briefSpend=round(briefs.spent, 4))
+
+
+class AttentionSettings(BaseModel):
+    desktop: bool
+
+
+@app.put("/api/attention/settings")
+def put_attention_settings(body: AttentionSettings):
+    _save("notify.json", dict(desktop=body.desktop))
+    return attention_settings()
+
+
+@app.post("/api/hooks/install")
+def install_hooks():
+    return cc_hooks.install()
+
+
+@app.post("/api/hooks/uninstall")
+def uninstall_hooks():
+    return cc_hooks.uninstall()
+
+
+@app.post("/api/attention/test")
+def test_notification():
+    notify_raw("Test", "Notifications work. You'll see these when an agent needs you or finishes.", "#/", "Agent Player", "test")
+    return dict(ok=True)
+
+
 @app.get("/")
 def index():
+    return FileResponse(WEB / "vesper" / "index.html")
+
+
+class VesperAsk(BaseModel):
+    q: str = Field(min_length=1, max_length=2000)
+    history: list[dict] = Field(default_factory=list, max_length=12)
+
+
+@app.post("/api/vesper/ask")
+async def vesper_ask(body: VesperAsk):
+    from . import vesper
+    try:
+        return await vesper.ask(body.q, body.history, store.list())
+    except (RuntimeError, OSError, ValueError) as e:
+        raise HTTPException(502, str(e))
+
+
+@app.get("/sw.js")
+def service_worker():
+    return FileResponse(WEB / "vesper" / "sw.js", media_type="text/javascript", headers={"Service-Worker-Allowed": "/"})
+
+
+@app.get("/classic")
+def classic():
     return FileResponse(WEB / "index.html")
+
+
+# ---- Vesper: bring a project's editor window to the front ----------------------
+EDITOR_BUNDLE = os.environ.get("AGENT_PLAYER_EDITOR", "com.exafunction.windsurf")  # Devin
+BLOCKED_BUNDLES = {"net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.telegram.desktop"}  # never driven, ever
+
+
+class Focus(BaseModel):
+    cwd: str
+
+
+_came_from: dict = {}  # the app you were in before Vesper took you somewhere ("take me back")
+
+
+def _front_app() -> dict | None:
+    """The frontmost app, via lsappinfo (needs no macOS permission)."""
+    import subprocess
+    try:
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=2).stdout.strip()
+        out = subprocess.run(["lsappinfo", "info", "-only", "bundleid", "-only", "name", asn], capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    import re
+    b = re.search(r'"CFBundleIdentifier"="([^"]+)"', out)
+    n = re.search(r'"LSDisplayName"="([^"]+)"', out)
+    return dict(bundle=b.group(1), name=n.group(1) if n else b.group(1)) if b else None
+
+
+@app.post("/api/focus")
+def focus(body: Focus):
+    if body.cwd not in _known_cwds() or not Path(body.cwd).is_dir():
+        raise HTTPException(400, "unknown project")
+    if EDITOR_BUNDLE in BLOCKED_BUNDLES:
+        raise HTTPException(403, "that app is off-limits")
+    import subprocess
+    front = _front_app()
+    if front and front["bundle"] != EDITOR_BUNDLE:
+        _came_from.clear()
+        _came_from.update(front, t=time.time())
+    subprocess.Popen(["open", "-b", EDITOR_BUNDLE, body.cwd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return dict(ok=True, cameFrom=_came_from.get("name"))
+
+
+@app.post("/api/back")
+def back():
+    """Return to the app you were using before Vesper took you somewhere."""
+    if not _came_from:
+        raise HTTPException(404, "I haven't taken you anywhere yet")
+    if _came_from["bundle"] in BLOCKED_BUNDLES:
+        raise HTTPException(403, f"You were in {_came_from['name']}; Vesper never opens it. Switch back yourself.")
+    import subprocess
+    subprocess.Popen(["open", "-b", _came_from["bundle"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return dict(ok=True, name=_came_from["name"])

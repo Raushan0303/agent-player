@@ -133,6 +133,10 @@ def tool_label(name: str, inp: dict) -> str:
             return inp.get("description") or clip(inp.get("prompt"), 50)
         case "Skill":
             return inp.get("skill") or name
+        case "AskUserQuestion":
+            qs = inp.get("questions") or []
+            q = qs[0].get("question") if qs and isinstance(qs[0], dict) else None
+            return clip(q, 120) if q else name
     return name
 
 
