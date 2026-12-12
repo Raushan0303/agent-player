@@ -11,7 +11,8 @@
 <style>
   html, body, #root { margin: 0; height: 100%; background: transparent; overflow: hidden; }
   body { font: 13px -apple-system, "SF Pro Text", system-ui, sans-serif; color: #f4f1fb; -webkit-user-select: none; user-select: none; }
-  #root { opacity: 0; transform: scale(.94) translateY(10px); filter: blur(8px);
+  /* No scale in the reveal: Excalidraw sizes its canvas from the box as it looks at that moment. */
+  #root { opacity: 0; transform: translateY(14px); filter: blur(8px);
           transition: opacity .55s cubic-bezier(.2,.9,.25,1), transform .7s cubic-bezier(.2,1.25,.3,1), filter .55s ease; }
   #root.in { opacity: 1; transform: none; filter: none; }
   /* Excalidraw as a picture: no menus, no toolbars, no welcome screen, no canvas background. */
@@ -57,17 +58,21 @@
     }
     const cols = {};
     for (const n of nodes) (cols[layer[n.id]] ||= []).push(n);
-    const W = n => Math.max(160, Math.min(300, 44 + n.label.length * 10.6)), H = 64, GX = 120, GY = 44;
+    const W = n => Math.max(150, Math.min(212, 44 + n.label.length * 10.6)), GX = 104, GY = 40;
+    const H = n => (44 + n.label.length * 10.6 > 212 ? 84 : 64);
     const colW = Object.fromEntries(Object.entries(cols).map(([k, ns]) => [k, Math.max(...ns.map(W))]));
-    const tallest = Math.max(...Object.values(cols).map(ns => ns.length));
+    const colH = ns => ns.reduce((t, n) => t + H(n), 0) + (ns.length - 1) * GY;
+    const tallest = Math.max(...Object.values(cols).map(colH));
     const pos = {};
     let x = 0;
     for (const k of Object.keys(cols).map(Number).sort((a, b) => a - b)) {
-      const ns = cols[k], total = ns.length * H + (ns.length - 1) * GY, top = (tallest * H + (tallest - 1) * GY - total) / 2;
-      ns.forEach((n, i) => { const w = W(n); pos[n.id] = { x: x + (colW[k] - w) / 2, y: top + i * (H + GY), w, h: H }; });
+      const ns = cols[k];
+      let y = (tallest - colH(ns)) / 2;
+      ns.forEach(n => { const w = W(n), h = H(n); pos[n.id] = { x: x + (colW[k] - w) / 2, y, w, h }; y += h + GY; });
       x += colW[k] + GX;
     }
-    return { nodes, edges, pos };
+    const bounds = { x: 0, y: 0, w: x - GX, h: tallest };
+    return { nodes, edges, pos, bounds };
   }
   window.__layout = layout;
   window.__colors = COLORS;
@@ -90,7 +95,10 @@ function drawSVG(d) {
   for (const n of nodes) {
     const p = pos[n.id], c = C[n.state] || C.same, round = n.kind === "user" || n.kind === "external" ? p.h / 2 : 16;
     s += `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="${round}" fill="${c.fill}" stroke="${c.stroke}" stroke-width="1.6"/>`;
-    s += `<text x="${p.x + p.w / 2}" y="${p.y + p.h / 2 + 5}" fill="#f4f1fb" font-size="15" font-weight="600" text-anchor="middle">${esc(n.label)}</text>`;
+    const words = String(n.label).split(" "), lines = p.h > 64 ? [words.slice(0, Math.ceil(words.length / 2)).join(" "), words.slice(Math.ceil(words.length / 2)).join(" ")] : [n.label];
+    lines.forEach((ln, i) => {
+      s += `<text x="${p.x + p.w / 2}" y="${p.y + p.h / 2 + 5 + (i - (lines.length - 1) / 2) * 19}" fill="#f4f1fb" font-size="15" font-weight="600" text-anchor="middle">${esc(ln)}</text>`;
+    });
   }
   document.getElementById("root").innerHTML = s + "</svg>";
 }
@@ -144,18 +152,24 @@ const fontReady = Promise.race([Promise.all([document.fonts.load("18px Excalifon
 window.__drawExcalidraw = async (d) => {
   if (!api) { pending = d; return; }
   await fontReady;
+  current = d;
   api.updateScene({ elements: scene(d) });
   fit();
   // The font can finish loading after the first measure: measure once more when it has, and fit again.
   setTimeout(() => { if (api) { api.updateScene({ elements: scene(d) }); fit(); } }, 900);
 };
 // The stage gives the page its real size only after it's laid out: fit again whenever the size changes.
+let current = null;
 function fit() {
-  if (!api) return;
-  const r = document.getElementById("root").getBoundingClientRect();
+  if (!api || !current) return;
+  const root = document.getElementById("root"), r = { width: root.clientWidth, height: root.clientHeight };
   if (r.width < 40 || r.height < 40) return;
   api.refresh && api.refresh();
-  requestAnimationFrame(() => api.scrollToContent(undefined, { fitToViewport: true, viewportZoomFactor: 0.82, animate: false }));
+  const b = window.__layout(current).bounds, pad = 56;
+  const zoom = Math.max(0.2, Math.min(1.35, (r.width - pad) / (b.w + 40), (r.height - pad) / (b.h + 40)));
+  api.updateScene({ appState: { zoom: { value: zoom },
+                                scrollX: r.width / (2 * zoom) - (b.x + b.w / 2),
+                                scrollY: r.height / (2 * zoom) - (b.y + b.h / 2) } });
 }
 let fitTimer = null;
 new ResizeObserver(() => { clearTimeout(fitTimer); fitTimer = setTimeout(fit, 80); }).observe(document.getElementById("root"));

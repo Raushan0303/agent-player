@@ -897,13 +897,12 @@ final class DiagramWeb: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         view.evaluateJavaScript("window.drawDiagram(\(json))", completionHandler: nil)
     }
 
-    nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    // WebKit delivers script messages on the main actor.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let engine = ((message.body as? [String: Any])?["engine"] as? String) ?? "?"
-        MainActor.assumeIsolated {
-            Log.note("stage: diagram ready (\(engine))")
-            ready = true
-            if let pending { self.pending = nil; draw(pending) }
-        }
+        Log.note("stage: diagram ready (\(engine))")
+        ready = true
+        if let pending { self.pending = nil; draw(pending) }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {

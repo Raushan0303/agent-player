@@ -1,0 +1,4 @@
+silero_vad.bin holds the 16 kHz weights of Silero VAD v5 by the Silero Team
+(https://github.com/snakers4/silero-vad), released under the MIT License; see the
+project's LICENSE file. Exported from the ONNX copy that Pipecat ships, with
+scripts/silero_export.py.
