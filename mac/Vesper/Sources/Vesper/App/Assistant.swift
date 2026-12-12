@@ -25,6 +25,13 @@ final class Assistant {
     private lazy var speaker = Speaker(credentials: credentials)
     private let keys = HotKeys()
     private let dashboard = Dashboard()
+    /// The big Liquid Glass screen with every agent, Claude Code and Codex, and Vesper's verdicts.
+    private let stage = StageController()
+    private var codexTiles: [StageTile] = []
+    private var codexFetched: TimeInterval = -.infinity
+    /// Verdicts asked for by voice: each is said aloud when it lands.
+    private var reviewAsked: Set<String> = []
+    private var codexSending: Task<Void, Never>?
     /// The words Vesper is saying now.
     private var replying: String?
     /// The reply, paused because the user started talking over it (see `talkedOver`).
@@ -140,6 +147,9 @@ final class Assistant {
         keys.toggle = { [weak self] in self?.toggle() }
         keys.stop = { [weak self] in self?.stop() }
         keys.toggleMic = { [weak self] in self?.toggleMic() }
+        stage.onVerdict = { [weak self] in self?.verdictArrived($0, $1) }
+        stage.onAction = { [weak self] in self?.stageAction($0) }
+        refreshCodex()
         _ = keys.install() // ⌃⌥Space, a quiet backup. Voice is the primary way in.
         keys.installDoubleOption() // ⌥ ⌥ opens Vesper.
         dashboard.onError = { [weak self] in self?.showAnswer($0) }
@@ -839,7 +849,7 @@ final class Assistant {
         // A plain Mac job skips the planner. FreeFlow's way first: one quick call turns it into
         // actions Vesper does itself. The agent takes what needs eyes on the screen, and follow-ups
         // to a job it is doing or a question it asked.
-        if let direct = directComputer(text) {
+        if !stage.awaitingDecision, let direct = directComputer(text) {
             remember("user", text)
             if !direct.steering, await reflex(text, addressed: named) { return }
             guard !Task.isCancelled else { return }
@@ -851,8 +861,9 @@ final class Assistant {
         }
         // Local commands are instantaneous. Questions, including short project questions,
         // need the same context and spoken story as longer turns.
+        // A verdict on the stage waiting for yes or no: the planner decides what "haan" means.
         let local = Self.quick(command, words: words) && !VoiceCommand.needsExplanation(text, command: command)
-            && instantDone == nil
+            && instantDone == nil && !stage.awaitingDecision
         if !local, let route = brain.route {
             do {
                 try await orchestrate(text, via: route, named: named)
@@ -870,6 +881,7 @@ final class Assistant {
             case .brain: break
             case .dismiss:
                 closeCard()
+                stage.close()
                 respond("")
             case .back:
                 try await dashboard.back()
@@ -917,6 +929,106 @@ final class Assistant {
     }
 
     func openDashboard() { dashboard.home() }
+    func openStage() { stage.show() }
+
+    // MARK: The stage: verdicts, approve, send back
+
+    /// The Codex sessions for the planner, refreshed in the background at most every 15 s.
+    private func refreshCodex() {
+        guard now - codexFetched > 15 else { return }
+        codexFetched = now
+        Task { [weak self] in
+            guard let tiles = try? await StageAPI.list() else { return }
+            self?.codexTiles = tiles.filter(\.isCodex)
+        }
+    }
+
+    private func stageName(_ id: String) -> String {
+        index.sessions[id]?.projectName ?? codexTiles.first { $0.id == id }?.project
+            ?? stage.model.tiles.first { $0.id == id }?.project ?? "the agent"
+    }
+
+    private func review(_ id: String, spoken: Bool) {
+        guard StageAPI.route(id) != nil else { return }
+        if spoken { reviewAsked.insert(id) }
+        Log.note("stage: review asked\(id.hasPrefix("codex:") ? " (codex)" : "")")
+        Task { [weak self] in
+            do { try await self?.stage.requestVerdict(id) } catch {
+                self?.reviewAsked.remove(id)
+                self?.notice("Review शुरू नहीं हो पाया, Agent Player check करो।")
+            }
+        }
+    }
+
+    private func stageAction(_ action: StageAction) {
+        switch action {
+        case .close: stage.close()
+        case .verdict(let id): review(id, spoken: true)
+        case .approve(let id): decide(id, approve: true, note: "")
+        case .redo(let id): decide(id, approve: false, note: "")
+        }
+    }
+
+    /// The reviewer finished: say it, and remember it so "haan sahi hai" knows what it answers.
+    private func verdictArrived(_ tile: StageTile, _ verdict: Verdict) {
+        let words = verdict.headline + " " + verdict.question
+        remember("assistant", "[verdict on \(tile.project), id=\(tile.id): \(verdict.verdict)] \(words)")
+        if !tile.isCodex { conversation.remember(words, ids: [tile.id]) }
+        guard reviewAsked.remove(tile.id) != nil else { return }
+        if !stage.isOpen { stage.show(focus: tile.id) } else { stage.focus(tile.id) }
+        deliver(words)
+    }
+
+    /// Approve sends the verdict's approval note (nothing if the work is finished); send back
+    /// sends its fix list. Either way the user's own words ride along, and nothing leaves
+    /// before the four-second cancel.
+    private func decide(_ id: String, approve: Bool, note: String) {
+        guard StageAPI.route(id) != nil else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let verdict = try? await StageAPI.detail(id).verdict
+            var message = approve ? verdict?.approve_message ?? "" : verdict?.redo_message ?? ""
+            if let extra = firstText(note) { message = message.isEmpty ? extra : message + "\n\nAlso: " + extra }
+            if !approve && firstText(message) == nil {
+                message = "That isn't right yet. Check your last change against what I asked, fix what's wrong, and verify it before you report back."
+            }
+            let project = stageName(id)
+            remember("assistant", "[\(approve ? "approved" : "sent back") \(project), id=\(id)]")
+            Log.note("stage: \(approve ? "approve" : "redo")\(firstText(message) == nil ? " (nothing to send)" : "")")
+            if approve { try? await StageAPI.markReviewed(id) }
+            guard let text = firstText(message) else {
+                stage.decided(id, text: "Approved. It’s finished, nothing to send.", good: true)
+                settle()
+                return
+            }
+            if id.hasPrefix("codex:") {
+                sendToCodex(id, project: project, text: text, approve: approve)
+            } else if let session = index.sessions[id] {
+                if startSending(enriched(session), text: text) {
+                    stage.decided(id, text: approve ? "Approved. Sending your OK to \(project)…" : "Sending it back to \(project) to redo…",
+                                  good: approve)
+                }
+            }
+        }
+    }
+
+    private func sendToCodex(_ id: String, project: String, text: String, approve: Bool) {
+        codexSending?.cancel()
+        notice("\(project) (Codex) को 4 seconds में भेज रहा हूँ। रोकना हो तो “ruko” बोलो।")
+        stage.decided(id, text: "Sending to \(project) in 4 seconds… say “ruko” to cancel", good: approve)
+        codexSending = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            codexSending = nil
+            do {
+                try await StageAPI.sendToCodex(id, text: text)
+                remember("assistant", "[sent to \(project) (Codex), id=\(id)] \(text.prefix(240))")
+                stage.decided(id, text: approve ? "Approved. Codex is continuing." : "Sent back. Codex is redoing it.", good: approve)
+            } catch {
+                stage.decided(id, text: "Couldn’t reach Codex for \(project).", good: false)
+            }
+        }
+    }
 
     // MARK: Orchestrating
 
@@ -941,10 +1053,11 @@ final class Assistant {
         }
         let date = Date()
         let sessions = Orchestrator.catalogue(Array(index.sessions.values), including: Set(loaded.keys), now: date)
+        refreshCodex()
         let request = Orchestrator.request(text, sessions: sessions, screen: screen,
                                            history: history, named: named, details: loaded, now: date,
                                            done: instantDone.map { $0.action.done($0.sessionID) },
-                                           computer: computerStatus)
+                                           computer: computerStatus, codex: codexTiles)
         let result = try await Brain.plan(request, via: route)
         try Task.checkCancellation()
         timing?.planned = now
@@ -961,7 +1074,7 @@ final class Assistant {
             settle()
             return
         }
-        let plan = result.focused(on: namedSubjects).restricted(to: sessions)
+        let plan = result.focused(on: namedSubjects).restricted(to: sessions, agents: Set(codexTiles.map(\.id)))
         observe?("PLAN: " + plan.actions.map { [$0.type, index.sessions[$0.session_id]?.projectName].compactMap { $0 }.joined(separator: " ") }
             .joined(separator: ", ") + (plan.say.isEmpty ? "" : " | say"))
         let did = plan.actions.compactMap { step -> String? in
@@ -1006,9 +1119,18 @@ final class Assistant {
                 if !startSending(need, text: message) { return }
             case .dismiss?:
                 closeCard()
+                stage.close()
             case .computer?:
                 guard let request = firstText(step.text) else { continue }
                 compute(request)
+            case .reviewTask?:
+                review(step.session_id, spoken: true)
+            case .approveTask?:
+                decide(step.session_id, approve: true, note: step.text)
+            case .redoTask?:
+                decide(step.session_id, approve: false, note: step.text)
+            case .showStage?:
+                stage.show(focus: step.session_id.isEmpty ? nil : step.session_id)
             case .speak?, nil: break
             }
         }
@@ -1038,6 +1160,7 @@ final class Assistant {
         if let route = await dashboard.route() {
             screen.dashboard = route.hasPrefix("#/s/") ? "task page id=\(route.dropFirst(4))" : "home, all tasks"
         }
+        screen.stage = stage.describe
         return screen
     }
 
@@ -1282,6 +1405,14 @@ final class Assistant {
 
     @discardableResult
     private func cancelPendingSend() -> Bool {
+        if let codex = codexSending {
+            codex.cancel()
+            codexSending = nil
+            notice(Self.cancelled)
+            remember("assistant", Self.cancelled)
+            Log.note("send cancelled (codex)")
+            return true
+        }
         guard state.card?.sending != nil else { return false }
         sending?.cancel()
         sending = nil

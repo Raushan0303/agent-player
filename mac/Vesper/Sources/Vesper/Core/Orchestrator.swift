@@ -8,6 +8,7 @@ struct Plan: Decodable, Sendable, Equatable {
             case showPending = "show_pending", showTask = "show_task", openTask = "open_task"
             case openURL = "open_url", openDashboard = "open_dashboard", goBack = "go_back", send, speak, dismiss
             case computer
+            case reviewTask = "review_task", approveTask = "approve_task", redoTask = "redo_task", showStage = "show_stage"
         }
         let type: String
         let session_id: String
@@ -20,11 +21,14 @@ struct Plan: Decodable, Sendable, Equatable {
     let actions: [Step]
 
     /// A warm child remembers older sessions. Only the current request can authorize a target.
-    func restricted(to sessions: [Session]) -> Plan {
+    /// `agents` are the stage's other ids (Codex sessions): only stage actions may name them.
+    func restricted(to sessions: [Session], agents: Set<String> = []) -> Plan {
         let ids = Set(sessions.map(\.id))
         let valid = actions.filter { action in
             switch action.kind {
             case .showTask?, .openTask?, .openURL?, .send?: ids.contains(action.session_id)
+            case .reviewTask?, .approveTask?, .redoTask?: ids.contains(action.session_id) || agents.contains(action.session_id)
+            case .showStage?: action.session_id.isEmpty || ids.contains(action.session_id) || agents.contains(action.session_id)
             case nil: false
             default: true
             }
@@ -89,7 +93,23 @@ enum Orchestrator {
     Otherwise write their instruction in clear first-person English, preserving every specific. \
     The user can cancel for four seconds. Don't claim it has already been sent. \
     If the target or decision is unclear ask which, without sending anything.
-    - speak: explicitly requested speech ("bol ke batao"). dismiss: close the card ("bas", "chhodo").
+    - speak: explicitly requested speech ("bol ke batao"). dismiss: close the card and the stage ("bas", "chhodo").
+    - review_task(session_id): go inside an agent's work and judge it: "isko check karo", "dekh sahi kiya kya", \
+    "X ka kaam review kar", "verdict de", "jaake dekh kya kiya". Works for Claude Code and CODEX sessions. \
+    The stage opens on it, Vesper's reviewer reads the conversation, the diff and the code, and Vesper says \
+    the verdict itself in a minute or two. say a short acknowledgement only, like "देखता हूँ।".
+    - approve_task(session_id, text): the user accepts that agent's work: "haan sahi hai", "approve kar do", \
+    "theek hai aage badho", "accept". Vesper sends the verdict's approval note with the four-second cancel. \
+    text: anything they add, in clear first-person English, else "". say "".
+    - redo_task(session_id, text): the user rejects it: "nahi, phir se karo", "galat hai dubara kar", \
+    "wapas bhej". Vesper sends the verdict's fix list with the four-second cancel. text: what they want \
+    changed, in clear first-person English, else "". say "".
+    - show_stage(session_id or ""): the big screen with every agent, Claude Code and Codex, and what each \
+    is doing: "sab agents dikha", "control room khol", "stage khol", "kaun kya kar raha hai dikha". \
+    With a session_id it opens on that agent.
+    When ON SCREEN says the stage awaits the user's approve or redo, yes/no words ("haan sahi hai", \
+    "nahi phir se") are approve_task / redo_task for that agent. Otherwise "approve karo" about an \
+    agent's question or plan stays send.
     - computer(text): anything to do on this Mac or the web outside the agent sessions: open or use \
     apps, System Settings, files, the browser, typing, music, reminders, mail and so on, and any request \
     for a suggestion, opinion or plan that needs real thought or a look at the screen. Vesper's computer \
@@ -114,7 +134,7 @@ enum Orchestrator {
     "say":{"type":"string","description":"Spoken Hinglish, Hindi words in Devanagari and English words in English letters: acknowledgement or answer."},\
     "actions":{"type":"array","items":{"type":"object","additionalProperties":false,\
     "required":["type","session_id","text"],"properties":{\
-    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss","computer"]},\
+    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage"]},\
     "session_id":{"type":"string"},"text":{"type":"string"}}}}}}
     """
 
@@ -122,6 +142,7 @@ enum Orchestrator {
     struct Screen: Sendable {
         var card: String?
         var dashboard: String?
+        var stage: String?
     }
 
     static func catalogue(_ sessions: [Session], including ids: Set<String>, now: Date) -> [Session] {
@@ -135,15 +156,20 @@ enum Orchestrator {
 
     static func request(_ said: String, sessions: [Session], screen: Screen, history: [Message],
                         named: Bool = false, details: [String: SessionDetails] = [:], now: Date = Date(),
-                        done: String? = nil, computer: String? = nil) -> String {
+                        done: String? = nil, computer: String? = nil, codex: [StageTile] = []) -> String {
         let live = catalogue(sessions, including: Set(details.keys), now: now)
         var parts = ["SESSIONS (newest first):"]
         parts += live.isEmpty ? ["(no active sessions)"] : live.map(line)
+        if !codex.isEmpty {
+            parts.append("")
+            parts.append("CODEX SESSIONS (only review_task, approve_task, redo_task and show_stage take these ids):")
+            parts += codex.prefix(8).map(codexLine)
+        }
         parts.append("")
         parts.append("DETAILS:")
         parts += live.compactMap { details[$0.id]?.context(id: $0.id) }.prefix(3)
         parts.append("")
-        parts.append("ON SCREEN: card = \(screen.card ?? "none"); dashboard = \(screen.dashboard ?? "closed")")
+        parts.append("ON SCREEN: card = \(screen.card ?? "none"); dashboard = \(screen.dashboard ?? "closed"); stage = \(screen.stage ?? "closed")")
         if !history.isEmpty {
             parts.append("")
             parts.append("RECENT:")
@@ -160,6 +186,14 @@ enum Orchestrator {
         parts.append("")
         parts.append("USER NOW\(named ? " (said your name)" : ""): \(said)")
         return parts.joined(separator: "\n")
+    }
+
+    private static func codexLine(_ tile: StageTile) -> String {
+        var rows = ["- id=\(tile.id) project=\(tile.project) state=\(tile.stateLabel)"]
+        rows.append("  task: \(tile.title.prefix(160))")
+        if let line = tile.line { rows.append("  now: \(line.prefix(200))") }
+        if let verdict = tile.verdict?.verdict { rows.append("  verdict: \(verdict)") }
+        return rows.joined(separator: "\n")
     }
 
     private static func line(_ session: Session) -> String {

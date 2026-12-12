@@ -113,9 +113,11 @@ async def _watch() -> None:
 async def lifespan(_: FastAPI):
     task = asyncio.create_task(_watch())
     btask = asyncio.create_task(briefs.run())
+    stask = asyncio.create_task(stage.watch())
     yield
     task.cancel()
     btask.cancel()
+    stask.cancel()
     if store.ready:
         store.save(CACHE)
 
@@ -543,6 +545,12 @@ def notify_session(sid: str, title: str, text: str, kind: str = "info") -> None:
 
 briefs = Briefs(store, broker, DATA, notify_session, owned=lambda sid: sid in runner.launched)
 SUMMARY_HOOKS.append(briefs.overlay)
+
+# The stage: Claude and Codex agents together, with Vesper's verdicts (see stage.py).
+from . import stage  # noqa: E402
+
+stage.attach(store, briefs, runner, broker, DATA, missions)
+app.include_router(stage.router)
 missions.notify = lambda title, text, url, project: notify_raw(title, text, url, project, "mission")
 
 

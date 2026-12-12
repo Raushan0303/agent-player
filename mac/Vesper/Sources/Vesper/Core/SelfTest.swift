@@ -154,6 +154,7 @@ enum SelfTest {
               "card: one clause and short button labels")
         testHybrid(check)
         testHands(check)
+        testStage(check)
         print("\(failed == 0 ? "PASS" : "FAIL")  \(total - failed)/\(total) checks")
         return failed == 0
     }
@@ -897,6 +898,34 @@ enum SelfTest {
         check(SessionDetails.agentMessages(in: Data(log.utf8)) == [long(2), long(3), long(4)]
               && SessionDetails.agentMessages(in: Data()) == [],
               "the agent's last three messages: main thread, assistant only, short and broken lines skipped, oldest first")
+    }
+
+    /// The stage: Codex ids, what the planner may do with them, and the verdict as the server sends it.
+    private static func testStage(_ check: (Bool, String) -> Void) {
+        let codexID = "codex:01a27f92-c1ec-7452-b15b-587712b9fd13"
+        let claudeID = "4a8f948f-b2d3-4b3a-a703-bf0cfcf6ae03"
+        check(StageAPI.route(codexID)?.kind == "codex" && StageAPI.route(codexID)?.sid == "01a27f92-c1ec-7452-b15b-587712b9fd13"
+              && StageAPI.route(claudeID)?.kind == "claude" && StageAPI.route("codex:../etc") == nil && StageAPI.route("") == nil,
+              "stage ids: Claude uuid or codex:<uuid>, nothing else")
+        let tiles = #"{"items":[{"id":"\#(codexID)","sid":"01a27f92-c1ec-7452-b15b-587712b9fd13","kind":"codex","project":"agent-player","name":"Fix the voice","state":"working","doing":"Running swift build","updatedAt":1,"verdict":null},{"id":"\#(claudeID)","sid":"\#(claudeID)","kind":"claude","project":"agent-mesh","state":"done","waiting":"your review","verdict":{"state":"ready","verdict":"good"}}]}"#
+        let list = (try? JSONDecoder().decode(StageList.self, from: Data(tiles.utf8)))?.items ?? []
+        check(list.count == 2 && list[0].isCodex && list[0].line == "Running swift build" && list[1].line == "Waiting on your review"
+              && list[1].stateLabel == "To review" && list[1].verdict?.verdict == "good", "stage tiles decode, Claude and Codex")
+        let verdictJSON = #"{"verdict":"needs_work","title":"t","headline":"काम लगभग हो गया है।","summary":"s","did":[{"what":"w","where":"a.py"}],"issues":[{"severity":"high","what":"bug","where":"a.py:3","fix":"guard it"}],"verified":[],"unverified":["tests"],"approve_message":"","redo_message":"Fix the guard in a.py.","diagram":{"title":"d","nodes":[{"id":"a","label":"API","kind":"service","state":"changed"}],"edges":[]}}"#
+        let verdict = try? JSONDecoder().decode(Verdict.self, from: Data(verdictJSON.utf8))
+        check(verdict?.issues.first?.fix == "guard it" && verdict?.question == "फिर से करवाऊँ?" && verdict?.diagram?.nodes.count == 1
+              && verdict?.redo_message.isEmpty == false, "a verdict decodes and asks to redo when it isn't good")
+        let codexPlan = Plan(say: "", actions: [.init(type: "review_task", session_id: codexID, text: ""),
+                                                .init(type: "send", session_id: codexID, text: "go"),
+                                                .init(type: "show_stage", session_id: "", text: "")])
+        let allowed = codexPlan.restricted(to: [], agents: [codexID])
+        check(allowed.actions.map(\.type) == ["review_task", "show_stage"] && codexPlan.restricted(to: []).actions.map(\.type) == ["show_stage"],
+              "Codex ids only reach stage actions, and only when the request listed them")
+        let request = Orchestrator.request("isko check karo", sessions: [], screen: .init(stage: "stage open on x"), history: [],
+                                           codex: list.filter(\.isCodex))
+        check(request.contains("CODEX SESSIONS") && request.contains("id=\(codexID)") && request.contains("stage = stage open on x")
+              && Orchestrator.schema.contains("\"review_task\"") && Orchestrator.schema.contains("\"redo_task\""),
+              "the planner sees Codex sessions, the stage, and the new actions")
     }
 
     private static func testAudio() -> Bool {
