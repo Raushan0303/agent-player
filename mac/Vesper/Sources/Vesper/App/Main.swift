@@ -104,6 +104,10 @@ struct VesperMain {
             Task { @MainActor in exit(await CardSnapshot.write(to: path) ? EXIT_SUCCESS : EXIT_FAILURE) }
             RunLoop.main.run()
         }
+        if CommandLine.arguments.contains("--aec-test") {
+            Task { @MainActor in exit(await EchoTest.run(CommandLine.arguments) ? EXIT_SUCCESS : EXIT_FAILURE) }
+            RunLoop.main.run()
+        }
         if CommandLine.arguments.contains("--vad-test") {
             exit(SileroCheck.run(CommandLine.arguments) ? EXIT_SUCCESS : EXIT_FAILURE)
         }
