@@ -566,31 +566,43 @@ final class Assistant {
         if !(state.session && input.conversing) { begin(.bargeIn(onset)) }
         input.hearOver(words, since: onset)
         phase(.listening)
-        waitForWords()
+        waitForWords(pausedAt: BargeIn.clock)
     }
 
-    /// Deepgram sends the first words about a second after they are said.
-    private func waitForWords(_ extra: Int = 0) {
+    /// While the reply is paused, Silero says how long to wait for Deepgram's words (about a second
+    /// behind the voice). No voice after the pause: a false alarm, it goes on within 0.6 s. Voice that
+    /// stopped a second ago without enough words: it goes on. Still talking: it waits, 5 s at most.
+    private func waitForWords(pausedAt: TimeInterval) {
         pausedWait?.cancel()
+        let began = now
         pausedWait = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(extra == 0 ? 1.8 : 1)) } catch { return }
-            guard let self, paused != nil else { return }
-            // Still talking (Silero hears them), only no words back yet.
-            let talking = VoiceActivity.shared.available
-                ? BargeIn.clock - VoiceActivity.shared.lastSpeech < 0.4 : now - input.lastSpeech < 0.4
-            if extra < 2, talking { waitForWords(extra + 1); return }
-            resumeReply("no words")
+            while true {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard let self, paused != nil else { return }
+                let waited = now - began
+                let vad = VoiceActivity.shared
+                guard vad.available else {
+                    if waited >= 1.8, now - input.lastSpeech >= 0.4 || waited >= 3.8 { resumeReply("no words"); return }
+                    continue
+                }
+                let last = vad.lastSpeech
+                let quiet = BargeIn.clock - last
+                if last < pausedAt + 0.15, waited >= 0.6 { resumeReply("no words"); return }
+                if quiet >= 1.0 || waited >= 5 { resumeReply("too few words"); return }
+            }
         }
     }
 
-    /// Pipecat's rule while the bot speaks (MinWordsUserTurnStartStrategy, min_words 3): a word or
-    /// two over a reply is a listener's noise, not a turn. It takes a stop word, or three words
-    /// that aren't a "hmm" and aren't all the reply coming back through the mic.
-    nonisolated static let wordsToTakeTurn = 3
+    /// Pipecat's min-words rule while the bot speaks, at two words: one stray word over a reply is
+    /// a listener's noise, not a turn. A stop word anywhere ("ruko ruko", "bas bas"), or two words
+    /// that aren't a "hmm" and aren't all the reply coming back through the mic, take the turn.
+    /// (Three, Pipecat's usual value, let real interruptions like "haan bolo" or "ruko yaar" through
+    /// to nothing: 9 of 11 talk-overs on 2026-12-17.)
+    nonisolated static let wordsToTakeTurn = 2
 
     /// Why words said over a paused reply don't take the turn; nil when they do.
     nonisolated static func talkOverMiss(_ text: String, reply: String) -> String? {
-        if VoiceCommand.isHalt(text) { return nil }
+        if VoiceCommand.isHalt(text) || VoiceInput.isInterruption(text, during: reply) { return nil }
         let real = text.split(whereSeparator: \.isWhitespace).map(Echo.key)
             .filter { !$0.isEmpty && !backchannel.contains($0) }
         let replied = reply.split(whereSeparator: \.isWhitespace).map(Echo.key)

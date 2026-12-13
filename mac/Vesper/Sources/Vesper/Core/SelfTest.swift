@@ -514,13 +514,12 @@ enum SelfTest {
         // Pipecat's min-words rule while Vesper speaks: fewer than three words of their own go on.
         let reply = "Video studio mein render ho gaya hai, bas review baaki hai."
         let miss = { (text: String) in Assistant.talkOverMiss(text, reply: reply) }
-        check(miss("theek") == "one word" && miss("कौन") == "one word" && miss("kya matlab") == "2 words"
-              && miss("acha theek hai") == "2 words" && miss("haan haan") == "only a “hmm”"
-              && miss("render ho gaya") == "only the reply's echo",
-              "a stray word or two over the reply lets it go on from where it paused")
-        check(miss("ruko") == nil && miss("बस") == nil && miss("ek minute ruko") == nil
-              && miss("mujhe pehle stage dikhao") == nil && miss("render kab hoga bhai") == nil,
-              "a stop word or three words of their own take the turn")
+        check(miss("theek") == "one word" && miss("कौन") == "one word" && miss("acha theek") == "one word"
+              && miss("haan haan") == "only a “hmm”" && miss("render ho gaya") == "only the reply's echo",
+              "a stray word over the reply lets it go on from where it paused")
+        check(miss("ruko") == nil && miss("बस") == nil && miss("ruko ruko") == nil && miss("bas bas yaar") == nil
+              && miss("kya matlab") == nil && miss("ek minute ruko") == nil && miss("mujhe pehle stage dikhao") == nil,
+              "a stop word anywhere, or two words of their own, take the turn")
 
         // Silero, ported: its weights load and silence is not speech.
         if let url = SileroModel.resource, let model = SileroModel(url: url) {
