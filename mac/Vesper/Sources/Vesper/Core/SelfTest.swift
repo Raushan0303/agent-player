@@ -510,6 +510,44 @@ enum SelfTest {
               "a run of words Vesper isn't saying is the user")
         check(["हाँ", "Hmm.", "okay", "अच्छा"].allSatisfy { Assistant.backchannel.contains(Echo.key($0[...])) }
               && !Assistant.backchannel.contains(Echo.key("ruko")), "a “hmm” over the reply lets it go on")
+
+        // Pipecat's min-words rule while Vesper speaks: fewer than three words of their own go on.
+        let reply = "Video studio mein render ho gaya hai, bas review baaki hai."
+        let miss = { (text: String) in Assistant.talkOverMiss(text, reply: reply) }
+        check(miss("theek") == "one word" && miss("कौन") == "one word" && miss("kya matlab") == "2 words"
+              && miss("acha theek hai") == "2 words" && miss("haan haan") == "only a “hmm”"
+              && miss("render ho gaya") == "only the reply's echo",
+              "a stray word or two over the reply lets it go on from where it paused")
+        check(miss("ruko") == nil && miss("बस") == nil && miss("ek minute ruko") == nil
+              && miss("mujhe pehle stage dikhao") == nil && miss("render kab hoga bhai") == nil,
+              "a stop word or three words of their own take the turn")
+
+        // Silero, ported: its weights load and silence is not speech.
+        if let url = SileroModel.resource, let model = SileroModel(url: url) {
+            let silence = [Float](repeating: 0, count: SileroModel.window)
+            let scores = (0..<8).map { _ in model.probability(silence[...]) }
+            check(scores.allSatisfy { $0 < 0.1 }, "Silero hears no speech in silence")
+            let vad = VoiceActivity(model: model)
+            for index in 1...5 { vad.inject(0.9, end: Double(index) * 0.032) }
+            let starting = vad.speaking
+            vad.inject(0.9, end: 0.192)
+            let started = vad.speaking
+            for index in 7...11 { vad.inject(0.2, end: Double(index) * 0.032) }
+            let hangover = vad.speaking
+            vad.inject(0.2, end: 0.384)
+            check(!starting && started && hangover && !vad.speaking && abs(vad.lastSpeech - 0.192) < 1e-9,
+                  "speech starts after 0.2 s of Silero's 0.7 and ends after 0.2 s below it (Pipecat's VAD)")
+            check(vad.speech(near: 0.19) && !vad.speech(near: 0.5), "the barge-in gate asks Silero about the same moment")
+        } else {
+            check(false, "Silero's weights (Resources/silero_vad.bin) load")
+        }
+        // The barge-in detector waits for Silero to call it a voice: a cough or a click doesn't pause her.
+        var gated = TalkDetector()
+        let never = BargeEval.pauses(played: played, heard: zip(quietEcho, late).map(+), detector: &gated) { _ in false }
+        var later = TalkDetector()
+        let agreed = BargeEval.pauses(played: played, heard: zip(quietEcho, late).map(+), detector: &later) { $0 >= 3.3 }
+        check(never.isEmpty && agreed.first.map { (3.3...3.45).contains($0.time) && abs($0.onset - 3) < 0.15 } == true,
+              "sound that isn't speech never pauses the reply; speech pauses it once Silero agrees")
     }
 
     private static func testHearing(_ check: (Bool, String) -> Void) {

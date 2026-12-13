@@ -102,7 +102,9 @@ final class CaptureReceiver: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
         let stamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         let time = stamp.isFinite && abs(now - stamp) < 2 ? stamp : now - duration
         let frame = AudioFrame(data: data, time: time, rms: sqrt(energy / count))
-        // Heard here, on the capture queue: a busy main thread can't delay a barge-in.
+        // Heard here, on the capture queue: a busy main thread can't delay a barge-in. Silero
+        // goes first, so the barge-in detector can ask it about this same moment.
+        VoiceActivity.shared.hear(frame)
         BargeIn.shared.hear(frame)
         sink.yield(frame)
     }

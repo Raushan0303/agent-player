@@ -238,8 +238,9 @@ struct TalkDetector {
     mutating func end() { hold() }
 
     /// One 10 ms frame of the mic, centred at `time`. Returns when the user's voice began, once
-    /// it has been heard long enough.
-    mutating func hear(_ mic: [Float], at time: Double) -> Double? {
+    /// it has been heard long enough and `speech` agrees it is a voice (Silero: a cough, a click
+    /// or music in Vesper's gaps is sound the echo can't explain, but not speech).
+    mutating func hear(_ mic: [Float], at time: Double, speech: @autoclosure () -> Bool = true) -> Double? {
         for band in floor.indices { floor[band] = min(mic[band], floor[band] * 1.005) }
         guard playing, let anchor, time >= armedAfter else {
             if !playing {
@@ -283,7 +284,7 @@ struct TalkDetector {
         if flags.count > Self.window { flags.removeFirst() }
         let count = flags.filter { $0.voice }.count
         let fresh = flags.suffix(6).filter { $0.voice }.count
-        guard count >= (strict ? 20 : Self.needed), fresh >= 2, let first = flags.first(where: { $0.voice }) else { return nil }
+        guard count >= (strict ? 20 : Self.needed), fresh >= 2, let first = flags.first(where: { $0.voice }), speech() else { return nil }
         playing = false // One alarm per reply until it plays on.
         flags = []
         return first.time - 0.016
@@ -480,7 +481,8 @@ final class BargeIn: @unchecked Sendable {
             samples.withUnsafeBufferPointer { buffer in
                 analyzer.push(buffer) { bands, end in
                     let center = frame.time + Double(end) / 16_000 - 0.016
-                    if let found = detector.hear(bands, at: center), onset == nil { onset = found }
+                    if let found = detector.hear(bands, at: center, speech: VoiceActivity.shared.speech(near: center)),
+                       onset == nil { onset = found }
                 }
             }
             if onset != nil { alarms += 1 }

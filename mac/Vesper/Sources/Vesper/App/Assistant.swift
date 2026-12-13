@@ -575,22 +575,39 @@ final class Assistant {
         pausedWait = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(extra == 0 ? 1.8 : 1)) } catch { return }
             guard let self, paused != nil else { return }
-            // Still talking, only no words back yet.
-            if extra < 2, now - input.lastSpeech < 0.4 { waitForWords(extra + 1); return }
+            // Still talking (Silero hears them), only no words back yet.
+            let talking = VoiceActivity.shared.available
+                ? BargeIn.clock - VoiceActivity.shared.lastSpeech < 0.4 : now - input.lastSpeech < 0.4
+            if extra < 2, talking { waitForWords(extra + 1); return }
             resumeReply("no words")
         }
     }
 
-    /// Words heard while the reply is paused. Real words stop it for good and go on as the next
-    /// turn. A "hmm" or a word of the reply itself doesn't count yet: false drops the update.
+    /// Pipecat's rule while the bot speaks (MinWordsUserTurnStartStrategy, min_words 3): a word or
+    /// two over a reply is a listener's noise, not a turn. It takes a stop word, or three words
+    /// that aren't a "hmm" and aren't all the reply coming back through the mic.
+    nonisolated static let wordsToTakeTurn = 3
+
+    /// Why words said over a paused reply don't take the turn; nil when they do.
+    nonisolated static func talkOverMiss(_ text: String, reply: String) -> String? {
+        if VoiceCommand.isHalt(text) { return nil }
+        let real = text.split(whereSeparator: \.isWhitespace).map(Echo.key)
+            .filter { !$0.isEmpty && !backchannel.contains($0) }
+        let replied = reply.split(whereSeparator: \.isWhitespace).map(Echo.key)
+        let new = real.filter { word in !replied.contains { Echo.same($0, word) } }
+        if real.isEmpty { return "only a “hmm”" }
+        if new.isEmpty { return "only the reply's echo" }
+        if real.count < wordsToTakeTurn { return real.count == 1 ? "one word" : "\(real.count) words" }
+        return nil
+    }
+
+    /// Words heard while the reply is paused. Enough of their own words stop it for good and go on
+    /// as the next turn; fewer let it go on from where it paused. False drops the update: an
+    /// interim may still grow into a sentence, so only a final one resumes the reply.
     private func confirmTalkOver(_ update: Transcript) -> Bool {
         guard let held = paused else { return true }
-        let real = update.text.split(whereSeparator: \.isWhitespace).map(Echo.key)
-            .filter { !$0.isEmpty && !Self.backchannel.contains($0) }
-        let reply = held.words.split(whereSeparator: \.isWhitespace).map(Echo.key)
-        let new = real.filter { word in !reply.contains { Echo.same($0, word) } }
-        guard !new.isEmpty || real.count >= 2 || VoiceCommand.isHalt(update.text) else {
-            if update.final { resumeReply(real.isEmpty ? "only a “hmm”" : "only the reply's echo") }
+        if let miss = Self.talkOverMiss(update.text, reply: held.words) {
+            if update.final { resumeReply(miss) }
             return false
         }
         paused = nil

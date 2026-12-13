@@ -75,6 +75,11 @@ final class VoiceInput {
     private var ignoreBefore: TimeInterval?
     private var lastRaw = ""
     private var lastNamed = false
+    /// Words Deepgram already closed while Silero still heard the user: the next words join them.
+    private var held: (text: String, named: Bool, measured: String)?
+    /// Silero's silence that ends a turn once Deepgram has heard a pause: Pipecat's stop_secs
+    /// before Smart Turn. Deepgram's own pause (500 ms) passes first, so most turns wait little more.
+    nonisolated static let endQuiet = 0.8
     private var idle: Task<Void, Never>?
     /// An open Deepgram socket waiting for the next turn (see `keepWarm`).
     private var spare: DeepgramSTT?
@@ -137,6 +142,7 @@ final class VoiceInput {
         stripWake = false
         lastText = ""
         lastSpeech = 0
+        held = nil
         ending = false
         pushToTalk = false
         holdingAudio = false
@@ -179,6 +185,7 @@ final class VoiceInput {
 
     /// `--gate-test` feeds a recording here instead of the microphone.
     func inject(_ frame: AudioFrame) {
+        VoiceActivity.shared.hear(frame)
         receive(frame)
     }
 
@@ -665,6 +672,7 @@ final class VoiceInput {
         guard !Self.off else { return }
         guard conversing else { return }
         muted = reply
+        held = nil
         endpoint?.cancel()
         lastText = ""
         deepgram?.flush()
@@ -680,6 +688,7 @@ final class VoiceInput {
         deafUntil = 0
         lastText = ""
         consumed = ""
+        held = nil
         utteranceStart = onset
         endpoint?.cancel()
         if let deepgram { deepgram.ignore(before: onset - 0.15) } else { ignoreBefore = onset - 0.15 }
@@ -708,6 +717,36 @@ final class VoiceInput {
             Log.note("conversation: quiet for \(Int(seconds)) s")
             onError(seconds < 60 ? .timeout : .idle)
         }
+    }
+
+    /// Deepgram heard a pause (500 ms). The turn ends once Silero has heard no voice for `endQuiet`;
+    /// if they talk on, their next words join these. Pipecat ends a turn on its VAD, not on the
+    /// transcriber's silence timer: a breath in the middle of a sentence is not the end of it.
+    /// A stop word never waits.
+    private func settle() {
+        guard let turn = held else { return }
+        let vad = VoiceActivity.shared
+        guard vad.available, !VoiceCommand.isHalt(turn.text) else { emitHeld(waited: 0); return }
+        let since = clock
+        endpoint?.cancel()
+        endpoint = Task { [weak self] in
+            while true {
+                guard let self, conversing, held != nil else { return }
+                let waited = clock - since
+                // Speech with no words from Deepgram (a cough, an "umm") holds it 3 s at most.
+                if clock - vad.lastSpeech >= Self.endQuiet || waited > 3 { emitHeld(waited: waited); return }
+                do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+            }
+        }
+    }
+
+    private func emitHeld(waited: Double) {
+        guard let turn = held else { return }
+        held = nil
+        let longer = waited >= 0.05 ? String(format: ", %.2f s more for Silero's silence", waited) : ""
+        // Only how it ended and how loud, never the words.
+        Log.note("heard: a request (\(turn.named ? "named, " : "")\(turn.measured))\(longer)")
+        onTranscript(Transcript(text: turn.text, final: true, named: turn.named))
     }
 
     private func heard(_ update: Transcript?) {
@@ -757,21 +796,25 @@ final class VoiceInput {
                 endpoint?.cancel()
                 // Only why and how loud, never the words.
                 Log.note("heard: ignored, \(verdict.rawValue) (\(measured))")
+                settle() // Words held from before the pause still end the turn.
             }
             return
         }
         endpoint?.cancel()
+        // Words held from before a pause they talked on through come first.
+        let whole = held.map { $0.text + " " + words } ?? words
+        let named = update.named || held?.named == true
         if update.final {
-            Log.note("heard: a request (\(update.named ? "named, " : "")\(measured))")
             if update.named { learnVoice(level) }
             expect() // They're talking to Vesper: the next few seconds count without the name too.
             lastText = ""
-            onTranscript(Transcript(text: words, final: true, named: update.named))
+            held = (whole, named, measured)
+            settle()
             return
         }
-        lastText = words
-        lastNamed = update.named
-        onTranscript(Transcript(text: words, final: false, named: update.named))
+        lastText = whole
+        lastNamed = named
+        onTranscript(Transcript(text: whole, final: false, named: named))
         // Rooms where Deepgram never hears a pause: the same words for 2.5 s end the turn.
         endpoint = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
@@ -780,6 +823,7 @@ final class VoiceInput {
             consumed = lastRaw
             let said = lastText
             lastText = ""
+            held = nil
             utteranceStart = nil
             lastFinal = clock
             expect()

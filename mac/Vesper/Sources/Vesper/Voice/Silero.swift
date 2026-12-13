@@ -244,6 +244,26 @@ enum SileroCheck {
             if score >= VoiceActivity.confidence { speech += 1 }
         }
         let elapsed = ProcessInfo.processInfo.systemUptime - began
+        if arguments.contains("--turns") {
+            // Where turns would end: Silero quiet for VoiceInput.endQuiet after speech.
+            let vad = VoiceActivity(model: SileroModel(url: url))
+            var talking = false, from = 0.0, turns: [String] = []
+            for window in 0..<samples.count / SileroModel.window {
+                let end = Double(window + 1) * 0.032
+                let frame = samples[window * SileroModel.window..<(window + 1) * SileroModel.window]
+                let data = Data(frame.flatMap { value -> [UInt8] in
+                    let int = Int16(max(-1, min(1, value)) * 32767).littleEndian
+                    return [UInt8(truncatingIfNeeded: int), UInt8(truncatingIfNeeded: int >> 8)]
+                })
+                vad.hear(AudioFrame(data: data, time: end - 0.032, rms: 0))
+                if !talking, vad.speaking { talking = true; from = vad.lastSpeech - 0.2 }
+                if talking, end - vad.lastSpeech >= VoiceInput.endQuiet {
+                    talking = false
+                    turns.append(String(format: "%.2f–%.2f s", max(0, from), vad.lastSpeech))
+                }
+            }
+            print("turns: " + turns.joined(separator: ", "))
+        }
         print(String(format: "%d windows, %d speech, largest difference from onnxruntime %.6f, %.3f ms a window",
                      windows, speech, worst, elapsed * 1000 / Double(max(windows, 1))))
         return windows > 0 && worst < 0.001
