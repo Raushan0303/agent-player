@@ -37,6 +37,11 @@ final class Assistant {
     /// The reply, paused because the user started talking over it (see `talkedOver`).
     private var paused: (words: String, at: TimeInterval)?
     private var pausedWait: Task<Void, Never>?
+    /// The sound over the reply came on the speakers, where it can't be told from Vesper's own
+    /// echo: she talks on, unchanged, while Deepgram listens for the user's words.
+    private var suspect = false
+    /// When words last came back while the reply was paused or suspected.
+    private var heardOverAt: TimeInterval?
     /// When the user's own words last cut a reply short: a "ruko" then is meant for everything.
     private var talkedOverAt: TimeInterval?
     private var feed: Task<Void, Never>?
@@ -513,6 +518,7 @@ final class Assistant {
         speaker.stop()
         replying = nil
         paused = nil
+        suspect = false
         pausedWait?.cancel()
         work?.cancel()
         work = nil
@@ -560,9 +566,25 @@ final class Assistant {
             }
             return
         }
+        heardOverAt = nil
+        // The rule: she never stops, not even for a moment, until a human voice is sure. On the
+        // laptop speakers the sound can't prove it (Silero hears her own voice as a voice too), so
+        // nothing changes, not her voice and not the screen, until Deepgram brings words: a stop
+        // word or two of their own stop her (confirmTalkOver). With earbuds there is no echo, so
+        // the sound alone is the user and the reply pauses at once.
+        if !BargeIn.shared.echoQuiet, state.session, input.conversing {
+            paused = (words, now)
+            suspect = true
+            Log.note("barge-in: a voice over the reply? she talks on while Deepgram listens for words")
+            HeardLog.note("sound over the reply (speakers): she talks on, waiting for words")
+            input.hearOver(words, since: onset)
+            waitForWords(pausedAt: BargeIn.clock)
+            return
+        }
         speaker.hold()
         paused = (words, now)
         Log.note(String(format: "barge-in: the reply paused %.0f ms after the user began", max(0, BargeIn.clock - onset) * 1000))
+        HeardLog.note("voice over the reply (earbuds): paused")
         if !(state.session && input.conversing) { begin(.bargeIn(onset)) }
         input.hearOver(words, since: onset)
         phase(.listening)
@@ -580,6 +602,14 @@ final class Assistant {
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                 guard let self, paused != nil else { return }
                 let waited = now - began
+                if suspect {
+                    // Words lag the voice by about a second; 2.5 s with none new means nobody spoke.
+                    if now - (heardOverAt ?? began) >= 2.5 || waited >= 6 {
+                        resumeReply(heardOverAt == nil ? "no words" : "too few words")
+                        return
+                    }
+                    continue
+                }
                 let vad = VoiceActivity.shared
                 guard vad.available else {
                     if waited >= 1.8, now - input.lastSpeech >= 0.4 || waited >= 3.8 { resumeReply("no words"); return }
@@ -618,9 +648,27 @@ final class Assistant {
     /// interim may still grow into a sentence, so only a final one resumes the reply.
     private func confirmTalkOver(_ update: Transcript) -> Bool {
         guard let held = paused else { return true }
+        heardOverAt = now
         if let miss = Self.talkOverMiss(update.text, reply: held.words) {
-            if update.final { resumeReply(miss) }
+            if update.final {
+                HeardLog.note("over the reply: \(update.text)  → \(miss), she goes on")
+                resumeReply(miss)
+            }
             return false
+        }
+        let halt = VoiceCommand.isHalt(update.text) || VoiceInput.isInterruption(update.text, during: held.words)
+        if suspect, !halt, !BargeIn.shared.heardVoice(within: 2.5) {
+            // Words, but no voice in the sound except hers: her own reply, misheard by Deepgram.
+            if update.final {
+                HeardLog.note("over the reply: \(update.text)  → no voice but hers, she goes on")
+                resumeReply("only the reply's echo")
+            }
+            return false
+        }
+        HeardLog.note("over the reply: \(update.text)  → she stops and listens")
+        if suspect {
+            suspect = false
+            phase(.listening)
         }
         paused = nil
         pausedWait?.cancel()
@@ -645,6 +693,8 @@ final class Assistant {
         pausedWait?.cancel()
         if why == "no words" { BargeIn.shared.falseAlarm() }
         Log.note("barge-in: \(why), the reply goes on")
+        if why == "no words" || why == "too few words" { HeardLog.note("over the reply: \(why), she goes on") }
+        suspect = false
         phase(.speaking)
         if state.session && input.conversing { input.mute(during: held.words) }
         speaker.resume()
@@ -1222,8 +1272,15 @@ final class Assistant {
         else { input.monitor(wake: wakeEnabled, speaking: words) }
         replying = words
         speaker.say(words, voice: voice, started: { [weak self] in self?.firstAudio() }) { [weak self] in
-            self?.replying = nil
-            self?.settle()
+            guard let self else { return }
+            replying = nil
+            // She finished while waiting to hear if someone spoke over her: their words are a turn.
+            if suspect {
+                suspect = false
+                paused = nil
+                pausedWait?.cancel()
+            }
+            settle()
         }
     }
 

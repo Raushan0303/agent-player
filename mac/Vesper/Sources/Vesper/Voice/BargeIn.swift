@@ -456,6 +456,10 @@ final class BargeIn: @unchecked Sendable {
                         strict ? ", busy room" : "", alarms, alarms == 1 ? "" : "s"))
     }
 
+    /// Vesper's voice comes back far below how loud she plays it (earbuds, or the speakers turned
+    /// right down): then a voice it hears is the user's own, and pausing at once can be trusted.
+    var echoQuiet: Bool { lock.withLock { detector.echoLevel < -25 } }
+
     /// The pause was for nothing (no words): it learns from the sound that set it off.
     func falseAlarm() {
         lock.withLock { detector.falseAlarm() }

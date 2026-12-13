@@ -563,9 +563,13 @@ enum SelfTest {
               && hearing.verdict(named: false, started: 125, openUntil: 110, level: 0.019, floor: quietRoom, confidence: 0.9) == .unaddressed,
               "the user at the Mac goes on talking without the name, any time in an open conversation")
         check(hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.006, floor: quietRoom, confidence: 0.9) == .quiet
-              && hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.025, floor: tvRoom, confidence: 0.9) == .quiet
+              && hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.018, floor: tvRoom, confidence: 0.9) == .quiet
               && hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.05, floor: tvRoom, confidence: 0.9) == .accept,
               "a voice across the room or no louder than the TV doesn't count; one at the Mac does")
+        // 2026-12-17: a -31 dBFS room and the user at -22 dBFS were "too quiet" at 10 dB over the room.
+        check(hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.079, floor: 0.028, confidence: 0.99) == .accept
+              && hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.045, floor: 0.028, confidence: 0.99) == .quiet,
+              "6 dB over the room is enough: the user's own voice in a busy room counts")
         check(hearing.verdict(named: true, started: 125, openUntil: 110, level: 0.009, floor: quietRoom) == .quiet,
               "even the name doesn't count when it is far away or from a speaker")
         check(hearing.verdict(named: false, started: 103, openUntil: 110, level: 0.05, floor: quietRoom, confidence: 0.3) == .unsure
