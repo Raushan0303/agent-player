@@ -517,7 +517,11 @@ enum SelfTest {
         check(miss("theek") == "one word" && miss("कौन") == "one word" && miss("acha theek") == "one word"
               && miss("haan haan") == "only a “hmm”" && miss("render ho gaya") == "only the reply's echo",
               "a stray word over the reply lets it go on from where it paused")
-        check(miss("ruko") == nil && miss("बस") == nil && miss("ruko ruko") == nil && miss("bas bas yaar") == nil
+        let list = "पहला, room का noise. दूसरा, too quiet check अब 6 dB पर है।"
+        check(Assistant.talkOverMiss("दूसरा, 2 quiet check", reply: list) != nil
+              && Assistant.talkOverMiss("दूसरा check नहीं समझा", reply: list) == nil,
+              "her own words misheard (“too” as “2”) never stop her; a run of the user's own does")
+        check(miss("ruko") == nil && miss("बस") == nil && miss("ruko ruko") == nil && miss("ruko yaar ruko") == nil
               && miss("kya matlab") == nil && miss("ek minute ruko") == nil && miss("mujhe pehle stage dikhao") == nil,
               "a stop word anywhere, or two words of their own, take the turn")
 

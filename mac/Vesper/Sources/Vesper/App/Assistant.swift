@@ -635,11 +635,12 @@ final class Assistant {
         if VoiceCommand.isHalt(text) || VoiceInput.isInterruption(text, during: reply) { return nil }
         let real = text.split(whereSeparator: \.isWhitespace).map(Echo.key)
             .filter { !$0.isEmpty && !backchannel.contains($0) }
-        let replied = reply.split(whereSeparator: \.isWhitespace).map(Echo.key)
-        let new = real.filter { word in !replied.contains { Echo.same($0, word) } }
         if real.isEmpty { return "only a “hmm”" }
-        if new.isEmpty { return "only the reply's echo" }
-        if real.count < wordsToTakeTurn { return real.count == 1 ? "one word" : "\(real.count) words" }
+        // Their own words come as a run Vesper isn't saying. Her voice coming back misheard is one
+        // odd word inside her own sentence ("दूसरा, 2 quiet check" for "दूसरा, too quiet check").
+        let run = Echo.foreignRun(real.joined(separator: " "), spoken: reply)
+        if run == 0 { return "only the reply's echo" }
+        if run < wordsToTakeTurn { return real.count == 1 ? "one word" : "one word not in her reply" }
         return nil
     }
 
@@ -1271,6 +1272,7 @@ final class Assistant {
         if state.session { input.mute(during: words) }
         else { input.monitor(wake: wakeEnabled, speaking: words) }
         replying = words
+        HeardLog.note("VESPER says: \(words)")
         speaker.say(words, voice: voice, started: { [weak self] in self?.firstAudio() }) { [weak self] in
             guard let self else { return }
             replying = nil
