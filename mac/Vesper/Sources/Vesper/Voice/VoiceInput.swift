@@ -746,6 +746,7 @@ final class VoiceInput {
         let longer = waited >= 0.05 ? String(format: ", %.2f s more for Silero's silence", waited) : ""
         // Only how it ended and how loud, never the words.
         Log.note("heard: a request (\(turn.named ? "named, " : "")\(turn.measured))\(longer)")
+        HeardLog.note("REQUEST (\(turn.measured))\(longer): \(turn.text)")
         onTranscript(Transcript(text: turn.text, final: true, named: turn.named))
     }
 
@@ -760,7 +761,9 @@ final class VoiceInput {
             // voice in the room, and in the real room that backup paused the reply for a TV or
             // someone talking 3 times out of 3. The user's own voice is caught by the sound itself
             // (BargeIn), which was right every time.
-            if Self.isInterruption(update.text, during: muted) { onSummon(.interruption) }
+            let stops = Self.isInterruption(update.text, during: muted)
+            if update.final || stops { HeardLog.note("while Vesper speaks: \(update.text)\(stops ? "  → a stop word, she stops" : "")") }
+            if stops { onSummon(.interruption) }
             return
         }
         guard now >= deafUntil || VoiceCommand.isHalt(update.text) else { deepgram?.flush(); return }
@@ -775,7 +778,10 @@ final class VoiceInput {
         if let echo, now < echo.until {
             if update.final { self.echo = nil }
             let kept = Echo.strip(words, spoken: echo.text)
-            if kept != words { Log.note("echo: dropped Vesper's own words") }
+            if kept != words {
+                Log.note("echo: dropped Vesper's own words")
+                if update.final { HeardLog.note("echo: \(words)  → kept: \(kept.isEmpty ? "nothing" : kept)") }
+            }
             guard let rest = firstText(kept) else { if update.final { lastText = ""; utteranceStart = nil }; return }
             words = rest
         }
@@ -796,6 +802,7 @@ final class VoiceInput {
                 endpoint?.cancel()
                 // Only why and how loud, never the words.
                 Log.note("heard: ignored, \(verdict.rawValue) (\(measured))")
+                HeardLog.note("ignored, \(verdict.rawValue) (\(measured)): \(words)")
                 settle() // Words held from before the pause still end the turn.
             }
             return
@@ -820,6 +827,7 @@ final class VoiceInput {
             do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
             guard let self, conversing, muted == nil, !lastText.isEmpty else { return }
             Log.note("conversation: no new words for 2.5 s")
+            HeardLog.note("REQUEST (no new words for 2.5 s): \(lastText)")
             consumed = lastRaw
             let said = lastText
             lastText = ""
