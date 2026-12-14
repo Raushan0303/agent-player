@@ -304,6 +304,11 @@ final class PCMPlayback: @unchecked Sendable {
             engine.prepare()
             try engine.start()
             latency = engine.outputNode.presentationLatency
+            // What the speakers play, for the mic's echo canceller (EchoCanceller.swift).
+            if EchoStage.enabled, let tap = EchoTap(format: engine.mainMixerNode.outputFormat(forBus: 0), latency: latency) {
+                engine.mainMixerNode.installTap(onBus: 0, bufferSize: 480, format: nil, block: EchoTap.block(tap))
+                EchoReference.shared.expect()
+            }
             BargeIn.shared.began(id)
         }
         guard engine.isRunning else { throw VoiceIssue.device }

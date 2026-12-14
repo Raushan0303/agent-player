@@ -76,6 +76,8 @@ final class Resampler: @unchecked Sendable {
 /// Capture callbacks arrive on a private queue; only owned PCM bytes cross to the main actor.
 final class CaptureReceiver: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let sink: AsyncStream<AudioFrame>.Continuation
+    /// Vesper's own voice comes out here, before Silero, barge-in or Deepgram hear the mic.
+    let echo = EchoStage()
 
     init(_ sink: AsyncStream<AudioFrame>.Continuation) { self.sink = sink }
 
@@ -101,7 +103,14 @@ final class CaptureReceiver: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
         let now = AVAudioTime.seconds(forHostTime: mach_absolute_time())
         let stamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
         let time = stamp.isFinite && abs(now - stamp) < 2 ? stamp : now - duration
-        let frame = AudioFrame(data: data, time: time, rms: sqrt(energy / count))
+        let heard = AudioFrame(data: data, time: time, rms: sqrt(energy / count))
+        let frame: AudioFrame
+        if let echo {
+            guard let cleaned = echo.process(heard) else { return } // waiting for the speaker's reference
+            frame = cleaned
+        } else {
+            frame = heard
+        }
         // Heard here, on the capture queue: a busy main thread can't delay a barge-in. Silero
         // goes first, so the barge-in detector can ask it about this same moment.
         VoiceActivity.shared.hear(frame)
@@ -149,7 +158,7 @@ final class Microphone {
         stop()
         let device = try InputDevice.preferred()
         guard let uid = device.uid, let capture = AVCaptureDevice(uniqueID: uid) else { throw VoiceIssue.device }
-        Log.note("mic start device=\(device.id) builtIn=\(device.transport == kAudioDeviceTransportTypeBuiltIn) mode=\(Self.modeName)")
+        Log.note("mic start device=\(device.id) builtIn=\(device.transport == kAudioDeviceTransportTypeBuiltIn) mode=\(Self.modeName) echoCancel=\(EchoStage.enabled ? "AEC3" : "off")")
         if device.transport != kAudioDeviceTransportTypeBuiltIn,
            !UserDefaults.standard.bool(forKey: "defaultMicHintShown") {
             UserDefaults.standard.set(true, forKey: "defaultMicHintShown")
@@ -207,7 +216,10 @@ final class Microphone {
     }
 
     func stop() {
-        if session != nil { Log.note("mic stop") }
+        if session != nil {
+            let echo = receiver?.echo.map { " (AEC3: \($0.stats))" } ?? ""
+            Log.note("mic stop" + echo)
+        }
         delayedRestart?.cancel()
         delayedRestart = nil
         if let errorObserver { NotificationCenter.default.removeObserver(errorObserver) }

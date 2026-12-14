@@ -1,0 +1,7 @@
+module CAEC {
+    header "vesper_aec.h"
+    link "vesperaec"
+    link "c++"
+    link framework "CoreFoundation"
+    export *
+}
