@@ -40,7 +40,7 @@ final class Assistant {
     /// The sound over the reply came on the speakers, where it can't be told from Vesper's own
     /// echo: she talks on, unchanged, while Deepgram listens for the user's words.
     private var suspect = false
-    /// Clears their in-progress words from the captions when they never became a request.
+    /// Clears their words from under the orb a moment after they finish.
     private var liveFade: Task<Void, Never>?
     /// When words last came back while the reply was paused or suspected.
     private var heardOverAt: TimeInterval?
@@ -740,11 +740,15 @@ final class Assistant {
     private func showLive(_ update: Transcript) {
         guard OrbState.captionsOn, !update.final, state.phase != .speaking || paused != nil && !suspect,
               let words = firstText(update.text) else { return }
-        state.liveWords = words
+        state.hear(words, done: false)
+        fadeHeard(after: 2.5)
+    }
+
+    private func fadeHeard(after seconds: Double) {
         liveFade?.cancel()
         liveFade = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
-            self?.state.liveWords = ""
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            self?.state.clearCaptions()
         }
     }
 
@@ -882,8 +886,8 @@ final class Assistant {
 
     private func startTurn(_ words: String, named: Bool, released: TimeInterval? = nil, push: Bool = false) {
         let arrived = now
-        liveFade?.cancel()
-        state.caption(you: true, words)
+        state.hear(words, done: true)
+        fadeHeard(after: 3.5)
         interrupt(keepSend: push)
         // Kept if this utterance's interim words already opened something; reset if none came.
         if !push && instantStale {
@@ -1290,7 +1294,6 @@ final class Assistant {
         if state.session { input.mute(during: words) }
         else { input.monitor(wake: wakeEnabled, speaking: words) }
         replying = words
-        state.caption(you: false, words)
         HeardLog.note("VESPER says: \(words)")
         speaker.say(words, voice: voice, started: { [weak self] in self?.firstAudio() }) { [weak self] in
             guard let self else { return }

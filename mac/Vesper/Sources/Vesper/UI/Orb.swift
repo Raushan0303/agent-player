@@ -255,8 +255,7 @@ private struct MeshOrb: View {
 // MARK: - Status: one word under the orb, like Skydive's "Listening · Working"
 
 /// A Liquid Glass capsule says what Vesper is doing in one word; a rare message ("WhatsApp nahi
-/// kholta") comes as a small notification. Under it, the conversation as live captions: your
-/// words as you speak, then hers.
+/// kholta") comes as a small notification. Under it, the user's own words as they speak.
 struct BriefingView: View {
     let state: OrbState
 
@@ -273,15 +272,16 @@ struct BriefingView: View {
                         .transition(.scale(scale: 0.85, anchor: .top).combined(with: .opacity))
                 }
             }
-            if !state.captions.isEmpty || !state.liveWords.isEmpty {
-                CaptionsCard(lines: state.captions, live: state.liveWords)
-                    .transition(.asymmetric(insertion: .scale(scale: 0.94, anchor: .top).combined(with: .opacity), removal: .opacity))
+            if !state.heard.isEmpty {
+                HeardCaption(text: state.heard, done: state.heardDone)
+                    .transition(.asymmetric(insertion: .scale(scale: 0.96, anchor: .top).combined(with: .opacity),
+                                            removal: .opacity.animation(.easeOut(duration: 0.45))))
             }
         }
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: notice)
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: word)
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: state.captions)
-        .animation(.easeOut(duration: 0.15), value: state.liveWords)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: state.heard.isEmpty)
+        .animation(.easeOut(duration: 0.25), value: state.heardDone)
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.top, 8)
@@ -289,45 +289,38 @@ struct BriefingView: View {
     }
 }
 
-/// The conversation as captions: the newest line bright, older ones fading; your words in
-/// progress in grey, newest words always in view.
-private struct CaptionsCard: View {
-    let lines: [Caption]
-    let live: String
+/// What the user is saying, in one quiet capsule: soft while the words are coming (the newest
+/// always in view, older ones slipping off the left), bright once Vesper has taken the sentence.
+private struct HeardCaption: View {
+    let text: String
+    let done: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                row(you: line.you, text: line.text)
-                    .opacity(index == lines.count - 1 ? (live.isEmpty ? 1 : 0.7) : 0.45)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+        HStack(alignment: .center, spacing: 10) {
+            if !done {
+                Image(systemName: "waveform")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.ice)
+                    .symbolEffect(.variableColor.iterative, options: .repeating)
+                    .transition(.scale.combined(with: .opacity))
             }
-            if !live.isEmpty {
-                row(you: true, text: live, live: true)
-                    .transition(.opacity)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
-        .frame(width: 420, alignment: .leading)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-    }
-
-    private func row(you: Bool, text: String, live: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 9) {
-            Text(you ? "You" : "Vesper")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(you ? AnyShapeStyle(.white.opacity(0.55)) : AnyShapeStyle(Theme.iris))
-                .frame(width: 44, alignment: .leading)
             Text(text)
-                .font(.system(size: 14, weight: you ? .regular : .medium))
-                .foregroundStyle(.white.opacity(live ? 0.6 : 0.93))
-                .lineLimit(live ? 2 : (you ? 2 : 4))
-                .truncationMode(live ? .head : .tail)
-                .lineSpacing(1.5)
+                .font(.system(size: 15, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(done ? 0.96 : 0.62))
+                .lineLimit(2)
+                .truncationMode(.head)
+                .multilineTextAlignment(.leading)
+                .lineSpacing(2)
+                .contentTransition(.interpolate)
+                .animation(.easeOut(duration: 0.18), value: text)
+                .frame(maxWidth: 380, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 11)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+        .accessibilityLabel(done ? "You said: \(text)" : "Hearing: \(text)")
     }
 }
 
