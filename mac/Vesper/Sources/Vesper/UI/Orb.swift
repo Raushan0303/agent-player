@@ -272,15 +272,16 @@ struct BriefingView: View {
                         .transition(.scale(scale: 0.85, anchor: .top).combined(with: .opacity))
                 }
             }
-            if !state.heard.isEmpty {
-                HeardCaption(text: state.heard, done: state.heardDone)
+            if !state.heard.isEmpty || !state.did.isEmpty {
+                HeardCaption(text: state.heard, done: state.heardDone, did: state.did)
                     .transition(.asymmetric(insertion: .scale(scale: 0.96, anchor: .top).combined(with: .opacity),
                                             removal: .opacity.animation(.easeOut(duration: 0.45))))
             }
         }
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: notice)
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: word)
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: state.heard.isEmpty)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: state.heard.isEmpty && state.did.isEmpty)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: state.did)
         .animation(.easeOut(duration: 0.25), value: state.heardDone)
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -294,33 +295,51 @@ struct BriefingView: View {
 private struct HeardCaption: View {
     let text: String
     let done: Bool
+    /// What Vesper did, a quieter line under their words.
+    let did: String
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            if !done {
-                Image(systemName: "waveform")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.ice)
-                    .symbolEffect(.variableColor.iterative, options: .repeating)
-                    .transition(.scale.combined(with: .opacity))
+        VStack(alignment: .leading, spacing: 7) {
+            if !text.isEmpty {
+                HStack(alignment: .center, spacing: 10) {
+                    if !done {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.ice)
+                            .symbolEffect(.variableColor.iterative, options: .repeating)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                    Text(text)
+                        .font(.system(size: 15, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(done ? 0.96 : 0.62))
+                        .lineLimit(2)
+                        .truncationMode(.head)
+                        .lineSpacing(2)
+                        .contentTransition(.interpolate)
+                        .animation(.easeOut(duration: 0.18), value: text)
+                        .frame(maxWidth: 380, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            Text(text)
-                .font(.system(size: 15, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(done ? 0.96 : 0.62))
-                .lineLimit(2)
-                .truncationMode(.head)
-                .multilineTextAlignment(.leading)
-                .lineSpacing(2)
-                .contentTransition(.interpolate)
-                .animation(.easeOut(duration: 0.18), value: text)
-                .frame(maxWidth: 380, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
+            if !did.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(did)
+                        .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 380, alignment: .leading)
+                }
+                .foregroundStyle(Theme.mint.opacity(0.9))
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 11)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
         .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
-        .accessibilityLabel(done ? "You said: \(text)" : "Hearing: \(text)")
+        .accessibilityElement(children: .combine)
     }
 }
 

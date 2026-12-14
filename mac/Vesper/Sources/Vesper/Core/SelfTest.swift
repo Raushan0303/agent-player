@@ -903,6 +903,11 @@ enum SelfTest {
         let open = try? Orchestrator.decode(#"{"say":"ये रहा।","actions":[{"type":"open_url","session_id":"new","text":"https://example.org/preview"}]}"#)
         check(open?.actions.first?.kind == .openURL && open?.actions.first?.text == url &&
               Orchestrator.schema.contains("\"open_url\""), "open_url decodes and is allowed by the API schema")
+        check(Reflex.summary([.openURL("https://www.google.com/search?q=science+notes+pdf", app: "Google Chrome")]) == "Searched “science notes pdf” · google.com"
+              && Reflex.summary([.openApp("Calculator"), .keys("escape"), .type("25+17=")]) == "Opened Calculator  ·  Typed “25+17=”"
+              && Reflex.summary([.openURL("https://maps.apple.com/", app: nil)]) == "Opened maps.apple.com"
+              && Reflex.summary([.keys("cmd+t")]) == nil,
+              "what the reflex did reads as a short line under the user's words")
         let queue = Plan(say: "ठीक है।", actions: [.init(type: "show_pending", session_id: "", text: "")])
         check(queue.focused(on: subjects).actions == [.init(type: "show_task", session_id: "new", text: "")]
               && queue.focused(on: []) == queue && Plan(say: "", actions: []).focused(on: subjects).actions.isEmpty,

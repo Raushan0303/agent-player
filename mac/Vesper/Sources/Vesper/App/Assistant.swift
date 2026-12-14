@@ -1748,6 +1748,12 @@ final class Assistant {
                 return false
             }
             if !steps.isEmpty { remember("assistant", "[did: \(Reflex.describe(steps))]") }
+            // Done without a word: say so on screen, under their words, so it never looks stuck.
+            if say.isEmpty, OrbState.captionsOn, let done = Reflex.summary(steps) {
+                state.did = done
+                overlay.present()
+                fadeHeard(after: 5)
+            }
             if !say.isEmpty { remember("assistant", say) }
             respond(say)
             return true

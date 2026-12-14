@@ -131,6 +131,26 @@ enum Reflex {
         }.joined(separator: ", ")
     }
 
+    /// For the screen, under their words: what was done, in a few words ("Searched “x” · google.com").
+    nonisolated static func summary(_ steps: [Step]) -> String? {
+        let parts = steps.compactMap { step -> String? in
+            switch step {
+            case .openApp(let name): return "Opened \(name)"
+            case .openURL(let link, let app):
+                guard let url = URL(string: link), let host = url.host() else { return "Opened a link" }
+                let site = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                    .first { ["q", "search_query", "query", "k", "text"].contains($0.name) }?.value?
+                    .replacingOccurrences(of: "+", with: " ") // form encoding: "+" is a space
+                if let query = firstText(query) { return "Searched “\(query)” · \(site)" }
+                return "Opened \(site)" + (app.map { " in \($0)" } ?? "")
+            case .type(let text): return "Typed “\(text.count > 32 ? text.prefix(32) + "…" : text)”"
+            case .keys, .wait: return nil
+            }
+        }
+        return parts.isEmpty ? nil : parts.prefix(2).joined(separator: "  ·  ")
+    }
+
     /// For the conversation memory, so "isme 2 aur jod" knows what happened.
     nonisolated static func describe(_ steps: [Step]) -> String {
         steps.map { step in
