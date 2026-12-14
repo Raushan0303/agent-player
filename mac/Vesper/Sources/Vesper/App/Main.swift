@@ -112,6 +112,9 @@ struct VesperMain {
             Task { @MainActor in exit(await EchoTest.run(CommandLine.arguments) ? EXIT_SUCCESS : EXIT_FAILURE) }
             RunLoop.main.run()
         }
+        if CommandLine.arguments.contains("--speaker-test") {
+            exit(SpeakerCheck.run(CommandLine.arguments) ? EXIT_SUCCESS : EXIT_FAILURE)
+        }
         if CommandLine.arguments.contains("--vad-test") {
             exit(SileroCheck.run(CommandLine.arguments) ? EXIT_SUCCESS : EXIT_FAILURE)
         }

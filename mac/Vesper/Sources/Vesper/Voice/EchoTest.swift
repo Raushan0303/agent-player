@@ -213,7 +213,10 @@ enum EchoTest {
 
     private static func db(_ audio: ArraySlice<Float>) -> Double { 20 * log10(max(Double(rms(audio)), 1e-6)) }
 
-    private static func load(_ url: URL, rate: Double) throws -> [Float] {
+    /// A sound file as 16 kHz mono samples.
+    nonisolated static func wav16k(_ url: URL) throws -> [Float] { try load(url, rate: 16_000) }
+
+    private nonisolated static func load(_ url: URL, rate: Double) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else {
             throw Failure("cannot read \(url.lastPathComponent)")
@@ -223,7 +226,7 @@ enum EchoTest {
         return try resample(samples, from: file.processingFormat.sampleRate, to: rate)
     }
 
-    static func resample(_ samples: [Float], from: Double, to: Double) throws -> [Float] {
+    nonisolated static func resample(_ samples: [Float], from: Double, to: Double) throws -> [Float] {
         if from == to { return samples }
         guard let source = AVAudioFormat(standardFormatWithSampleRate: from, channels: 1),
               let target = AVAudioFormat(standardFormatWithSampleRate: to, channels: 1),

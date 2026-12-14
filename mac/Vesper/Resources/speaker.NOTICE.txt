@@ -1,0 +1,4 @@
+SpeakerEmbedding.mlmodelc: WeSpeaker ResNet34 speaker embedding (voxceleb_resnet34_LM),
+from https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM, licensed CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). Converted from ONNX to Core ML
+(scripts/speaker_convert.py), weights unchanged. WeSpeaker: https://github.com/wenet-e2e/wespeaker

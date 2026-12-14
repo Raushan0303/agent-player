@@ -903,6 +903,21 @@ enum SelfTest {
         let open = try? Orchestrator.decode(#"{"say":"ये रहा।","actions":[{"type":"open_url","session_id":"new","text":"https://example.org/preview"}]}"#)
         check(open?.actions.first?.kind == .openURL && open?.actions.first?.text == url &&
               Orchestrator.schema.contains("\"open_url\""), "open_url decodes and is allowed by the API schema")
+        do {
+            // The voice print: trusted after three turns, near 1 for the same voice, low for another.
+            let me = (0..<256).map { Float(sin(Double($0))) }, other = (0..<256).map { Float(cos(Double($0) * 3)) }
+            func unit(_ v: [Float]) -> [Float] { let n = sqrt(v.reduce(0) { $0 + $1 * $1 }); return v.map { $0 / n } }
+            var print = VoicePrint()
+            print.learn(unit(me)); print.learn(unit(me))
+            let early = print.score(unit(me))
+            print.learn(unit(me))
+            let mine = print.score(unit(me)) ?? 0, theirs = print.score(unit(other)) ?? 1
+            // 1 s of a 1 kHz tone: 98 frames of 80 bins, and the energy sits in the 1 kHz bins.
+            let tone = (0..<16_000).map { Float(0.3 * sin(2 * Double.pi * 1000 * Double($0) / 16_000)) }
+            let feats = Fbank.compute(tone)
+            check(early == nil && mine > 0.99 && abs(theirs) < 0.3 && feats.count == 98 * 80,
+                  "the voice print trusts three turns and tells one voice from another; the filterbank frames 1 s as 98")
+        }
         check(Reflex.summary([.openURL("https://www.google.com/search?q=science+notes+pdf", app: "Google Chrome")]) == "Searched “science notes pdf” · google.com"
               && Reflex.summary([.openApp("Calculator"), .keys("escape"), .type("25+17=")]) == "Opened Calculator  ·  Typed “25+17=”"
               && Reflex.summary([.openURL("https://maps.apple.com/", app: nil)]) == "Opened maps.apple.com"

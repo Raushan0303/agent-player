@@ -76,7 +76,7 @@ final class VoiceInput {
     private var lastRaw = ""
     private var lastNamed = false
     /// Words Deepgram already closed while Silero still heard the user: the next words join them.
-    private var held: (text: String, named: Bool, measured: String)?
+    private var held: (text: String, named: Bool, measured: String, start: TimeInterval)?
     /// Silero's silence that ends a turn once Deepgram has heard a pause: Pipecat's stop_secs
     /// before Smart Turn. Deepgram's own pause (500 ms) passes first, so most turns wait little more.
     nonisolated static let endQuiet = 0.8
@@ -97,6 +97,11 @@ final class VoiceInput {
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     /// Host time, the clock of `AudioFrame.time`.
     private var clock: TimeInterval { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
+
+    /// The user's voice (see VoicePrint): who is talking, not only how loud.
+    private var voicePrint = VoicePrint.load()
+    /// ⌥⌥ just opened a conversation: its first request is the user's own, so it teaches the print.
+    private var openedByKey: TimeInterval?
 
     // Hands-free words must be meant for Vesper (see Hearing).
     private var hearing = Hearing(voice: VoiceInput.savedVoice)
@@ -438,6 +443,7 @@ final class VoiceInput {
         switch source {
         case .manual:
             turnStart = start
+            if continuous { openedByKey = clock }
         case .push(let press):
             pushToTalk = true
             holdingAudio = true
@@ -562,7 +568,16 @@ final class VoiceInput {
     private func finishPush() {
         guard pushToTalk else { return }
         let words = lastText
-        if let turnStart, firstText(words) != nil { learnVoice(Hearing.level(recent.audio(since: turnStart))) }
+        if let turnStart, firstText(words) != nil {
+            learnVoice(Hearing.level(recent.audio(since: turnStart)))
+            // Holding the key is the user's own word: it teaches whose voice they have.
+            let samples = Self.samples(recent.audio(since: turnStart))
+            Task { [weak self] in
+                guard let embedding = await Task.detached(operation: { SpeakerModel.shared.embedding(samples) }).value,
+                      let self, (voicePrint.score(embedding) ?? 1) >= VoiceLock.teachFloor else { return }
+                learnPrint(embedding)
+            }
+        }
         reset()
         onTranscript(Transcript(text: words, final: true, named: true))
     }
@@ -744,10 +759,65 @@ final class VoiceInput {
         guard let turn = held else { return }
         held = nil
         let longer = waited >= 0.05 ? String(format: ", %.2f s more for Silero's silence", waited) : ""
-        // Only how it ended and how loud, never the words.
-        Log.note("heard: a request (\(turn.named ? "named, " : "")\(turn.measured))\(longer)")
-        HeardLog.note("REQUEST (\(turn.measured))\(longer): \(turn.text)")
-        onTranscript(Transcript(text: turn.text, final: true, named: turn.named))
+        deliver(turn.text, named: turn.named, measured: turn.measured, since: turn.start, note: longer)
+    }
+
+    /// A finished request goes on, once it is known whose voice it was (VoiceLock): in "shadow" the
+    /// score is only written down; "on" drops unnamed words in someone else's voice. A stop word
+    /// never waits. Turns that are surely the user's teach the print.
+    private func deliver(_ text: String, named: Bool, measured: String, since start: TimeInterval, note: String = "") {
+        let key = openedByKey.map { clock - $0 < 20 } ?? false
+        openedByKey = nil
+        let pass = { [weak self] (voice: String) in
+            guard let self else { return }
+            // Only how it ended and how loud, never the words.
+            Log.note("heard: a request (\(named ? "named, " : "")\(measured))\(note)")
+            HeardLog.note("REQUEST (\(measured)\(voice))\(note): \(text)")
+            onTranscript(Transcript(text: text, final: true, named: named))
+        }
+        guard VoiceLock.mode != .off, SpeakerModel.shared.available, !VoiceCommand.isHalt(text) else { pass(""); return }
+        let samples = Self.samples(recent.audio(since: start))
+        let level = Hearing.level(recent.audio(since: start))
+        Task { [weak self] in
+            let embedding = await Task.detached { SpeakerModel.shared.embedding(samples) }.value
+            guard let self else { return }
+            let score = embedding.flatMap { voicePrint.score($0) }
+            let voice = score.map { String(format: ", voice %.2f", $0) }
+                ?? (embedding == nil ? ", voice: too short" : ", voice: learning \(voicePrint.samples)/\(VoicePrint.ready)")
+            if let embedding {
+                // Theirs for sure: the name, or the first words after they pressed ⌥⌥ at the Mac, said
+                // close (as loud as they usually are) and not plainly someone else.
+                let close = level >= hearing.voice * 0.7
+                if named && (score ?? 1) >= VoiceLock.teachFloor
+                    || key && close && (score ?? 1) >= VoiceLock.teachFloor
+                    || (score ?? 0) >= VoiceLock.sure {
+                    learnPrint(embedding)
+                }
+            }
+            if VoiceLock.mode == .on, !named, let score, score < VoiceLock.threshold {
+                Log.note("heard: ignored, not the user's voice (\(measured), voice \(String(format: "%.2f", score)))")
+                HeardLog.note("ignored, not your voice (\(measured)\(voice)): \(text)")
+                return
+            }
+            pass(voice)
+        }
+    }
+
+    private func learnPrint(_ embedding: [Float]) {
+        voicePrint.learn(embedding)
+        // A test recording must not teach the real app whose voice the user has.
+        if !Self.testAudio { voicePrint.save() }
+        if voicePrint.samples == VoicePrint.ready { Log.note("voice print: learned the user's voice") }
+    }
+
+    /// 16-bit frames as samples in [-1, 1].
+    private static func samples(_ frames: [AudioFrame]) -> [Float] {
+        var out: [Float] = []
+        out.reserveCapacity(frames.reduce(0) { $0 + $1.data.count / 2 })
+        for frame in frames {
+            frame.data.withUnsafeBytes { out += $0.bindMemory(to: Int16.self).map { Float($0) / 32768 } }
+        }
+        return out
     }
 
     private func heard(_ update: Transcript?) {
@@ -815,7 +885,7 @@ final class VoiceInput {
             if update.named { learnVoice(level) }
             expect() // They're talking to Vesper: the next few seconds count without the name too.
             lastText = ""
-            held = (whole, named, measured)
+            held = (whole, named, measured, held?.start ?? started)
             settle()
             return
         }
@@ -827,15 +897,15 @@ final class VoiceInput {
             do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
             guard let self, conversing, muted == nil, !lastText.isEmpty else { return }
             Log.note("conversation: no new words for 2.5 s")
-            HeardLog.note("REQUEST (no new words for 2.5 s): \(lastText)")
             consumed = lastRaw
             let said = lastText
+            let began = utteranceStart ?? clock - 3
             lastText = ""
             held = nil
             utteranceStart = nil
             lastFinal = clock
             expect()
-            onTranscript(Transcript(text: said, final: true, named: lastNamed))
+            deliver(said, named: lastNamed, measured: "no new words for 2.5 s", since: began)
         }
     }
 }
