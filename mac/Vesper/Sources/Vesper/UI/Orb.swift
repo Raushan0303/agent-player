@@ -273,7 +273,7 @@ struct BriefingView: View {
                 }
             }
             if !state.heard.isEmpty || !state.did.isEmpty {
-                HeardCaption(text: state.heard, done: state.heardDone, did: state.did)
+                HeardCaption(text: state.heard, done: state.heardDone, did: state.did, aside: state.aside)
                     .transition(.asymmetric(insertion: .scale(scale: 0.96, anchor: .top).combined(with: .opacity),
                                             removal: .opacity.animation(.easeOut(duration: 0.45))))
             }
@@ -282,6 +282,7 @@ struct BriefingView: View {
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: word)
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: state.heard.isEmpty && state.did.isEmpty)
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: state.did)
+        .animation(.easeOut(duration: 0.3), value: state.aside)
         .animation(.easeOut(duration: 0.25), value: state.heardDone)
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -297,6 +298,8 @@ private struct HeardCaption: View {
     let done: Bool
     /// What Vesper did, a quieter line under their words.
     let did: String
+    /// Heard, but not taken as a request: their words dim and a quiet line says so.
+    var aside = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -311,7 +314,7 @@ private struct HeardCaption: View {
                     }
                     Text(text)
                         .font(.system(size: 15, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(done ? 0.96 : 0.62))
+                        .foregroundStyle(.white.opacity(aside ? 0.45 : done ? 0.96 : 0.62))
                         .lineLimit(2)
                         .truncationMode(.head)
                         .lineSpacing(2)
@@ -332,6 +335,17 @@ private struct HeardCaption: View {
                         .frame(maxWidth: 380, alignment: .leading)
                 }
                 .foregroundStyle(Theme.mint.opacity(0.9))
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if aside && did.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "ear")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("सुना, पर मेरे लिए नहीं लगा")
+                        .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white.opacity(0.5))
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }

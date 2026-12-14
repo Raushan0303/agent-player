@@ -126,6 +126,15 @@ final class VoiceInput {
     init() {
         mic.onNotice = { [weak self] in self?.onNotice($0) }
         mic.onFailure = { [weak self] in self?.onError(.device) }
+        // The speaker model loads, and runs once, off the main thread now, so the first request
+        // doesn't wait for it.
+        if VoiceLock.mode != .off {
+            Task.detached(priority: .utility) {
+                let started = Date()
+                _ = SpeakerModel.shared.embedding([Float](repeating: 0.001, count: SpeakerModel.shortest))
+                Log.note("voice print: model ready in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+            }
+        }
     }
 
     private func reset(keepingLocal: Bool = false) {
@@ -222,8 +231,10 @@ final class VoiceInput {
         muting = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
             guard let self, micOff else { return }
+            // A sentence already over, still waiting on Silero's silence, goes on now.
+            if held != nil { emitHeld(waited: 0) }
             // Deepgram's final didn't come: the words so far are the turn.
-            if conversing, firstText(lastText) != nil {
+            else if conversing, firstText(lastText) != nil {
                 let said = lastText
                 lastText = ""
                 onTranscript(Transcript(text: said, final: true, named: lastNamed))
@@ -762,20 +773,27 @@ final class VoiceInput {
         deliver(turn.text, named: turn.named, measured: turn.measured, since: turn.start, note: longer)
     }
 
-    /// A finished request goes on, once it is known whose voice it was (VoiceLock): in "shadow" the
-    /// score is only written down; "on" drops unnamed words in someone else's voice. A stop word
-    /// never waits. Turns that are surely the user's teach the print.
+    /// A finished request goes on. Only "on" waits to know whose voice it was (VoiceLock) and drops
+    /// unnamed words in someone else's voice; "shadow" and named words go on at once, the score
+    /// written down after. A stop word never waits. Turns that are surely the user's teach the print.
     private func deliver(_ text: String, named: Bool, measured: String, since start: TimeInterval, note: String = "") {
         let key = openedByKey.map { clock - $0 < 20 } ?? false
         openedByKey = nil
-        let pass = { [weak self] (voice: String) in
-            guard let self else { return }
+        let send = { [weak self] in
+            self?.onTranscript(Transcript(text: text, final: true, named: named))
+        }
+        let write = { (voice: String) in
             // Only how it ended and how loud, never the words.
             Log.note("heard: a request (\(named ? "named, " : "")\(measured))\(note)")
             HeardLog.note("REQUEST (\(measured)\(voice))\(note): \(text)")
-            onTranscript(Transcript(text: text, final: true, named: named))
         }
-        guard VoiceLock.mode != .off, SpeakerModel.shared.available, !VoiceCommand.isHalt(text) else { pass(""); return }
+        guard VoiceLock.mode != .off, SpeakerModel.shared.available, !VoiceCommand.isHalt(text) else {
+            write("")
+            send()
+            return
+        }
+        let waits = VoiceLock.mode == .on && !named
+        if !waits { send() }
         let samples = Self.samples(recent.audio(since: start))
         let level = Hearing.level(recent.audio(since: start))
         Task { [weak self] in
@@ -794,12 +812,13 @@ final class VoiceInput {
                     learnPrint(embedding)
                 }
             }
-            if VoiceLock.mode == .on, !named, let score, score < VoiceLock.threshold {
+            if waits, let score, score < VoiceLock.threshold {
                 Log.note("heard: ignored, not the user's voice (\(measured), voice \(String(format: "%.2f", score)))")
                 HeardLog.note("ignored, not your voice (\(measured)\(voice)): \(text)")
                 return
             }
-            pass(voice)
+            write(voice)
+            if waits { send() }
         }
     }
 

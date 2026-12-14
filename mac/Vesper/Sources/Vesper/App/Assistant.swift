@@ -42,6 +42,8 @@ final class Assistant {
     private var suspect = false
     /// Clears their words from under the orb a moment after they finish.
     private var liveFade: Task<Void, Never>?
+    /// When M twice last closed the mic: a sentence finishing just then is still answered.
+    private var micClosedAt: TimeInterval?
     /// When words last came back while the reply was paused or suspected.
     private var heardOverAt: TimeInterval?
     /// When the user's own words last cut a reply short: a "ruko" then is meant for everything.
@@ -280,6 +282,7 @@ final class Assistant {
         input.turnMicOff { [weak self] in
             guard let self else { return }
             // The conversation is over; the turn they just finished goes on to its answer.
+            micClosedAt = now
             if state.session {
                 sessionEnded = now
                 state.session = false
@@ -744,6 +747,15 @@ final class Assistant {
         fadeHeard(after: 2.5)
     }
 
+    /// Their words didn't seem meant for Vesper: they stay a moment, dimmed, with a quiet line
+    /// saying so, so the orb never just sits on "Listening" as if nothing was heard.
+    private func setAside() {
+        guard OrbState.captionsOn, !state.heard.isEmpty else { return }
+        state.aside = true
+        overlay.present()
+        fadeHeard(after: 3)
+    }
+
     private func fadeHeard(after seconds: Double) {
         liveFade?.cancel()
         liveFade = Task { [weak self] in
@@ -829,9 +841,13 @@ final class Assistant {
             return
         }
         if state.session && input.conversing { heard(update); return }
-        guard state.phase == .listening, update.final else { return }
+        // The mic went off as they finished a sentence: that sentence is still answered.
+        let late = update.final && state.phase == .idle && !busy && (micClosedAt.map { now - $0 < 5 } ?? false)
+        guard state.phase == .listening || late, update.final else { return }
+        micClosedAt = nil
+        if late { Log.note("mic off: the words said just before are still answered") }
         finishSession()
-        input.monitor(wake: wakeEnabled)
+        if !late { input.monitor(wake: wakeEnabled) }
         startTurn(update.text, named: update.named)
     }
 
@@ -1166,6 +1182,7 @@ final class Assistant {
         guard result.actions.contains(where: { $0.kind != nil }) || firstText(result.say) != nil else {
             Log.note("plan: nothing to do (\(named ? "named" : "not named"), \(text.split(separator: " ").count) words), kept to join the next words")
             keepFragment(text)
+            if !named { setAside() }
             if named {
                 // Called by name: silence felt stuck. Ask what to do.
                 let ask = "हाँ, बताइए क्या करना है?"
@@ -1736,7 +1753,10 @@ final class Assistant {
                 return true
             }
             Log.note("reflex: \(steps.isEmpty ? "nothing for Vesper, kept to join the next words" : Reflex.kinds(steps)) (\(ms))")
-            if steps.isEmpty && say.isEmpty { keepFragment(text) }
+            if steps.isEmpty && say.isEmpty {
+                keepFragment(text)
+                setAside()
+            }
             observe?("REFLEX: " + (steps.isEmpty ? "nothing" : Reflex.describe(steps)))
             timing?.brain = "reflex"
             timing?.planned = now
