@@ -186,6 +186,7 @@ def tiles() -> list[dict]:
             id=r["sid"], sid=r["sid"], kind="claude", project=r.get("project") or "", cwd=r.get("cwd") or "",
             name=r.get("name") or "", state=r.get("state"), doing=r.get("doing"), waiting=w.get("text"), waitingOn=w.get("on"),
             options=w.get("options") or [], headline=r.get("headline"), said=r.get("said"), updatedAt=r.get("updatedAt") or 0,
+            waitingSince=w.get("since") or r.get("updatedAt") or 0,
             model=r.get("model"), host=r.get("entrypoint"), agents=(r.get("team") or {}).get("running", 0),
             verdict=_verdict_view(r["sid"])))
     for t in codex.list(now):
@@ -197,7 +198,9 @@ def tiles() -> list[dict]:
         rows.append(dict(t, state=state, waiting="your review" if state == "done" else None, waitingOn="you" if state == "done" else None,
                          options=[], headline=None, host="codex", agents=0, verdict=v))
     fresh = [x for x in rows if now - (x["updatedAt"] or 0) < 36 * 3600_000 or x["state"] in ("needs", "working")]
-    fresh.sort(key=lambda x: (RANK.get(x["state"], 6), -(x["updatedAt"] or 0)))
+    # What waits on the user is first come, first served (oldest ask on top); the rest, newest first.
+    fresh.sort(key=lambda x: (RANK.get(x["state"], 6),
+                              (x.get("waitingSince") or x["updatedAt"] or 0) if x["state"] in ("needs", "stuck") else -(x["updatedAt"] or 0)))
     return fresh[:40]
 
 

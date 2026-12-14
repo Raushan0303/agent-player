@@ -47,7 +47,8 @@ final class FloatingPanel: NSPanel {
 final class Overlay {
     enum Anchor: String { case left, center, right }
     private static let orbSize: CGFloat = 120
-    private static let captionSize = CGSize(width: 440, height: 150)
+    // Room for the status, a notice or the captions card (clicks pass through the empty part).
+    private static let captionSize = CGSize(width: 460, height: 330)
 
     private let state: OrbState
     private let orb: FloatingPanel
@@ -198,6 +199,7 @@ final class Overlay {
 
     private func finishHiding() {
         guard !state.visible else { return }
+        state.clearCaptions()
         orb.orderOut(nil)
         caption.orderOut(nil)
         metal?.isPaused = true

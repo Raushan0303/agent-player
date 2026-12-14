@@ -40,6 +40,8 @@ final class Assistant {
     /// The sound over the reply came on the speakers, where it can't be told from Vesper's own
     /// echo: she talks on, unchanged, while Deepgram listens for the user's words.
     private var suspect = false
+    /// Clears their in-progress words from the captions when they never became a request.
+    private var liveFade: Task<Void, Never>?
     /// When words last came back while the reply was paused or suspected.
     private var heardOverAt: TimeInterval?
     /// When the user's own words last cut a reply short: a "ruko" then is meant for everything.
@@ -733,6 +735,19 @@ final class Assistant {
         }
     }
 
+    /// Their words as they come, under the orb. Never her own echo: while she speaks, only words
+    /// that stopped her show. Words that never become a request fade after 2.5 s.
+    private func showLive(_ update: Transcript) {
+        guard OrbState.captionsOn, !update.final, state.phase != .speaking || paused != nil && !suspect,
+              let words = firstText(update.text) else { return }
+        state.liveWords = words
+        liveFade?.cancel()
+        liveFade = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+            self?.state.liveWords = ""
+        }
+    }
+
     private func interim(_ words: String) {
         heardAt = now
         for session in index.subjects(words) { details.prefetch(session) }
@@ -790,6 +805,7 @@ final class Assistant {
 
     private func transcript(_ update: Transcript) {
         if !update.final { interim(update.text) }
+        showLive(update)
         if pushActive && state.card?.sending != nil && VoiceCommand.isHalt(update.text) {
             cancelPendingSend()
         }
@@ -866,6 +882,8 @@ final class Assistant {
 
     private func startTurn(_ words: String, named: Bool, released: TimeInterval? = nil, push: Bool = false) {
         let arrived = now
+        liveFade?.cancel()
+        state.caption(you: true, words)
         interrupt(keepSend: push)
         // Kept if this utterance's interim words already opened something; reset if none came.
         if !push && instantStale {
@@ -1272,6 +1290,7 @@ final class Assistant {
         if state.session { input.mute(during: words) }
         else { input.monitor(wake: wakeEnabled, speaking: words) }
         replying = words
+        state.caption(you: false, words)
         HeardLog.note("VESPER says: \(words)")
         speaker.say(words, voice: voice, started: { [weak self] in self?.firstAudio() }) { [weak self] in
             guard let self else { return }
@@ -1373,12 +1392,13 @@ final class Assistant {
         present(VesperCard(mode: .queue, needs: pendingNeeds()))
     }
 
+    /// What waits on the user, oldest ask first: the one waiting longest is looked at first.
     private func pendingNeeds() -> [NeedCard] {
         let cutoff = Date().timeIntervalSince1970 * 1000 - 3 * 86_400_000
         var seen = Set<String>()
         return index.sessions.values
             .filter { $0.signal == .needsYou && ($0.updatedAt ?? 0) > cutoff }
-            .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
+            .sorted { ($0.updatedAt ?? 0) < ($1.updatedAt ?? 0) } // first come, first served
             .filter { seen.insert(firstText($0.projectName) ?? $0.id).inserted }
             .prefix(5)
             .map(NeedCard.init)

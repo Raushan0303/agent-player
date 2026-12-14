@@ -254,29 +254,80 @@ private struct MeshOrb: View {
 
 // MARK: - Status: one word under the orb, like Skydive's "Listening · Working"
 
-/// What you said is never shown. A Liquid Glass capsule says what Vesper is doing in
-/// one word; a rare message ("WhatsApp nahi kholta") comes as a small notification.
+/// A Liquid Glass capsule says what Vesper is doing in one word; a rare message ("WhatsApp nahi
+/// kholta") comes as a small notification. Under it, the conversation as live captions: your
+/// words as you speak, then hers.
 struct BriefingView: View {
     let state: OrbState
 
     var body: some View {
         let notice = state.hint
         let word = state.status
-        ZStack(alignment: .top) {
-            if !notice.isEmpty {
-                NoticeCard(text: notice)
-                    .transition(.asymmetric(insertion: .scale(scale: 0.9, anchor: .top).combined(with: .opacity), removal: .opacity))
-            } else if let word {
-                StatusCapsule(word: word, phase: state.phase)
-                    .transition(.scale(scale: 0.85, anchor: .top).combined(with: .opacity))
+        VStack(spacing: 10) {
+            ZStack(alignment: .top) {
+                if !notice.isEmpty {
+                    NoticeCard(text: notice)
+                        .transition(.asymmetric(insertion: .scale(scale: 0.9, anchor: .top).combined(with: .opacity), removal: .opacity))
+                } else if let word {
+                    StatusCapsule(word: word, phase: state.phase)
+                        .transition(.scale(scale: 0.85, anchor: .top).combined(with: .opacity))
+                }
+            }
+            if !state.captions.isEmpty || !state.liveWords.isEmpty {
+                CaptionsCard(lines: state.captions, live: state.liveWords)
+                    .transition(.asymmetric(insertion: .scale(scale: 0.94, anchor: .top).combined(with: .opacity), removal: .opacity))
             }
         }
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: notice)
         .animation(.spring(response: 0.38, dampingFraction: 0.82), value: word)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: state.captions)
+        .animation(.easeOut(duration: 0.15), value: state.liveWords)
         .environment(\.colorScheme, .dark)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.top, 8)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The conversation as captions: the newest line bright, older ones fading; your words in
+/// progress in grey, newest words always in view.
+private struct CaptionsCard: View {
+    let lines: [Caption]
+    let live: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                row(you: line.you, text: line.text)
+                    .opacity(index == lines.count - 1 ? (live.isEmpty ? 1 : 0.7) : 0.45)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if !live.isEmpty {
+                row(you: true, text: live, live: true)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(width: 420, alignment: .leading)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func row(you: Bool, text: String, live: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Text(you ? "You" : "Vesper")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(you ? AnyShapeStyle(.white.opacity(0.55)) : AnyShapeStyle(Theme.iris))
+                .frame(width: 44, alignment: .leading)
+            Text(text)
+                .font(.system(size: 14, weight: you ? .regular : .medium))
+                .foregroundStyle(.white.opacity(live ? 0.6 : 0.93))
+                .lineLimit(live ? 2 : (you ? 2 : 4))
+                .truncationMode(live ? .head : .tail)
+                .lineSpacing(1.5)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
