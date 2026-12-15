@@ -84,6 +84,9 @@ final class Assistant {
     private var computing: Task<Void, Never>?
     private var computerTask: String?
     private var lastComputer: (task: String, reply: String, at: TimeInterval)?
+    /// When the talk was last about an agent session (shown, asked about, sent to): unnamed
+    /// follow-ups soon after ("aur ye bhi bolo", "bol ki kaam kar raha hai") are for the planner.
+    private var sessionThreadAt: TimeInterval?
     private var heldReply: String?
     private var watchdog: NSObjectProtocol?
     private var computeID = 0
@@ -1265,6 +1268,7 @@ final class Assistant {
         else if let id = plan.actions.first(where: { !$0.session_id.isEmpty })?.session_id {
             conversation.remember(reply, ids: [id])
         }
+        if cardID != nil || plan.actions.contains(where: { !$0.session_id.isEmpty }) { sessionThreadAt = now }
         respond(reply, force: explicit)
     }
 
@@ -1542,6 +1546,7 @@ final class Assistant {
     private func live(_ outcome: LiveSession.Outcome, need: NeedCard, text: String, allow: Bool) -> Bool {
         switch outcome {
         case .done(let app):
+            sessionThreadAt = now
             if allow {
                 remember("assistant", "[allowed \(need.project)'s request, id=\(need.id)] \(text.prefix(160))")
             } else {
@@ -1750,6 +1755,9 @@ final class Assistant {
         let asked = lastComputer.map { $0.reply.contains("?") && now - $0.at < 120 } ?? false
         let steering = (computing != nil || asked) && Instant.steersComputer(text, projects: index.projects)
         let command = VoiceCommand.interpret(text, sessionID: nil, projects: index.projects)
+        // Talking about an agent a moment ago, and not to the computer agent since: the planner
+        // has the thread in RECENT and knows who "isko" is.
+        if !steering, let threadAt = sessionThreadAt, now - threadAt < 120, threadAt >= (lastComputer?.at ?? 0) { return nil }
         let aboutCard = state.card != nil && Instant.pointsAtSomething(text)
         guard steering || (command == .question && !aboutCard
                            && !Instant.aboutSessions(text, projects: index.projects)) else { return nil }
