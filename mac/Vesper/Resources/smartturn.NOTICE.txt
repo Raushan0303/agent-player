@@ -1,0 +1,5 @@
+SmartTurn.mlmodelc: Smart Turn v3.2 end-of-turn model by Daily (pipecat-ai/smart-turn),
+from https://huggingface.co/pipecat-ai/smart-turn-v3 (smart-turn-v3.2-gpu.onnx, full precision),
+licensed BSD 2-Clause. Converted to Core ML with the Whisper log-mel front end built in
+(scripts/smartturn_convert.py, mel math from Pipecat's _whisper_features.py); weights unchanged.
+Checked against the official ONNX model on 11 clips: largest difference 0.000.
