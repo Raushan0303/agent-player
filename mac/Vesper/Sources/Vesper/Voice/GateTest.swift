@@ -8,8 +8,16 @@ import Foundation
 /// waiting for an answer at each --expect time (seconds into the clip, default 0); with --wake
 /// only the wake word is listened for.
 @MainActor
+private final class EarlyPlan {
+    var ready: String?
+    var busy = false
+}
+
+@MainActor
 enum GateTest {
-    static func run(_ clip: String, writingTo path: String, wake: Bool, expect: [Double]) async -> Bool {
+    /// With `early`, a pause asks the real reflex (Groq, else Claude) for the early plan, as the app
+    /// does, so the log shows when a finished plan ends the turn before Deepgram closes it.
+    static func run(_ clip: String, writingTo path: String, wake: Bool, expect: [Double], early: Bool = false) async -> Bool {
         Log.mirror(to: path)
         guard let pcm = load(clip) else {
             Log.note("gate-test: bad clip (needs 16 kHz mono WAV)")
@@ -21,6 +29,25 @@ enum GateTest {
         input.onSummon = { Log.note("gate-test: SUMMON \($0)") }
         input.onError = { Log.note("gate-test: error \($0)") }
         input.onNotice = { Log.note("gate-test: notice \($0)") }
+        if early, let agent = ComputerAgent.Configuration() {
+            let plan = EarlyPlan()
+            input.planReady = { words in plan.ready.map { Reflex.sameWords($0, words) } ?? false }
+            input.onPause = { words in
+                guard !plan.busy, !(plan.ready.map { Reflex.sameWords($0, words) } ?? false) else { return }
+                plan.busy = true
+                let asked = Date()
+                Log.note("gate-test: pause, early plan asked")
+                Task { @MainActor in
+                    let reply = try? await Reflex.early.ask(Reflex.request(words, opened: nil, speaking: true),
+                                                            path: agent.claude, model: agent.model)
+                    plan.busy = false
+                    let outcome = reply.flatMap(Reflex.decode)
+                    let ms = Int(Date().timeIntervalSince(asked) * 1000)
+                    Log.note("gate-test: early plan in \(ms) ms: \(outcome.map { "\($0)" } ?? "none")")
+                    if let outcome, outcome != .wait, outcome != .act([], say: "") { plan.ready = words }
+                }
+            }
+        }
         func clock() -> TimeInterval { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
         if wake { input.monitor(wake: true) }
         else { input.listen(.manual, credential: VoiceCredentials().deepgram, projects: [], continuous: true) }
