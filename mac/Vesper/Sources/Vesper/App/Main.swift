@@ -65,7 +65,8 @@ struct VesperMain {
                 .map { $0.split(separator: ",").compactMap { Double($0) } } ?? [0]
             let wake = arguments.contains("--wake")
             Task { @MainActor in
-                exit(await GateTest.run(clip, writingTo: path, wake: wake, expect: expect) ? EXIT_SUCCESS : EXIT_FAILURE)
+                exit(await GateTest.run(clip, writingTo: path, wake: wake, expect: expect,
+                                        early: arguments.contains("--early")) ? EXIT_SUCCESS : EXIT_FAILURE)
             }
             RunLoop.main.run()
         }

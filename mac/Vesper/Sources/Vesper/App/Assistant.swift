@@ -175,6 +175,10 @@ final class Assistant {
         input.onSummon = { [weak self] in self?.summoned($0) }
         BargeIn.shared.onTalk { [weak self] in self?.summoned(.bargeIn($0)) }
         input.onTranscript = { [weak self] in self?.transcript($0) }
+        input.onPause = { [weak self] words in
+            guard let self, state.session, input.conversing else { return }
+            startEarly(fragmentJoined(words))
+        }
         input.planReady = { [weak self] words in
             guard let self, let ready = earlyReady else { return false }
             return Reflex.sameWords(ready, fragmentJoined(words))

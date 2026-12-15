@@ -38,6 +38,8 @@ final class VoiceInput {
     var onTranscript: (Transcript) -> Void = { _ in }
     /// True when an early reply already made a finished plan for these words (Assistant).
     var planReady: (String) -> Bool = { _ in false }
+    /// They paused mid-utterance (Silero, 0.2 s) on these words: time to plan them early.
+    var onPause: (String) -> Void = { _ in }
     /// Seconds of quiet (Silero) when the last turn was let go: how long the end of the turn took.
     private var quietAtEnd: Double?
     /// Read once per turn, so a turn that ended another way never shows an older one's value.
@@ -59,6 +61,9 @@ final class VoiceInput {
     private var setup: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var endpoint: Task<Void, Never>?
+    /// Watches the words so far for a pause: starts the early plan, and ends the turn once that
+    /// plan is finished (see `watchPause`).
+    private var pauseWatch: Task<Void, Never>?
     private var turnStart: TimeInterval?
     private var recent = PreRoll()
     private var pending: [AudioFrame] = []
@@ -152,6 +157,7 @@ final class VoiceInput {
         setup?.cancel()
         timer?.cancel()
         endpoint?.cancel()
+        pauseWatch?.cancel()
         localStop?.cancel()
         localUntil = 0
         if !keepingLocal { wake.stop() }
@@ -711,6 +717,7 @@ final class VoiceInput {
         muted = reply
         held = nil
         endpoint?.cancel()
+        pauseWatch?.cancel()
         lastText = ""
         deepgram?.flush()
     }
@@ -728,6 +735,7 @@ final class VoiceInput {
         held = nil
         utteranceStart = onset
         endpoint?.cancel()
+        pauseWatch?.cancel()
         if let deepgram { deepgram.ignore(before: onset - 0.15) } else { ignoreBefore = onset - 0.15 }
         expect() // Talking over a reply is talking to Vesper.
     }
@@ -782,6 +790,45 @@ final class VoiceInput {
             }
         }
     }
+
+    /// The words so far, while Deepgram hasn't closed the sentence. A 0.2 s pause (Silero) asks for
+    /// the early plan. Once that plan is finished for exactly these words, 0.3 s of quiet ends the turn
+    /// without the ~0.5 s Deepgram takes to close it; its final words are skipped as `consumed`,
+    /// as on the 2.5 s path. New words, a final or a reply cancel the watch.
+    private func watchPause(_ words: String, measured: String) {
+        pauseWatch?.cancel()
+        let vad = VoiceActivity.shared
+        guard conversing, vad.available, !VoiceCommand.isHalt(words) else { return }
+        let since = clock
+        pauseWatch = Task { [weak self] in
+            var asked = false
+            while true {
+                do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+                guard let self, conversing, muted == nil, held == nil, lastText == words,
+                      clock - since < 4 else { return }
+                let quiet = clock - vad.lastSpeech
+                if !asked, quiet >= Self.pauseQuiet {
+                    asked = true
+                    onPause(words)
+                }
+                guard planReady(words), quiet >= Self.readyQuiet else { continue }
+                consumed = lastRaw
+                let began = utteranceStart ?? clock - 3
+                lastText = ""
+                utteranceStart = nil
+                lastFinal = clock
+                endpoint?.cancel()
+                quietAtEnd = quiet
+                expect()
+                deliver(words, named: lastNamed, measured: measured, since: began,
+                        note: ", plan ready early, before Deepgram closed the sentence")
+                return
+            }
+        }
+    }
+
+    /// A pause this long mid-utterance starts the early plan.
+    nonisolated static let pauseQuiet = 0.2
 
     private func emitHeld(waited: Double, ready: Bool = false) {
         guard let turn = held else { return }
@@ -917,6 +964,7 @@ final class VoiceInput {
             return
         }
         endpoint?.cancel()
+        pauseWatch?.cancel()
         // Words held from before a pause they talked on through come first.
         let whole = held.map { $0.text + " " + words } ?? words
         let named = update.named || held?.named == true
@@ -931,6 +979,7 @@ final class VoiceInput {
         lastText = whole
         lastNamed = named
         onTranscript(Transcript(text: whole, final: false, named: named))
+        watchPause(whole, measured: measured)
         // Rooms where Deepgram never hears a pause: the same words for 2.5 s end the turn.
         endpoint = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
