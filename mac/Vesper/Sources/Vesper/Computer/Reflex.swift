@@ -16,6 +16,8 @@ enum Reflex {
         case act([Step], say: String)
         case say(String)
         case agent
+        /// Words still being spoken that don't make a request yet.
+        case wait
     }
 
     static let prompt = """
@@ -28,7 +30,8 @@ enum Reflex {
        {"open_app":"Calculator"}  {"open_url":"https://...","app":"Google Chrome"} (give "app" only when they name one)
        {"type":"text for the focused field"}  {"keys":"cmd+t"}  {"wait":0.5}
        Vesper waits for an opened app to come to the front: no waits after open_app.
-       Prefer one link to typing and clicking: YouTube or Google search results, Maps, a site's own URL.
+       Prefer one link to typing and clicking: YouTube or Google search results, Maps, a site's own URL. \
+    A link opens in its own new tab: nothing after it. Search for their exact words, never reworded.
        Calculator: {"keys":"escape"} then type the sum ending in = ("25+17="). A follow-up like "isme 2 aur jod" types "+2=".
        "isme likh do ..." types into the front app. say stays "": the screen is the answer.
        To search in the front app's own search box or address bar: type the words, then {"keys":"return"}. \
@@ -44,15 +47,18 @@ enum Reflex {
     user is talking to Vesper: words that could be a request or a question for Vesper are one.
     5. When [context] says the words are for Vesper, never {"actions":[]}. If they don't say what to do \
     yet ("kaam karte hain", "sun", "ek kaam kar"), ask in a few words: {"say":"हाँ, बताइए क्या करना है?"}
+    6. When [context] says "still speaking", these are only the words so far and may stop mid-sentence. If they \
+    are not yet a complete request or question, reply exactly {"wait":true}. If they already are complete, reply as \
+    usual. Rule 5 doesn't apply to words still being spoken.
     Never open, read or control WhatsApp or Telegram: {"say":"WhatsApp और Telegram मैं नहीं खोलता, वो आपको खुद करना होगा।"}
     """
 
     /// No memory of their own: each request carries the conversation (both processes and the
     /// computer agent read the same one; the early process once answered a question the other never saw).
-    static let brain = WarmClaude(system: prompt, effort: "low", label: "reflex", timeout: 8) { decode($0) != nil }
+    static let brain = WarmClaude(system: prompt, effort: "low", label: "reflex", timeout: 8, fast: true) { decode($0) != nil }
     /// A second warm process for the early start: it reads the words before Deepgram closes the
     /// sentence, and if the final words differ, `brain` is free at once instead of being cancelled.
-    static let early = WarmClaude(system: prompt, effort: "low", label: "reflex-early", timeout: 8) { decode($0) != nil }
+    static let early = WarmClaude(system: prompt, effort: "low", label: "reflex-early", timeout: 8, fast: true) { decode($0) != nil }
 
     /// The same words, whatever Deepgram did to punctuation and case between interim and final.
     nonisolated static func sameWords(_ a: String, _ b: String) -> Bool {
@@ -64,13 +70,16 @@ enum Reflex {
 
     /// The words with what Claude can't see: the time, the front app, what Vesper already opened,
     /// and the conversation so far.
-    static func request(_ text: String, opened: String?, earlier: String = "", addressed: Bool = false, now: Date = Date(),
+    static func request(_ text: String, opened: String?, earlier: String = "", addressed: Bool = false, speaking: Bool = false,
+                        now: Date = Date(),
                         front: String? = NSWorkspace.shared.frontmostApplication?.localizedName) -> String {
         let time = now.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())
         var context = "Now: \(time). Front app: \(front ?? "none")."
         if let opened { context += " Vesper already opened \(opened)." }
         // Deepgram takes the name out of the words, so say it was there.
         if addressed { context += " They called Vesper by name or talked over her: these words are for Vesper." }
+        // The early call: Deepgram hasn't closed the sentence, so the model may say to wait.
+        if speaking { context += " Still speaking: these are the words so far." }
         let conversation = earlier.isEmpty ? "" : "[The conversation so far, oldest first:\n\(earlier)]\n"
         return "[\(context)]\n\(conversation)\(text)"
     }
@@ -80,8 +89,13 @@ enum Reflex {
               let object = try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)) as? [String: Any]
         else { return nil }
         if object["agent"] as? Bool == true { return .agent }
+        if object["wait"] as? Bool == true { return .wait }
         let say = (object["say"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard let actions = object["actions"] as? [[String: Any]] else { return say.isEmpty ? nil : .say(say) }
+        // One action without the list around it ({"keys":"left"}), as gpt-oss sometimes answers.
+        let bare = ["open_app", "open_url", "type", "keys"].contains { object[$0] != nil }
+        guard let actions = object["actions"] as? [[String: Any]] ?? (bare ? [object] : nil) else {
+            return say.isEmpty ? nil : .say(say)
+        }
         var steps: [Step] = []
         for action in actions.prefix(10) {
             if let name = action["open_app"] as? String { steps.append(.openApp(name)) }
@@ -90,6 +104,14 @@ enum Reflex {
             else if let combo = action["keys"] as? String { steps.append(.keys(combo)) }
             else if let seconds = action["wait"] as? Double { steps.append(.wait(seconds)) }
             else { return .agent } // a step it invented: the agent knows the real tools
+        }
+        // A return that types nothing first (after a link, say) does nothing useful and would send
+        // the whole request to the slower agent (see `safe`): it is left out.
+        steps = steps.indices.compactMap { index in
+            if case .keys(let combo) = steps[index], ["return", "enter"].contains(combo.lowercased()) {
+                guard index > 0, case .type = steps[index - 1] else { return nil }
+            }
+            return steps[index]
         }
         return .act(steps, say: say)
     }

@@ -6,12 +6,16 @@ private struct TurnTiming {
     let words: TimeInterval
     var planned: TimeInterval?
     var brain: String
+    /// When their voice stopped (Silero), so the wait for the end of the turn is counted too.
+    var spoke: TimeInterval?
 
     func log(audio: TimeInterval?) {
         guard let planned else { return }
         func ms(_ value: Double) -> Int { max(0, Int(value * 1000)) }
         let last = audio.map { "\(ms($0 - planned)) ms" } ?? "none"
-        Log.note("turn: release→words \(ms(words - released)) ms, words→plan \(ms(planned - words)) ms (\(brain)), plan→first audio \(last)")
+        // What they feel: from the end of their voice to the first sound, or to the action.
+        let felt = spoke.map { ", voice end→\(audio == nil ? "action" : "first sound") \(ms((audio ?? planned) - $0)) ms" } ?? ""
+        Log.note("turn: release→words \(ms(words - released)) ms, words→plan \(ms(planned - words)) ms (\(brain)), plan→first audio \(last)\(felt)")
     }
 }
 
@@ -100,6 +104,8 @@ final class Assistant {
     private var early: (text: String, opened: String?, reply: Task<String?, Never>)?
     private var earlyBusy = false
     private var earlyCount = 0
+    /// Words whose early reply is a finished plan: VoiceInput ends the turn on a short quiet for them.
+    private var earlyReady: String?
     /// One word ended by a pause ("Calculator… khol"): joined to the next words if they come soon.
     /// Words that came to nothing (one word, half a sentence, a pause mid-command), read again
     /// with the next words: "agent player ki" + "window pe le chal".
@@ -169,6 +175,10 @@ final class Assistant {
         input.onSummon = { [weak self] in self?.summoned($0) }
         BargeIn.shared.onTalk { [weak self] in self?.summoned(.bargeIn($0)) }
         input.onTranscript = { [weak self] in self?.transcript($0) }
+        input.planReady = { [weak self] words in
+            guard let self, let ready = earlyReady else { return false }
+            return Reflex.sameWords(ready, fragmentJoined(words))
+        }
         input.onLocalWords = { [weak self] in self?.localWords($0) }
         input.onLevel = { [weak self] in self?.state.level = $0 }
         input.onError = { [weak self] issue in self?.failed(issue) }
@@ -790,15 +800,19 @@ final class Assistant {
         guard state.phase == .listening, work == nil, now - input.lastSpeech >= 0.15,
               let agent = ComputerAgent.Configuration() else { return }
         if let early, Reflex.sameWords(early.text, text) { return }
-        // One call at a time, two per sentence: a call is never cancelled (that restarts Claude).
-        guard !earlyBusy, earlyCount < 2, let direct = directComputer(text, log: false), !direct.steering else { return }
+        // One call at a time, three per sentence: a call is never cancelled (that restarts Claude).
+        guard !earlyBusy, earlyCount < 3, let direct = directComputer(text, log: false), !direct.steering else { return }
         let opened = openedApp
-        let request = Reflex.request(text, opened: opened, earlier: conversationSoFar(before: text))
+        let request = Reflex.request(text, opened: opened, earlier: conversationSoFar(before: text), speaking: true)
         earlyBusy = true
         earlyCount += 1
         let reply = Task { [weak self] in
             let reply = try? await Reflex.early.ask(request, path: agent.claude, model: agent.model)
             self?.earlyBusy = false
+            // A finished plan for these words: the turn needn't wait the full silence.
+            if let reply, let outcome = Reflex.decode(reply), outcome != .wait, outcome != .act([], say: "") {
+                self?.earlyReady = text
+            }
             return reply
         }
         early = (text, opened, reply)
@@ -915,13 +929,15 @@ final class Assistant {
         }
         instantStale = true
         earlyCount = 0
+        earlyReady = nil
         let words = push ? words : fragmentJoined(words)
         if let early, !Reflex.sameWords(early.text, words) { self.early = nil }
         fragment = nil
         said = push ? nil : words
         saidNamed = named
         let id = turn
-        timing = TurnTiming(released: released ?? arrived, words: arrived, brain: "local")
+        timing = TurnTiming(released: released ?? arrived, words: arrived, brain: "local",
+                            spoke: push ? nil : input.takeQuietAtEnd().map { arrived - $0 })
         phase(.thinking)
         work = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
@@ -1778,6 +1794,8 @@ final class Assistant {
             reply = await early.reply.value
             // The early call didn't know the name was said; "nothing for Vesper" is asked again.
             if addressed, let value = reply, Reflex.decode(value) == .act([], say: "") { reply = nil }
+            // "Still speaking, wait" was about the words so far; now they're final: ask again.
+            if let value = reply, Reflex.decode(value) == .wait { reply = nil }
             if reply != nil { started = "early" }
         }
         self.early = nil
@@ -1796,6 +1814,15 @@ final class Assistant {
         guard let outcome = Reflex.decode(reply) else { return false }
         let ms = "\(Int((now - asked) * 1000)) ms after the final words, started \(started)"
         switch outcome {
+        case .wait:
+            // Final words, yet "wait": nothing asked of Vesper so far. Kept to join the next words.
+            Log.note("reflex: unfinished, kept to join the next words (\(ms))")
+            keepFragment(text)
+            setAside()
+            timing?.brain = "reflex"
+            timing?.planned = now
+            respond("")
+            return true
         case .agent:
             Log.note("reflex: the agent's job (\(ms))")
             return false

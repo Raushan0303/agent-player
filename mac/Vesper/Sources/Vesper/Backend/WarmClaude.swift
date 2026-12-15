@@ -58,9 +58,12 @@ actor WarmClaude {
     private let timeout: Double
     /// Earlier turns the API sees, as the warm process would ("isme 2 aur jod" needs the sum).
     private let memory: Int
+    /// Groq first (GroqAPI.route), Claude when it fails: the reflex's speed path.
+    private let fast: Bool
 
     init(system: String, effort: String? = nil, label: String, timeout: Double = 30, memory: Int = 0,
-         valid: @escaping @Sendable (String) -> Bool) {
+         fast: Bool = false, valid: @escaping @Sendable (String) -> Bool) {
+        self.fast = fast
         self.timeout = timeout
         self.system = system
         self.effort = effort
@@ -174,6 +177,17 @@ actor WarmClaude {
     /// The reply text of one turn, already checked to be the shape this prompt asks for.
     func ask(_ request: String, path: String, model: String) async throws -> String {
         try Task.checkCancellation()
+        if fast, let route = GroqAPI.route() {
+            do {
+                return try await askGroq(request, route: route)
+            } catch let failure as ClaudeAPI.Failure {
+                try Task.checkCancellation()
+                Log.note("\(label): groq \(failure.reason), Claude takes this turn")
+            } catch {
+                try Task.checkCancellation()
+                Log.note("\(label): groq reply not usable, Claude takes this turn")
+            }
+        }
         if let route = ClaudeAPI.route(for: model) {
             do {
                 return try await askAPI(request, route: route)
@@ -207,6 +221,25 @@ actor WarmClaude {
             Task { await self.cancel(id) }
         }
     }
+
+    /// Groq's turn. Short timeout: Claude is the fallback, so a slow Groq must not cost more
+    /// than Claude would have.
+    private func askGroq(_ request: String, route: GroqAPI.Route) async throws -> String {
+        groq?.cancel()
+        let history = exchanges, system = system, label = label
+        let call = Task { try await GroqAPI.send(system: system, history: history, request: request, route: route,
+                                                 timeout: 2.5, label: label) }
+        groq = call
+        let text = try await withTaskCancellationHandler { try await call.value } onCancel: { call.cancel() }
+        guard valid(text) else { throw ServiceError.invalidResponse }
+        if memory > 0 {
+            exchanges.append((request, text))
+            if exchanges.count > memory { exchanges.removeFirst(exchanges.count - memory) }
+        }
+        return text
+    }
+
+    private var groq: Task<String, Error>?
 
     /// A new turn replaces the one in flight, which costs nothing here: no process restarts.
     private func askAPI(_ request: String, route: ClaudeAPI.Route) async throws -> String {

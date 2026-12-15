@@ -131,6 +131,28 @@ struct VesperMain {
         if CommandLine.arguments.contains("--barge-eval") {
             exit(BargeEval.run(CommandLine.arguments) ? EXIT_SUCCESS : EXIT_FAILURE)
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--reflex-test"), index + 1 < CommandLine.arguments.count {
+            // `Vesper --reflex-test "calculator khol ||| bhai ek naya"`: the reflex's answer and its time,
+            // first as early words ("still speaking"), then as final words. Nothing is done on the Mac.
+            let phrases = CommandLine.arguments[index + 1].components(separatedBy: "|||")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            Task {
+                guard let agent = ComputerAgent.Configuration() else { print("no claude"); exit(EXIT_FAILURE) }
+                print("fast path: \(GroqAPI.route().map { "groq \($0.model)" } ?? "off, Claude only")")
+                for text in phrases {
+                    for speaking in [true, false] {
+                        let request = Reflex.request(text, opened: nil, speaking: speaking)
+                        let start = Date()
+                        let reply = try? await (speaking ? Reflex.early : Reflex.brain).ask(request, path: agent.claude, model: agent.model)
+                        let ms = Int(Date().timeIntervalSince(start) * 1000)
+                        let outcome = reply.flatMap(Reflex.decode).map { "\($0)" } ?? "no reply"
+                        print("\(speaking ? "early" : "final") \(ms) ms  \(text)  →  \(outcome)")
+                    }
+                }
+                exit(EXIT_SUCCESS)
+            }
+            RunLoop.main.run()
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--route"), index + 1 < CommandLine.arguments.count {
             // `Vesper --route "calculator khol ||| doubt wala dikha"`: which path each phrase takes, no model call.
             var apps = Set(MacTools.installedApps().compactMap { name, url in

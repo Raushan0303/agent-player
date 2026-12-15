@@ -250,6 +250,26 @@ enum SelfTest {
               && Reflex.decode(#"{"actions":[]}"#) == .act([], say: "")
               && Reflex.decode(#"{"actions":[{"click":"Send"}]}"#) == .agent && Reflex.decode("sorry") == nil,
               "reflex: reads actions, answers and hand-offs, and gives invented steps to the agent")
+        check(Reflex.decode(#"{"wait":true}"#) == .wait && Reflex.decode(#"{"keys":"left"}"#) == .act([.keys("left")], say: "")
+              && Reflex.decode(#"{"open_url":"https://mail.google.com","app":"Google Chrome"}"#)
+                  == .act([.openURL("https://mail.google.com", app: "Google Chrome")], say: "")
+              && Reflex.request("भाई एक नया tab", opened: nil, speaking: true, front: "Chrome").contains("Still speaking")
+              && !Reflex.request("भाई एक नया tab", opened: nil, front: "Chrome").contains("Still speaking")
+              && Reflex.prompt.contains("{\"wait\":true}")
+              && Reflex.decode(#"{"actions":[{"open_url":"https://www.google.com/search?q=x"},{"keys":"return"}]}"#)
+                  == .act([.openURL("https://www.google.com/search?q=x", app: nil)], say: "")
+              && Reflex.decode(#"{"actions":[{"type":"x"},{"keys":"return"}]}"#) == .act([.type("x"), .keys("return")], say: ""),
+              "reflex: early words may get 'wait', and one action without its list still counts")
+        let groqBody = (try? GroqAPI.body(system: "s", history: [("a", "b")], request: "r", model: GroqAPI.defaultModel))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        check(groqBody?["reasoning_effort"] as? String == "low" && groqBody?["include_reasoning"] as? Bool == false
+              && (groqBody?["messages"] as? [[String: Any]])?.count == 4 && GroqAPI.defaultModel == "openai/gpt-oss-120b"
+              && GroqAPI.duration("2m59.56s").map { abs($0 - 179.56) < 0.01 } == true
+              && GroqAPI.duration("690ms") == 0.69 && GroqAPI.duration("1h2m3s") == 3723 && GroqAPI.duration("soon") == nil
+              && GroqAPI.route(settings: ["GROQ_API_KEY": "k"])?.model == "openai/gpt-oss-120b"
+              && GroqAPI.route(settings: ["GROQ_API_KEY": "k", "VESPER_FAST_MODEL": "off"]) == nil
+              && GroqAPI.route(settings: [:]) == nil,
+              "groq: gpt-oss-120b with low reasoning, rate-limit waits read, and off without a key")
         let earlier = Assistant.transcript([
             .init(role: "user", text: "Chrome pe 10th class ke 10 toughest maths problems search kar paoge?", at: 0),
             .init(role: "assistant", text: "हाँ, बोलिए तो अभी खोल देता हूँ।", at: 1)])

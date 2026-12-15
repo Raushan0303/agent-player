@@ -36,6 +36,15 @@ final class VoiceInput {
     static var off = false
     var onSummon: (Summon) -> Void = { _ in }
     var onTranscript: (Transcript) -> Void = { _ in }
+    /// True when an early reply already made a finished plan for these words (Assistant).
+    var planReady: (String) -> Bool = { _ in false }
+    /// Seconds of quiet (Silero) when the last turn was let go: how long the end of the turn took.
+    private var quietAtEnd: Double?
+    /// Read once per turn, so a turn that ended another way never shows an older one's value.
+    func takeQuietAtEnd() -> Double? {
+        defer { quietAtEnd = nil }
+        return quietAtEnd
+    }
     var onError: (VoiceIssue) -> Void = { _ in }
     var onNotice: (String) -> Void = { _ in }
     var onLevel: (Float) -> Void = { _ in }
@@ -80,6 +89,8 @@ final class VoiceInput {
     /// Silero's silence that ends a turn once Deepgram has heard a pause: Pipecat's stop_secs
     /// before Smart Turn. Deepgram's own pause (500 ms) passes first, so most turns wait little more.
     nonisolated static let endQuiet = 0.8
+    /// The end-of-turn quiet when an early reply already planned these words.
+    nonisolated static let readyQuiet = 0.3
     private var idle: Task<Void, Never>?
     /// An open Deepgram socket waiting for the next turn (see `keepWarm`).
     private var spare: DeepgramSTT?
@@ -759,17 +770,26 @@ final class VoiceInput {
             while true {
                 guard let self, conversing, held != nil else { return }
                 let waited = clock - since
-                // Speech with no words from Deepgram (a cough, an "umm") holds it 3 s at most.
-                if clock - vad.lastSpeech >= Self.endQuiet || waited > 3 { emitHeld(waited: waited); return }
+                // A finished plan for exactly these words (the early reply): a short quiet is
+                // enough, and room noise holds it 0.6 s at most instead of 3.
+                let ready = planReady(turn.text)
+                let quiet = ready ? Self.readyQuiet : Self.endQuiet
+                if clock - vad.lastSpeech >= quiet || waited > (ready ? 0.6 : 3) {
+                    emitHeld(waited: waited, ready: ready)
+                    return
+                }
                 do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
             }
         }
     }
 
-    private func emitHeld(waited: Double) {
+    private func emitHeld(waited: Double, ready: Bool = false) {
         guard let turn = held else { return }
         held = nil
-        let longer = waited >= 0.05 ? String(format: ", %.2f s more for Silero's silence", waited) : ""
+        let vad = VoiceActivity.shared
+        quietAtEnd = vad.available && vad.lastSpeech > 0 ? max(0, clock - vad.lastSpeech) : nil
+        var longer = waited >= 0.05 ? String(format: ", %.2f s more for Silero's silence", waited) : ""
+        if ready { longer += ", plan ready early" }
         deliver(turn.text, named: turn.named, measured: turn.measured, since: turn.start, note: longer)
     }
 
