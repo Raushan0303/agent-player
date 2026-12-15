@@ -1244,6 +1244,14 @@ final class Assistant {
                 compute(request)
             case .reviewTask?:
                 review(step.session_id, spoken: true)
+            case .allow?:
+                guard let session = index.sessions[step.session_id] else { continue }
+                // What it really asks for, from its own hook, never the planner's retelling.
+                guard let permission = session.permission else {
+                    showAnswer("\(NeedCard(session: session).project) अभी permission नहीं माँग रहा।")
+                    continue
+                }
+                startSending(enriched(session), text: permission, allow: true)
             case .approveTask?:
                 decide(step.session_id, approve: true, note: step.text)
             case .redoTask?:
@@ -1471,14 +1479,26 @@ final class Assistant {
 
     // MARK: Answering an agent
 
+    /// The four seconds to cancel, then the message goes into the session's own tab, typed into
+    /// its box like the user would (LiveSession). `allow` presses Yes on its permission prompt
+    /// instead. A session not open in an editor tab gets the message in the background.
     @discardableResult
-    private func startSending(_ need: NeedCard, text: String) -> Bool {
+    private func startSending(_ need: NeedCard, text: String, allow: Bool = false) -> Bool {
         guard index.sessions[need.id] != nil else { showAnswer(ServiceError.unknownProject.explanation); return false }
         guard !Safety.requestsAppControl(text) else { showAnswer(Safety.refusal); return false }
         guard state.card?.sending == nil else { showAnswer("A message is already counting down."); return false }
+        if allow, Safety.risky(text) {
+            // Voice alone never says yes to deleting, force-pushing or deploying.
+            Log.note("allow: risky, left for the user to click")
+            if let session = index.sessions[need.id], let window = SessionWindow.editorWindow(project: need.project, cwd: session.cwd) {
+                SessionWindow.raise(window.1, of: window.0)
+            }
+            showAnswer("ये वाला risky है, इसे आप खुद देख के Yes दबाओ।")
+            return false
+        }
         linger?.cancel()
         focus(need)
-        state.card?.sending = .init(need: need, text: text, seconds: 4)
+        state.card?.sending = .init(need: need, text: allow ? "Yes · " + text : text, seconds: 4)
         overlay.showCard()
         _ = keys.enableEscape(true)
         sending = Task { [weak self] in
@@ -1486,8 +1506,18 @@ final class Assistant {
             guard let self, state.card?.sending != nil else { return }
             sending = nil
             state.card?.sending = nil
-            state.card?.hint = "Sending…"
+            state.card?.hint = allow ? "Allowing…" : "Sending…"
             phase(state.phase)
+            // Two sessions with one title share a tab label: only the newer is taken to be the open tab.
+            if let session = index.sessions[need.id], !index.sessions.values.contains(where: {
+                $0.id != session.id && $0.title == session.title && $0.cwd == session.cwd && ($0.updatedAt ?? 0) > (session.updatedAt ?? 0)
+            }) {
+                let outcome = allow ? await LiveSession.allow(session) : await LiveSession.send(text, to: session)
+                if live(outcome, need: need, text: text, allow: allow) { return }
+            } else if allow {
+                _ = live(.notOpen, need: need, text: text, allow: true) // a Yes is only ever pressed, never sent
+                return
+            }
             do {
                 let fork = try await waitUntilQuiet(need)
                 try await API.reply(to: need.id, text: text, fork: fork)
@@ -1505,6 +1535,38 @@ final class Assistant {
             overlay.showCard()
             if !pushActive && work == nil && state.phase != .speaking { settle() }
         }
+        return true
+    }
+
+    /// What came of typing into the session's tab. False: it isn't open in one, send it the old way.
+    private func live(_ outcome: LiveSession.Outcome, need: NeedCard, text: String, allow: Bool) -> Bool {
+        switch outcome {
+        case .done(let app):
+            if allow {
+                remember("assistant", "[allowed \(need.project)'s request, id=\(need.id)] \(text.prefix(160))")
+            } else {
+                sent[need.id, default: []].append(SentMessage(text: text, date: Date()))
+                remember("assistant", "[typed into \(need.project)'s tab in \(app), id=\(need.id)] \(text.prefix(240))")
+            }
+            updateCard(need.id)
+            state.card?.hint = nil
+            state.card?.sent = allow ? "Allowed in \(app)." : "Sent in \(need.project)'s tab."
+            dashboard.live(.init(phase: "idle", doing: allow ? "Allowed \(need.project)" : "Sent to \(need.project)"))
+        case .notOpen where !allow:
+            Log.note("live send: \(need.project) isn't open in an editor tab, sending in the background")
+            return false
+        case .notOpen:
+            state.card?.hint = "\(need.project) का tab नहीं मिला, वहाँ जाके Yes दबा दो।"
+        case .draft:
+            state.card?.hint = "\(need.project) के box में आपका draft पड़ा है, उसे भेजो या हटाओ, फिर बोलो।"
+        case .noPrompt:
+            state.card?.hint = "\(need.project) अभी permission नहीं माँग रहा।"
+        case .failed(let why):
+            Log.note("live: \(why)")
+            state.card?.hint = "\(need.project) में नहीं हो पाया, एक बार खुद देख लो।"
+        }
+        overlay.showCard()
+        if !pushActive && work == nil && state.phase != .speaking { settle() }
         return true
     }
 

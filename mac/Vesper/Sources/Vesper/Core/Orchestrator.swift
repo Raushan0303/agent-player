@@ -9,6 +9,7 @@ struct Plan: Decodable, Sendable, Equatable {
             case openURL = "open_url", openDashboard = "open_dashboard", goBack = "go_back", send, speak, dismiss
             case computer
             case reviewTask = "review_task", approveTask = "approve_task", redoTask = "redo_task", showStage = "show_stage"
+            case allow
         }
         let type: String
         let session_id: String
@@ -26,7 +27,7 @@ struct Plan: Decodable, Sendable, Equatable {
         let ids = Set(sessions.map(\.id))
         let valid = actions.filter { action in
             switch action.kind {
-            case .showTask?, .openTask?, .openURL?, .send?: ids.contains(action.session_id)
+            case .showTask?, .openTask?, .openURL?, .send?, .allow?: ids.contains(action.session_id)
             case .reviewTask?, .approveTask?, .redoTask?: ids.contains(action.session_id) || agents.contains(action.session_id)
             case .showStage?: action.session_id.isEmpty || ids.contains(action.session_id) || agents.contains(action.session_id)
             case nil: false
@@ -68,11 +69,12 @@ enum Orchestrator {
     like a capable AI butler: short sentences, a little dry wit when it fits, never gloomy or apologetic.
     - Commands (show, open, take me there, send, approve, go back, close): act silently, say "". \
     The screen is the answer. Speak only if something is unclear or impossible.
-    - Questions ("doubt platform ka kya scene hai", "kya hua", "kisko bheja", "kya bacha hai", \
-    "kya atka hai"): use DETAILS to tell the story in 3–6 short spoken sentences like a sharp manager. \
-    Connect what the project is, what the user asked, what the agent did and where it stands. \
-    Say what's stuck, who it's waiting on and what the user needs to decide. Use only known facts. \
-    Add show_task for the session in question.
+    - Questions about an agent ("video studio agent kya keh raha hai", "doubt platform ka kya scene hai", \
+    "kya hua", "kya bacha hai", "kya atka hai"): use DETAILS. Say it short, like a sharp manager: one \
+    or two sentences on what the agent last said or did, then what is left on the user, the things only \
+    they can do or decide (dependencies, a choice it asked, a permission, something to try), each in a \
+    few words, e.g. "Voice lock अभी सीख रहा है: ⌥⌥ के बाद Mac के पास normal आवाज़ में बोलो।" If nothing \
+    is left on them, say so. Under 60 words. Use only known facts. Add show_task for the session in question.
     - Never read ids, URLs, file paths, code, markdown or lists aloud. Never recite the user's words.
 
     Actions in order:
@@ -89,10 +91,17 @@ enum Orchestrator {
     "ये रहा, देख लो। Approve करूँ?" If no link is available show the task and say so.
     - open_dashboard: all tasks on the dashboard. go_back: return to the prior app ("wapas le chalo").
     - send(session_id, text): only on the user's explicit instruction, e.g. "X ko bolo …", \
-    "approve karo", "ok karo", "pehla wala". For approval or a choice copy the exact option text. \
-    Otherwise write their instruction in clear first-person English, preserving every specific. \
+    "approve karo", "ok karo", "pehla wala", "apply kar do", "haan kar do". It is typed into the \
+    agent's own chat, so it must stand on its own for that agent: for a choice copy the exact option \
+    text; for "apply kar do" or "haan" after the agent proposed something, say what to go ahead with, \
+    e.g. "Yes, go ahead and apply both fixes you proposed, then rebuild and restart." Otherwise write \
+    their instruction in clear first-person English, preserving every specific. \
     The user can cancel for four seconds. Don't claim it has already been sent. \
     If the target or decision is unclear ask which, without sending anything.
+    - allow(session_id, text): the session shows PERMISSION (it waits for the user to allow a tool) and \
+    the user says yes to it: "haan allow kar do", "yes", "kar do", "approve", "chalne do". Vesper presses \
+    Yes in that session's own window after the four-second cancel. text: the PERMISSION line. say "". \
+    Never send for a PERMISSION; never allow without one.
     - speak: explicitly requested speech ("bol ke batao"). dismiss: close the card and the stage ("bas", "chhodo").
     - review_task(session_id): go inside an agent's work and judge it: "isko check karo", "dekh sahi kiya kya", \
     "X ka kaam review kar", "verdict de", "jaake dekh kya kiya". Works for Claude Code and CODEX sessions. \
@@ -134,7 +143,7 @@ enum Orchestrator {
     "say":{"type":"string","description":"Spoken Hinglish, Hindi words in Devanagari and English words in English letters: acknowledgement or answer."},\
     "actions":{"type":"array","items":{"type":"object","additionalProperties":false,\
     "required":["type","session_id","text"],"properties":{\
-    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage"]},\
+    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage","allow"]},\
     "session_id":{"type":"string"},"text":{"type":"string"}}}}}}
     """
 
@@ -206,6 +215,7 @@ enum Orchestrator {
             rows.append("  NEEDS USER: \(need.ask.prefix(260))")
             if !need.options.isEmpty { rows.append("  options: " + need.options.map { String($0.prefix(120)) }.joined(separator: " | ")) }
         }
+        if let permission = session.permission { rows.append("  PERMISSION: \(permission.prefix(200))") }
         if !need.waitingOnYou.isEmpty { rows.append("  waiting on user: " + need.waitingOnYou.joined(separator: "; ")) }
         if let review = firstText(brief?.review) { rows.append("  to review: \(review.prefix(160))") }
         return rows.joined(separator: "\n")

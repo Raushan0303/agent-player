@@ -104,6 +104,16 @@ struct VesperMain {
             Task { @MainActor in exit(await CardSnapshot.write(to: path) ? EXIT_SUCCESS : EXIT_FAILURE) }
             RunLoop.main.run()
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--live-test"), index + 1 < CommandLine.arguments.count {
+            let id = CommandLine.arguments[index + 1]
+            Task { @MainActor in
+                let sessions = (try? await API.sessions()) ?? []
+                guard let session = sessions.first(where: { $0.id.hasPrefix(id) }) else { print("no session \(id)"); exit(1) }
+                print(await LiveSession.dryRun(session))
+                exit(0)
+            }
+            RunLoop.main.run()
+        }
         if CommandLine.arguments.contains("--aec-live-test") {
             Task { @MainActor in exit(await EchoTest.live(CommandLine.arguments) ? EXIT_SUCCESS : EXIT_FAILURE) }
             RunLoop.main.run()

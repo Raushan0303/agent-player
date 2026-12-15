@@ -927,6 +927,20 @@ enum SelfTest {
         check(queue.focused(on: subjects).actions == [.init(type: "show_task", session_id: "new", text: "")]
               && queue.focused(on: []) == queue && Plan(say: "", actions: []).focused(on: subjects).actions.isEmpty,
               "single-project turns cannot open the whole queue or revive ignored turns")
+        check(LiveSession.tabMatches("Claude sessions dashboar…", title: "Claude sessions dashboard UI")
+              && LiveSession.tabMatches("चीकू AI एजेंट डैशबोर्ड", title: "चीकू AI एजेंट डैशबोर्ड")
+              && !LiveSession.tabMatches("Claude…", title: "Claude sessions dashboard UI")
+              && !LiveSession.tabMatches("Agent Player control pan…", title: "Claude sessions dashboard UI")
+              && !LiveSession.tabMatches("", title: "x"),
+              "a session's editor tab is found by its title, cut short with … or whole")
+        check(Safety.risky("Bash: rm -rf build") && Safety.risky("Bash: git push --force origin main")
+              && Safety.risky("Bash: sudo launchctl stop x") && Safety.risky("Bash: vercel deploy --prod")
+              && !Safety.risky("Bash: npm test") && !Safety.risky("Edit: src/app.ts") && !Safety.risky("Bash: swift build"),
+              "voice can allow tests and edits, never deleting, force-pushing, root or deploying")
+        let allowOld = Plan(say: "", actions: [.init(type: "allow", session_id: "old", text: "Bash: npm test")])
+        check(allowOld.restricted(to: [task]).actions.isEmpty && allowOld.restricted(to: list) == allowOld
+              && allowOld.actions.first?.kind == .allow,
+              "allow is an action, and only for a session in this request")
         let oldSend = Plan(say: "", actions: [.init(type: "send", session_id: "old", text: "go")])
         check(oldSend.restricted(to: [task]).actions.isEmpty && oldSend.restricted(to: list) == oldSend,
               "Max history cannot authorize an id missing from the current request")

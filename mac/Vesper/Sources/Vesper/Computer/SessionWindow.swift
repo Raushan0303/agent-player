@@ -56,6 +56,25 @@ enum SessionWindow {
         return nil
     }
 
+    /// The editor window (VS Code, Devin, Cursor) the session's folder is open in, not raised.
+    static func editorWindow(project: String, cwd: String?) -> (NSRunningApplication, AXUIElement)? {
+        let folder = cwd.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+        let names = Set([project, folder].map { $0.lowercased() }.filter { $0.count >= 3 })
+        guard !names.isEmpty, AXIsProcessTrusted() else { return nil }
+        for exact in [true, false] {
+            for app in hosts("vscode") where isEditor(app) {
+                for window in windows(of: app) where matches(title(window), names, exact: exact) { return (app, window) }
+            }
+        }
+        return nil
+    }
+
+    static func raise(_ window: AXUIElement, of app: NSRunningApplication) {
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        activate(app)
+    }
+
     /// Running apps that could hold the session, likeliest first. Never a browser: the
     /// dashboard tab has the project's name in its title too.
     private static func hosts(_ entrypoint: String?) -> [NSRunningApplication] {
