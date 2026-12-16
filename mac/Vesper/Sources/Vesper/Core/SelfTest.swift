@@ -1035,6 +1035,19 @@ enum SelfTest {
         check(request.contains("CODEX SESSIONS") && request.contains("id=\(codexID)") && request.contains("stage = stage open on x")
               && Orchestrator.schema.contains("\"review_task\"") && Orchestrator.schema.contains("\"redo_task\""),
               "the planner sees Codex sessions, the stage, and the new actions")
+        let askPlan = Plan(say: "पूछ रहा हूँ।", actions: [.init(type: "ask", session_id: codexID, text: "why?")])
+        check(Plan.Step(type: "ask", session_id: "", text: "").kind == .ask && Orchestrator.schema.contains("\"ask\"")
+              && askPlan.restricted(to: [], agents: [codexID]).actions.isEmpty,
+              "ask is a planner action, and only for a Claude session the request listed")
+        let copy = SessionAsk.arguments("why?", session: "s1", inPlace: false)
+        let itself = SessionAsk.arguments("why?", session: "s1", inPlace: true)
+        check(copy.contains("--fork-session") && copy.contains("--no-session-persistence") && copy.contains("plan")
+              && !itself.contains("--fork-session") && !itself.contains("--no-session-persistence") && itself.contains("plan"),
+              "a busy session is asked through an unsaved read-only copy; an idle one is asked itself, read-only")
+        check(SessionAsk.askInPlace(status: "idle", permission: false) && SessionAsk.askInPlace(status: "waiting", permission: false)
+              && !SessionAsk.askInPlace(status: "running", permission: false) && !SessionAsk.askInPlace(status: "stalled", permission: false)
+              && !SessionAsk.askInPlace(status: "waiting", permission: true) && !SessionAsk.askInPlace(status: nil, permission: false),
+              "only an idle session with nothing waiting on the user is asked in place")
     }
 
     private static func testAudio() -> Bool {

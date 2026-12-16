@@ -9,7 +9,7 @@ struct Plan: Decodable, Sendable, Equatable {
             case openURL = "open_url", openDashboard = "open_dashboard", goBack = "go_back", send, speak, dismiss
             case computer
             case reviewTask = "review_task", approveTask = "approve_task", redoTask = "redo_task", showStage = "show_stage"
-            case allow
+            case allow, ask
         }
         let type: String
         let session_id: String
@@ -27,7 +27,7 @@ struct Plan: Decodable, Sendable, Equatable {
         let ids = Set(sessions.map(\.id))
         let valid = actions.filter { action in
             switch action.kind {
-            case .showTask?, .openTask?, .openURL?, .send?, .allow?: ids.contains(action.session_id)
+            case .showTask?, .openTask?, .openURL?, .send?, .allow?, .ask?: ids.contains(action.session_id)
             case .reviewTask?, .approveTask?, .redoTask?: ids.contains(action.session_id) || agents.contains(action.session_id)
             case .showStage?: action.session_id.isEmpty || ids.contains(action.session_id) || agents.contains(action.session_id)
             case nil: false
@@ -98,6 +98,14 @@ enum Orchestrator {
     their instruction in clear first-person English, preserving every specific. \
     The user can cancel for four seconds. Don't claim it has already been sent. \
     If the target or decision is unclear ask which, without sending anything.
+    - ask(session_id, text): the user wants that agent itself asked something and its answer brought back: \
+    "X se pooch …", "X ko pooch kyon …", "jaake pooch kya hua", "ask X why". Vesper asks a read-only copy \
+    of that session in the background: nothing comes to the front, the session isn't disturbed, and Vesper \
+    says the agent's answer when it comes, in under a minute or two. text: the question in clear \
+    first-person English with every specific, as the user would ask it ("Why are you having me set up a \
+    Meta login configuration, and what is it for?"). say a short acknowledgement like "पूछ रहा हूँ।". \
+    Questions to an agent are ask, never send and never computer. "X kya keh raha hai" about what it \
+    already said is answered from DETAILS; "X se pooch" is ask.
     - allow(session_id, text): the session shows PERMISSION (it waits for the user to allow a tool) and \
     the user says yes to it: "haan allow kar do", "yes", "kar do", "approve", "chalne do". Vesper presses \
     Yes in that session's own window after the four-second cancel. text: the PERMISSION line. say "". \
@@ -125,7 +133,7 @@ enum Orchestrator {
     agent does it and speaks the result itself, so say "". text: the request in clear English with every \
     specific, resolved from RECENT ("haan bhej do" after the agent asked → "Yes, go ahead and send it"). \
     While COMPUTER is busy, corrections and follow-ups ("nahi, light wala", "ruk, pehle save kar", \
-    "aur volume kam kar") are computer too. Questions about the sessions in SESSIONS are never computer.
+    "aur volume kam kar") are computer too. Questions about or to the sessions in SESSIONS are never computer.
 
     Rules:
     - "(said your name)" includes deliberate push-to-talk and is always addressed to you. Otherwise \
@@ -143,7 +151,7 @@ enum Orchestrator {
     "say":{"type":"string","description":"Spoken Hinglish, Hindi words in Devanagari and English words in English letters: acknowledgement or answer."},\
     "actions":{"type":"array","items":{"type":"object","additionalProperties":false,\
     "required":["type","session_id","text"],"properties":{\
-    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage","allow"]},\
+    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage","allow","ask"]},\
     "session_id":{"type":"string"},"text":{"type":"string"}}}}}}
     """
 

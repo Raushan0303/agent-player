@@ -132,6 +132,25 @@ struct VesperMain {
         if CommandLine.arguments.contains("--barge-eval") {
             exit(BargeEval.run(CommandLine.arguments) ? EXIT_SUCCESS : EXIT_FAILURE)
         }
+        if let index = CommandLine.arguments.firstIndex(of: "--ask-test"), index + 3 < CommandLine.arguments.count {
+            // `Vesper --ask-test <session id> <cwd> "question"`: a read-only copy of that session
+            // answers, as "X se pooch" does; nothing is saved and the session itself is untouched.
+            let arguments = CommandLine.arguments
+            Task {
+                guard let agent = ComputerAgent.Configuration() else { print("no claude"); exit(EXIT_FAILURE) }
+                let start = Date()
+                do {
+                    let answer = try await SessionAsk.ask(arguments[index + 3], session: arguments[index + 1],
+                                                          cwd: arguments[index + 2], claude: agent.claude)
+                    print(String(format: "%.1f s: %@", Date().timeIntervalSince(start), answer))
+                    exit(EXIT_SUCCESS)
+                } catch {
+                    print(String(format: "%.1f s: failed (%@)", Date().timeIntervalSince(start), "\(error)"))
+                    exit(EXIT_FAILURE)
+                }
+            }
+            RunLoop.main.run()
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--reflex-test"), index + 1 < CommandLine.arguments.count {
             // `Vesper --reflex-test "calculator khol ||| bhai ek naya"`: the reflex's answer and its time,
             // first as early words ("still speaking"), then as final words. Nothing is done on the Mac.
