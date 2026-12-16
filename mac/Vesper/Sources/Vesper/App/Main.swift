@@ -221,6 +221,10 @@ struct VesperMain {
         }
         if let index = CommandLine.arguments.firstIndex(of: "--demo-ui"), index + 1 < CommandLine.arguments.count {
             let folder = CommandLine.arguments[index + 1]
+            // The default demo is offline. Keep the previous desktop capture opt-in.
+            if !CommandLine.arguments.contains("--live") {
+                exit(CardSnapshot.fall(into: folder) ? EXIT_SUCCESS : EXIT_FAILURE)
+            }
             let application = NSApplication.shared
             application.setActivationPolicy(.accessory)
             Task { @MainActor in exit(await CardDemo.ui(into: folder) ? EXIT_SUCCESS : EXIT_FAILURE) }

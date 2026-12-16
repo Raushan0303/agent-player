@@ -37,12 +37,12 @@ Allow Microphone and Speech Recognition when prompted. Accessibility lets Vesper
 | Hold Fn alone, then release | Ask one question. Taps shorter than 250 ms and shortcuts are discarded. The next press cuts off speech or a plan. |
 | Say “Vesper” or “Whisper”, double-tap Option, or press Control + Option + Space | Start a hands-free session. Say “so ja” or double-tap Option to end it. |
 | Press Escape twice within one second or say “ruko” | Stop the current reply, plan or pending send. |
-| Click the project heading | Open that task on the dashboard. |
-| Click **Open** next to a review link | Open the agent’s link in the default browser. |
-| Click an option or say “approve karo” | Show the message with a four-second countdown. Click **Cancel**, say “ruko” or press Escape twice to cancel it. Fn alone leaves the countdown running. |
+| Click the project heading | Focus the notification or open a focused task on the dashboard. |
+| Click **Open page** or **Review** | Open the agent’s link in the default browser. |
+| Click an option or say “approve karo” | Start a four-second countdown. Click **Cancel**, say “ruko” or press Escape twice to cancel it. Fn alone leaves the countdown running. |
 | Secondary-click the orb or use the menu bar | Choose a brain or voice, enable or disable Fn, wake detection and automatic speech, or quit. |
 
-Try “doubt wala dikha” for one task, “doubt platform ka kya scene hai” for its spoken story, or “kya pending hai” for the queue. The task card shows the latest request and any replies Vesper sent during this session. Expand **Waiting on** to see dependencies.
+Try “doubt wala dikha” for one task, “doubt platform ka kya scene hai” for its spoken story, or “kya pending hai” for the queue. When an agent needs you, the card shows its request and a path, comparison, figures or short steps. Two notifications can stack under the menu bar. Click **+N** for the full list. On a key request with both guidance and a link, secondary-click **Guide me** for **Open page**.
 
 ## Privacy and scope
 
@@ -53,7 +53,16 @@ Try “doubt wala dikha” for one task, “doubt platform ka kya scene hai” f
 
 ## Offline checks
 
-From `mac/Vesper`, run `swift run Vesper --selftest`. This runs fixtures and a synthetic audio conversion without opening windows, contacting services or using the microphone. For a synthetic card preview, run `./.build/debug/Vesper --snapshot-card .build/cards.png --fixture` after a debug build.
+After a debug build, run these offline checks from `mac/Vesper`. The PNGs use the live layout and a light stand-in for the window’s Liquid Glass backdrop. The fall sequence samples the entrance at 24 fps.
+
+```sh
+.build/debug/Vesper --selftest
+.build/debug/Vesper --snapshot-card .build/cards.png --fixture
+for kind in flow choice numbers steps key stack; do
+  .build/debug/Vesper --snapshot-card ".build/need-$kind.png" --fixture "$kind"
+done
+.build/debug/Vesper --demo-ui .build/need-fall
+```
 
 For a restricted environment that disallows SwiftPM’s nested manifest sandbox, use the same local paths as the packaging script.
 

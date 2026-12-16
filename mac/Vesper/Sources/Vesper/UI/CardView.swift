@@ -5,6 +5,7 @@ enum CardAction {
     /// The key typed in the field, or nil to take it from the clipboard.
     case saveKey(NeedCard, String?)
     case guide(NeedCard), link(URL)
+    case more, dismiss(String)
 }
 
 @MainActor

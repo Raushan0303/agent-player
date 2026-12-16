@@ -461,12 +461,18 @@ final class Assistant {
 
     /// An agent waiting on them, told the way a person would: the bigger card, and a line or two
     /// on what it needs and how to give it.
-    private func askFor(_ session: Session) {
+    private func askFor(_ session: Session, stack: VesperCard? = nil) {
         let weekAgo = Date().timeIntervalSince1970 * 1000 - 7 * 86_400_000
         toldNeeds = toldNeeds.filter { $0.value > weekAgo }
         toldNeeds[session.id] = session.updatedAt ?? 0
         let reading = read(session)
-        focus(enriched(session))
+        if var stack {
+            stack.mode = .overview
+            stack.focusedID = session.id
+            present(stack)
+        } else {
+            focus(enriched(session))
+        }
         let start = turn, id = session.id, asked = now
         Task { [weak self] in
             let value = await reading?.value
@@ -485,19 +491,16 @@ final class Assistant {
     /// steps, and whether it's a key. The card grows when the answer comes.
     @discardableResult
     private func read(_ session: Session) -> Task<NeedReading?, Never>? {
-        guard session.signal == .needsYou, let agent = ComputerAgent.Configuration() else { return nil }
+        guard session.signal == .needsYou else { return nil }
         if let entry = readings[session.id], entry.revision == session.updatedAt { return entry.task }
         let id = session.id, revision = session.updatedAt
         let project = firstText(session.projectName) ?? "Agent"
-        let asks = NeedCard(session: session).ask
         let detail = details.prefetch(session)
         let previous = lastReading
         let task = Task { [weak self] () -> NeedReading? in
             _ = await previous?.value
-            let request = NeedReader.request(project: project, need: asks, details: await detail.value)
             let started = ProcessInfo.processInfo.systemUptime
-            let reply = try? await NeedReader.brain.ask(request, path: agent.claude, model: agent.model)
-            guard let reading = reply.flatMap(NeedReader.decode) else {
+            guard let reading = await NeedReader.read(session, details: detail.value) else {
                 Log.note("need: couldn't read what \(project) needs")
                 return nil
             }
@@ -761,7 +764,7 @@ final class Assistant {
     // MARK: Context gathered during recording
 
     private var cardID: String? {
-        state.card?.mode == .queue ? nil : state.card?.needs.first?.id
+        state.card?.focused?.id
     }
 
     private func prefetch() {
@@ -990,7 +993,7 @@ final class Assistant {
     private func handle(_ text: String, named: Bool) async {
         let card = state.card
         let last = conversation.sessionID.flatMap { index.sessions[$0] }.map(enriched)
-        let focused = card?.mode == .queue ? nil : card?.needs.first ?? last
+        let focused = card?.mode == .queue ? nil : card?.focused ?? last
         let command = VoiceCommand.interpret(text, sessionID: focused?.id ?? conversation.sessionID,
                                              options: focused?.options ?? [], projects: index.projects)
         let words = text.split { !$0.isLetter && !$0.isNumber }.count
@@ -1370,7 +1373,7 @@ final class Assistant {
             if card.mode == .queue {
                 screen.card = "pending list: " + card.needs.enumerated()
                     .map { "\($0.offset + 1). \($0.element.project) (id=\($0.element.id))" }.joined(separator: ", ")
-            } else if let need = card.needs.first {
+            } else if let need = card.focused {
                 screen.card = "\(need.project)'s task (id=\(need.id))"
             }
         }
@@ -1387,7 +1390,7 @@ final class Assistant {
         // A second Fn turn can change the subject while a send is still counting down.
         var card = card
         if let pending = state.card?.sending { card.sending = pending }
-        if card.stored == nil, card.needs.first?.id == state.card?.needs.first?.id { card.stored = state.card?.stored }
+        if card.stored == nil, card.focused?.id == cardID { card.stored = state.card?.stored }
         state.card = card
         overlay.showCard()
     }
@@ -1463,7 +1466,7 @@ final class Assistant {
         linger = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(mode == .peek ? 20 : 45)) } catch { return }
             guard let self, state.phase == .listening || state.phase == .idle, !pushActive,
-                  state.card?.sending == nil else { return }
+                  state.card?.sending == nil, state.card?.awaitingKey != true else { return }
             state.lingering = false
             overlay.hideCard()
         }
@@ -1487,19 +1490,30 @@ final class Assistant {
     }
 
     private func updateCard(_ id: String) {
-        guard state.card?.mode == .overview, cardID == id, let session = index.sessions[id] else { return }
+        guard let card = state.card, card.mode != .queue,
+              let slot = card.needs.firstIndex(where: { $0.id == id }), let session = index.sessions[id],
+              !overlay.isCardLeaving else { return }
         let need = enriched(session)
-        if state.card?.needs.first != need {
-            state.card?.needs = [need]
-            overlay.showCard()
-        }
+        guard card.needs[slot] != need else { return }
+        state.card?.needs[slot] = need
+        overlay.showCard()
     }
 
     private func focus(_ need: NeedCard) {
         guard let session = index.sessions[need.id] else { return }
         details.prefetch(session)
+        read(session)
         conversation.remember("Ye raha \(need.project) ka kaam.", ids: [need.id])
-        present(VesperCard(mode: .overview, needs: [enriched(session)]))
+        // Focusing a visible notification (including a key save or a send)
+        // should not discard a sibling's unsaved secure field.
+        if let stack = state.card, stack.mode != .queue, stack.needs.count > 1,
+           let slot = stack.visibleNeeds.firstIndex(where: { $0.id == need.id }) {
+            var needs = stack.needs
+            needs[slot] = enriched(session)
+            present(VesperCard(mode: .overview, needs: needs, focusedID: need.id))
+        } else {
+            present(VesperCard(mode: .overview, needs: [enriched(session)]))
+        }
     }
 
     private var queueReply: String {
@@ -1712,7 +1726,7 @@ final class Assistant {
             state.card?.expanded.toggle()
             overlay.showCard()
         case .review(let need, let url):
-            guard need.content.review == url, cardID == need.id else { return }
+            guard need.content.review == url, state.card?.visibleNeeds.contains(need) == true else { return }
             openReview(url)
         case .open(let id):
             interrupt(keepSend: true)
@@ -1722,9 +1736,12 @@ final class Assistant {
             if need.signal == .needsYou, let session = index.sessions[need.id] { askFor(session) } else { focus(need) }
             settle()
         case .saveKey(let need, let typed):
+            guard state.card?.visibleNeeds.contains(need) == true else { return }
+            if cardID != need.id { focus(need) }
             saveKey(need, typed: typed)
         case .guide(let need):
             interrupt(keepSend: true)
+            if cardID != need.id { focus(need) }
             guide(need)
         case .link(let url):
             openReview(url)
@@ -1737,6 +1754,21 @@ final class Assistant {
                 speaker.stop()
                 settle()
             }
+        case .more:
+            guard let card = state.card else { return }
+            present(VesperCard(mode: .queue, needs: card.needs))
+            fadeCard()
+        case .dismiss(let id):
+            guard var card = state.card, card.needs.count > 1, card.sending == nil else { return }
+            card.needs.removeAll { $0.id == id }
+            if cardID == id {
+                card.stored = nil
+                card.hint = nil
+                card.sent = nil
+                card.focusedID = nil
+            }
+            present(card)
+            fadeCard()
         case .close:
             interrupt()
             closeCard()
@@ -1988,7 +2020,7 @@ final class Assistant {
         }
         // What they said is the job; the conversation says what "haan khol do" refers to.
         var request = asked
-        if let need = state.card?.asking.flatMap({ _ in state.card?.needs.first }), !asked.contains(need.project) {
+        if let need = state.card?.asking.flatMap({ _ in state.card?.focused }), !asked.contains(need.project) {
             request = "(Also on screen, only if their words are about it: \(need.project)'s agent is waiting for this: "
                 + "\(need.reading?.ask ?? need.ask))\n" + request
         }
@@ -2214,10 +2246,14 @@ final class Assistant {
         case .sessions(let sessions, let full):
             indexUpdated = now
             let changed = index.merge(sessions, full: full)
-            if let id = cardID, state.card?.mode == .overview, let session = index.sessions[id],
-               state.card?.needs.first?.updatedAt != session.updatedAt {
-                details.prefetch(session)
-                updateCard(id)
+            if let card = state.card, card.mode != .queue {
+                for need in card.needs {
+                    guard let session = index.sessions[need.id], need.updatedAt != session.updatedAt
+                        || need.signal != session.signal else { continue }
+                    details.prefetch(session)
+                    read(session)
+                    updateCard(need.id)
+                }
             }
             // No announcement at launch; the first snapshot is only the baseline.
             if batch.startup(sessions, full: full, now: now, canSpeak: !busy) != nil { return }
@@ -2229,6 +2265,11 @@ final class Assistant {
     private func queue(_ item: BriefingItem) {
         batch.add(item, now: now)
         guard let deadline = batch.deadline else { return }
+        // Use the existing coalescing interval to prepare the visual before the
+        // drop. brief() and askFor() reuse this revision's in-flight task.
+        if item.signal == .needsYou, let id = item.sessionID, let session = index.sessions[id] {
+            read(session)
+        }
         briefing?.cancel()
         briefing = Task { [weak self] in
             guard let self else { return }
@@ -2248,25 +2289,29 @@ final class Assistant {
             && state.card?.sending == nil && now - heardAt > 2.5
     }
 
-    /// Something changed while you were busy elsewhere: a small card slides in. In a conversation,
+    /// Something changed while you were busy elsewhere. In a conversation,
     /// an agent that newly needs them is also said in one short line (the user's choice, 2026-12-18:
     /// the silent card went unnoticed); outside one it stays silent.
     private func brief(_ story: Story) {
         guard !story.text.isEmpty else { return }
-        if state.session, quietMoment, let session = story.sessionIDs.compactMap({ index.sessions[$0] })
-            .filter({ $0.signal == .needsYou && toldNeeds[$0.id] != ($0.updatedAt ?? 0) })
+        let sessions = story.sessionIDs.compactMap { index.sessions[$0] }
+        guard !sessions.isEmpty else { return }
+        let stack = VesperCard.notifications(sessions.map(enriched), over: state.card)
+        if state.session, quietMoment, let session = sessions
+            .filter({ session in
+                session.signal == .needsYou && toldNeeds[session.id] != (session.updatedAt ?? 0)
+                    && stack.visibleNeeds.contains { $0.id == session.id }
+            })
             .max(by: { ($0.updatedAt ?? 0) < ($1.updatedAt ?? 0) }) {
             Log.note("need: telling them in the conversation")
-            askFor(session)
+            askFor(session, stack: stack)
+            for other in sessions where other.id != session.id { read(other) }
             return
         }
         remember("assistant", story.text)
         conversation.remember(story.text, ids: story.sessionIDs)
-        let sessions = story.sessionIDs.compactMap { index.sessions[$0] }
         for session in sessions where session.signal == .needsYou { read(session) }
-        let needs = sessions.map(NeedCard.init)
-        guard !needs.isEmpty else { return }
-        present(VesperCard(mode: .peek, needs: Array(needs.prefix(4))))
+        present(stack)
         // An update nobody asked for doesn't open the mic: talk heard then wasn't meant for Vesper.
         if state.session { settle() } else { fadeCard() }
     }

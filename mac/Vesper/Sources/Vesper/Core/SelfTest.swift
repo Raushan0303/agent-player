@@ -60,6 +60,7 @@ enum SelfTest {
 
         testVoices(check)
         testNeeds(check)
+        testNeedVisuals(check)
         testHearing(check)
         testBargeIn(check)
         let url = DeepgramSTT.endpoint(projects: ["A+B", "a & b", "A+B"])
@@ -700,6 +701,92 @@ enum SelfTest {
         switch provider {
         case .elevenLabs(let voice), .elevenLabsRetry(let voice): voice
         }
+    }
+
+    private static func testNeedVisuals(_ check: (Bool, String) -> Void) {
+        func read(_ visual: String, context: String = "") -> NeedReading? {
+            NeedReader.decode(#"{"say":"Ready","ask":"Connect Meta","guide":true,"steps":["Sign in"],"visual":\#(visual)}"#,
+                              context: context)
+        }
+        let flow = #"""
+        {"kind":"flow","title":"Setup","nodes":[{"label":"Meta app","state":"done"},7,
+         {"label":"No state"},{"label":"Wrong","state":"current"},{"label":"System user","state":"now"},
+         {"label":"Token · 60 days","state":"todo"}]}
+        """#
+        check(read(flow)?.visual == .flow(title: "Setup", nodes: [
+            .init(label: "Meta app", state: .done), .init(label: "System user", state: .now),
+            .init(label: "Token · 60 days", state: .todo)
+        ]), "flow keeps valid nodes and their order")
+        let nodes = (1...8).map { #"{"label":"Step \#($0) with a very long description","state":"todo"}"# }
+        let longFlow = read(#"{"kind":"flow","nodes":[\#(nodes.joined(separator: ","))]}"#)
+        if case let .flow(_, items) = longFlow?.visual {
+            check(items.count == 6 && items.allSatisfy { $0.label.count == 24 }, "flow caps nodes and labels")
+        } else { check(false, "long flow") }
+        let choice = read(#"""
+        {"kind":"choice","title":"Rollout","options":[{"label":"Bad","recommended":1},
+         {"label":"Trial","note":"Small group","recommended":true},{"label":42},
+         {"label":"Full","note":"Everyone","recommended":true},{"label":"Wait","note":4},
+         {"label":"Pause","note":"A longer note that exceeds the sixty character limit set for these options"},
+         {"label":"Later"}]}
+        """#)
+        if case let .choice(title, options) = choice?.visual {
+            check(title == "Rollout" && options.map(\.label) == ["Trial", "Full", "Pause"]
+                  && options.map(\.recommended) == [true, false, false] && options.last?.note.count == 60,
+                  "choice caps to three, clips notes and keeps one recommendation")
+        } else { check(false, "choice visual") }
+        let numbers = read(#"""
+        {"kind":"numbers","title":"Checks","metrics":[{"label":"Tests","value":42,"max":45,"unit":""},
+         {"label":"Invalid","value":true},{"label":"Cost","value":2.5,"unit":"$"},
+         {"label":"Bad max","value":2,"max":"4"},{"label":"Bad unit","value":1,"unit":5},
+         {"label":"Time","value":0,"max":0,"unit":"min"},{"label":"Change","value":-1.5,"unit":"%"},
+         {"label":"Extra","value":900}]}
+        """#)
+        check(numbers?.visual == .numbers(title: "Checks", metrics: [
+            .init(label: "Tests", value: 42, max: 45, unit: ""), .init(label: "Cost", value: 2.5, max: nil, unit: "$"),
+            .init(label: "Time", value: 0, max: nil, unit: "min"), .init(label: "Change", value: -1.5, max: nil, unit: "%")
+        ]), "numbers keep four finite figures, reject booleans and omit invalid gauges")
+        let garbage = ["null", "123", "[]", #"{"kind":"map"}"#, #"{"kind":"flow","nodes":{}}"#,
+                       #"{"kind":"choice","options":[{"label":"One"},false]}"#,
+                       #"{"kind":"numbers","metrics":[{"label":"Test","value":"2"}]}"#,
+                       #"{"kind":"flow","nodes":[{"label":"A","state":"now"},{"state":"todo","label":false}]}"#]
+        check(garbage.allSatisfy { read($0)?.visual == nil && read($0)?.steps == ["Sign in"] },
+              "null, unknown, malformed and undersized visuals leave steps intact")
+        check(["https://example.org", "API_KEY", "sk-demo", "/tmp/path", "run()", ".env"].allSatisfy {
+            read(#"{"kind":"numbers","metrics":[{"label":"\#($0)","value":1}]}"#)?.visual == nil
+        }, "visual labels reject URLs, credentials, paths and code")
+        let blocked = read(flow.replacingOccurrences(of: "Setup", with: "Telegram"))
+        let context = read(flow, context: "WhatsApp setup")
+        check(blocked?.guide == false && blocked?.visual == nil && context?.guide == false && context?.visual == nil,
+              "blocked names in a visual or original request disable both visual and guide")
+
+        let needs = sessions(#"[{"id":"a","status":"needs_you"},{"id":"b","status":"needs_you"},{"id":"c","status":"needs_you"}]"#)
+            .map(NeedCard.init)
+        guard needs.count == 3 else { check(false, "stack fixtures"); return }
+        var first = needs[0]
+        first.reading = read(flow)
+        let one = VesperCard.notifications([needs[0]], over: nil)
+        var stack = VesperCard.notifications([needs[1], first, needs[2]], over: one)
+        check(stack.needs.map(\.id) == ["a", "b", "c"] && stack.visibleNeeds.count == 2 && stack.asking == first.reading,
+              "a revised peek keeps its slot and reading, two visible plus overflow")
+        stack.focusedID = "b"
+        check(stack.focused?.id == "b" && stack.visibleNeeds.first?.id == "a",
+              "speaking about the second need leaves the first at the top")
+        stack.needs[1].reading = NeedReader.decode(#"{"say":"Key","ask":"Add a key","secret":{"name":"DEMO_KEY"}}"#)
+        stack.focusedID = "a"
+        check(stack.awaitingKey, "a late key request in either visible slot keeps the panel keyable")
+        stack.mode = .queue
+        check(!stack.awaitingKey && stack.focused == nil, "the pending list has no key field or implicit choice")
+
+        let drop = CardMotion(slot: 0), lower = CardMotion(slot: 1)
+        func y(_ time: Double) -> CGFloat { drop.offset(time: time, distance: 300, reduced: false) }
+        check(y(0) == -300 && y(drop.fall / 2) == -225 && y(drop.fall) == 0,
+              "constant acceleration covers a quarter of the distance in half the time")
+        check(abs(y(drop.fall + 0.07) + 8) < 0.001 && abs(y(drop.landing)) < 0.001 && y(2) == 0,
+              "a single eight-point rebound returns to rest")
+        check(lower.offset(time: 0.1, distance: 600, reduced: false) == -600 && lower.landing > drop.landing
+              && lower.offset(time: 0, distance: 600, reduced: true) == -5
+              && lower.offset(time: CardMotion.reducedDuration, distance: 600, reduced: true) == 0,
+              "the lower card is staggered, Reduce Motion has no long fall or delay")
     }
 
     private static func testNeeds(_ check: (Bool, String) -> Void) {

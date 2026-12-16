@@ -64,7 +64,6 @@ final class Overlay {
     private let cardHost: NSHostingView<CardView>
     private let cardPanel: FloatingPanel
     private let relay = CardRelay()
-    private var cardResize: Task<Void, Never>?
     private var cardGeneration = 0
 
     var toggle: () -> Void = {}
@@ -80,79 +79,63 @@ final class Overlay {
         caption = FloatingPanel(BriefingView(state: state))
         caption.ignoresMouseEvents = true
         let host = NSHostingView(rootView: CardView(state: state, relay: relay))
-        host.sizingOptions = [.intrinsicContentSize] // place() sizes the panel from fittingSize
+        host.sizingOptions = [.intrinsicContentSize]
         cardHost = host
         cardPanel = FloatingPanel(content: host)
+        cardPanel.appearance = nil // Let regular glass and SF Pro follow the system appearance.
         orb.handleMouse = { [weak self] event in self?.mouse(event) ?? false }
         renderer?.onHidden = { [weak self] in self?.finishHiding() }
         relay.handle = { [weak self] in self?.onCard($0) }
+        relay.resized = { [weak self] size in
+            // The view may grow after the initial fitting pass, e.g. when the
+            // reader supplies a diagram. Avoid changing the window mid-layout.
+            Task { @MainActor [weak self] in
+                guard let self, state.card != nil, !relay.lifting else { return }
+                placeCard(size)
+            }
+        }
     }
 
     // MARK: The card, where macOS shows notifications (top right)
 
-    /// Slides the card in, or resizes it after its content changed.
+    var isCardLeaving: Bool { relay.lifting }
+
+    /// The panel stays anchored. SwiftUI moves each glass surface independently
+    /// so later readings resize the content without restarting the entrance.
     func showCard() {
         guard state.card != nil else { hideCard(); return }
         cardPanel.keyable = state.card?.awaitingKey == true
         cardGeneration &+= 1
-        place(animated: cardPanel.isVisible)
-        // SwiftUI lays the new content out on the next pass; settle the size then.
-        cardResize?.cancel()
-        cardResize = Task { [weak self] in
-            for delay in [30, 160] {
-                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
-                self?.place(animated: true)
-            }
-        }
-    }
-
-    private func place(animated: Bool) {
+        relay.lifting = false
         cardHost.layoutSubtreeIfNeeded()
-        let size = cardHost.fittingSize
-        guard size.height > 4 else { Log.note("card not laid out yet (\(Int(size.width))x\(Int(size.height)))"); return }
-        let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
-        let frame = CGRect(x: area.maxX - size.width - 2, y: area.maxY - size.height + CardView.margin - 6,
-                           width: size.width, height: size.height).integral
-        if !cardPanel.isVisible {
-            Log.note("card in at \(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))")
-            cardPanel.setFrame(frame.offsetBy(dx: 28, dy: 0), display: true)
-            cardPanel.alphaValue = 0
-            cardPanel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = reduceMotion ? 0.12 : 0.42
-                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
-                cardPanel.animator().setFrame(frame, display: true)
-                cardPanel.animator().alphaValue = 1
-            }
-        } else if cardPanel.frame != frame || cardPanel.alphaValue < 1 {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = animated ? 0.22 : 0
-                cardPanel.animator().setFrame(frame, display: true)
-                cardPanel.animator().alphaValue = 1
-            }
-        }
+        placeCard(cardHost.fittingSize)
     }
 
-    /// Slides the card away; its content clears once it's gone.
+    private func placeCard(_ size: CGSize) {
+        guard size.height > 4, let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
+        let height = min(size.height, area.height)
+        let frame = CGRect(x: area.maxX - size.width, y: area.maxY - height + CardView.margin - 12,
+                           width: size.width, height: height).integral
+        if cardPanel.frame != frame { cardPanel.setFrame(frame, display: true) }
+        if !cardPanel.isVisible { cardPanel.orderFrontRegardless() }
+    }
+
+    /// Lift inside the fixed panel, clipped at the menu bar. Clearing the card
+    /// tears down the pulse and countdown along with the secure field.
     func hideCard() {
-        cardResize?.cancel()
+        guard !relay.lifting else { return }
         cardPanel.keyable = false
+        cardGeneration &+= 1
         let generation = cardGeneration
         guard cardPanel.isVisible else { state.card = nil; return }
-        let panel = cardPanel
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.26
-            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().setFrame(panel.frame.offsetBy(dx: 22, dy: 0), display: true)
-            panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, generation == self.cardGeneration else { return } // a new card arrived
-                Log.note("card out")
-                panel.orderOut(nil)
-                self.state.card = nil
-            }
-        })
+        withAnimation(CardLift.animation(reduceMotion)) {
+            relay.lifting = true
+        } completion: { [weak self] in
+            guard let self, generation == cardGeneration else { return }
+            cardPanel.orderOut(nil)
+            state.card = nil
+            relay.lifting = false
+        }
     }
 
     /// For `--demo-card`: the panel as it is on screen.
@@ -213,6 +196,7 @@ final class Overlay {
 
     func layout() {
         if !NSScreen.screens.contains(where: { $0 == screen }) { screen = NSScreen.main }
+        if cardPanel.isVisible && !relay.lifting { placeCard(cardHost.fittingSize) }
         let area = bounds
         guard !area.isEmpty else { return }
         let size = Self.orbSize

@@ -127,6 +127,9 @@ struct VesperCard: Equatable {
 
     var mode: Mode
     var needs: [NeedCard]
+    // The most recently spoken need can be second on screen. Never reorder the
+    // notifications just to change which session a follow-up will address.
+    var focusedID: String?
     var expanded = false
     var sending: Sending?
     var sent: String?
@@ -134,16 +137,42 @@ struct VesperCard: Equatable {
     /// The key the user pasted for this need, by name, once it's in the project's env file.
     var stored: String?
 
-    /// The bigger card: an agent waiting on the user, with the steps and the key field.
+    var visibleNeeds: ArraySlice<NeedCard> { needs.prefix(2) }
+
+    var focused: NeedCard? {
+        guard mode != .queue else { return nil }
+        return visibleNeeds.first { $0.id == focusedID } ?? needs.first
+    }
+
+    /// Keep the original slot for a revision. New needs arrive below it, including
+    /// when two consecutive briefs arrive while the first is still on screen.
+    static func notifications(_ incoming: [NeedCard], over previous: Self?) -> Self {
+        let existing = previous?.mode == .queue ? [] : previous?.needs.filter { $0.signal == .needsYou } ?? []
+        var needs = existing
+        for need in incoming {
+            if let index = needs.firstIndex(where: { $0.id == need.id }) {
+                needs[index] = need
+            } else {
+                needs.append(need)
+            }
+        }
+        let waiting = needs.filter { $0.signal == .needsYou }
+        return Self(mode: existing.isEmpty ? .peek : previous?.mode ?? .peek,
+                    needs: waiting.isEmpty ? needs : waiting, focusedID: previous?.focused?.id)
+    }
+
     var asking: NeedReading? {
-        guard mode == .overview, let need = needs.first, need.signal == .needsYou else { return nil }
+        guard let need = focused, need.signal == .needsYou else { return nil }
         return need.reading
     }
 
     /// A key still to be pasted: the card stays until it's saved or closed.
     var awaitingKey: Bool {
-        guard let secret = asking?.secret else { return false }
-        return stored != secret.name
+        guard mode != .queue else { return false }
+        return visibleNeeds.contains { need in
+            guard let secret = need.reading?.secret else { return false }
+            return need.id != focused?.id || stored != secret.name
+        }
     }
 
     var title: String {
