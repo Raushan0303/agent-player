@@ -924,7 +924,9 @@ final class VoiceInput {
             send()
             return
         }
-        let waits = VoiceLock.mode == .on && !named
+        // Begun over her reply or within a second of it: her own voice can come back as words.
+        let nearReply = listeningFrom > 0 && start < listeningFrom + 1 && voicePrint.trusted
+        let waits = VoiceLock.mode == .on && !named || nearReply
         if !waits { send() }
         let samples = Self.samples(recent.audio(since: start))
         let level = Hearing.level(recent.audio(since: start))
@@ -944,7 +946,12 @@ final class VoiceInput {
                     learnPrint(embedding)
                 }
             }
-            if waits, let score, score < VoiceLock.threshold {
+            if nearReply, let score, score < VoiceLock.echoFloor {
+                Log.note("heard: ignored, Vesper's own voice back from the speakers (\(measured), voice \(String(format: "%.2f", score)))")
+                HeardLog.note("ignored, her own voice (\(measured)\(voice)): \(text)")
+                return
+            }
+            if VoiceLock.mode == .on && !named, let score, score < VoiceLock.threshold {
                 Log.note("heard: ignored, not the user's voice (\(measured), voice \(String(format: "%.2f", score)))")
                 HeardLog.note("ignored, not your voice (\(measured)\(voice)): \(text)")
                 return
@@ -952,6 +959,16 @@ final class VoiceInput {
             write(voice)
             if waits { send() }
         }
+    }
+
+    /// How much the sound since `start` sounds like the user; nil when it can't say (under 1 s,
+    /// the print still learning, no model).
+    func voiceScore(since start: TimeInterval) async -> Float? {
+        guard SpeakerModel.shared.available, voicePrint.trusted else { return nil }
+        let samples = Self.samples(recent.audio(since: start))
+        guard samples.count >= SpeakerModel.shortest else { return nil }
+        let embedding = await Task.detached { SpeakerModel.shared.embedding(samples) }.value
+        return embedding.flatMap { voicePrint.score($0) }
     }
 
     private func learnPrint(_ embedding: [Float]) {

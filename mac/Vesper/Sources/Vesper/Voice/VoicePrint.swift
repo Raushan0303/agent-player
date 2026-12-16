@@ -217,4 +217,8 @@ enum VoiceLock {
     static let sure: Float = 0.6
     /// A turn that should be theirs (the name, ⌥⌥) still doesn't teach below this.
     static let teachFloor: Float = 0.3
+    /// Words over her reply, or starting right after it, below this are her own voice back from the
+    /// speakers, in every lock mode. Measured 2026-12-18: her echo −0.01 to 0.06, the user talking
+    /// over her 0.38 to 0.74.
+    static let echoFloor: Float = 0.25
 }

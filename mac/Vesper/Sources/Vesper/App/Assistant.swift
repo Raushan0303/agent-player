@@ -44,6 +44,12 @@ final class Assistant {
     /// The sound over the reply came on the speakers, where it can't be told from Vesper's own
     /// echo: she talks on, unchanged, while Deepgram listens for the user's words.
     private var suspect = false
+    /// Words over the reply on the speakers wait for the voice print: her own voice coming back
+    /// misheard ("config बनाओ" as "coffee बनाऊं") had stopped her and been answered as a request.
+    private var overOnset: TimeInterval = 0
+    private var overIsUser = false
+    private var overCheck: Task<Void, Never>?
+    private var overLatest: Transcript?
     /// Clears their words from under the orb a moment after they finish.
     private var liveFade: Task<Void, Never>?
     /// When M twice last closed the mic: a sentence finishing just then is still answered.
@@ -597,6 +603,11 @@ final class Assistant {
         if !BargeIn.shared.echoQuiet, state.session, input.conversing {
             paused = (words, now)
             suspect = true
+            overOnset = onset
+            overIsUser = false
+            overCheck?.cancel()
+            overCheck = nil
+            overLatest = nil
             Log.note("barge-in: a voice over the reply? she talks on while Deepgram listens for words")
             HeardLog.note("sound over the reply (speakers): she talks on, waiting for words")
             input.hearOver(words, since: onset)
@@ -688,6 +699,25 @@ final class Assistant {
             }
             return false
         }
+        if suspect, !halt, !overIsUser {
+            // Whose voice: the latest words wait (~0.1 s) while the print hears the sound since it began.
+            overLatest = update
+            guard overCheck == nil else { return false }
+            let onset = overOnset
+            overCheck = Task { [weak self] in
+                let score = await self?.input.voiceScore(since: onset)
+                guard let self, !Task.isCancelled, paused != nil, suspect else { return }
+                overCheck = nil
+                if let score, score < VoiceLock.echoFloor {
+                    HeardLog.note(String(format: "over the reply: %@  → her own voice (voice %.2f), she goes on", overLatest?.text ?? "", score))
+                    resumeReply("only the reply's echo")
+                    return
+                }
+                overIsUser = true
+                if let latest = overLatest { overLatest = nil; heard(latest) }
+            }
+            return false
+        }
         HeardLog.note("over the reply: \(update.text)  → she stops and listens")
         if suspect {
             suspect = false
@@ -714,6 +744,9 @@ final class Assistant {
         guard let held = paused else { return }
         paused = nil
         pausedWait?.cancel()
+        overCheck?.cancel()
+        overCheck = nil
+        overLatest = nil
         if why == "no words" { BargeIn.shared.falseAlarm() }
         Log.note("barge-in: \(why), the reply goes on")
         if why == "no words" || why == "too few words" { HeardLog.note("over the reply: \(why), she goes on") }
