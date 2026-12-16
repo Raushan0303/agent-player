@@ -44,6 +44,8 @@ final class Assistant {
     /// The sound over the reply came on the speakers, where it can't be told from Vesper's own
     /// echo: she talks on, unchanged, while Deepgram listens for the user's words.
     private var suspect = false
+    /// Questions out to read-only copies of sessions ("X se pooch"), one per session.
+    private var asking: [String: Task<Void, Never>] = [:]
     /// Words over the reply on the speakers wait for the voice print: her own voice coming back
     /// misheard ("config बनाओ" as "coffee बनाऊं") had stopped her and been answered as a request.
     private var overOnset: TimeInterval = 0
@@ -1134,6 +1136,34 @@ final class Assistant {
         }
     }
 
+    /// "X se pooch …": a read-only copy of that session answers in the background (SessionAsk) and
+    /// Vesper says the answer when it comes, at the next free moment.
+    private func askSession(_ id: String, question: String) {
+        guard let session = index.sessions[id], let cwd = session.cwd, let agent = ComputerAgent.Configuration() else {
+            notice("उस session से पूछ नहीं पाया।")
+            return
+        }
+        let project = NeedCard(session: session).project
+        let inPlace = SessionAsk.askInPlace(status: session.status, permission: session.permission != nil)
+        Log.note("ask: \(inPlace ? "\(project) itself (idle)" : "a read-only copy of \(project) (it's busy)") is asked")
+        asking[id]?.cancel()
+        asking[id] = Task { [weak self] in
+            let started = ProcessInfo.processInfo.systemUptime
+            let answer = try? await SessionAsk.ask(question, session: id, cwd: cwd, claude: agent.claude, inPlace: inPlace)
+            guard let self, !Task.isCancelled else { return }
+            asking[id] = nil
+            Log.note("ask: \(project) answered in \(Int(ProcessInfo.processInfo.systemUptime - started)) s")
+            guard let answer else {
+                deliver("\(project) से जवाब नहीं मिल पाया।")
+                return
+            }
+            remember("assistant", "[asked \(project), id=\(id): \(question.prefix(200))] \(answer)")
+            conversation.remember(answer, ids: [id])
+            sessionThreadAt = now
+            deliver("\(project): \(answer)")
+        }
+    }
+
     private func stageAction(_ action: StageAction) {
         switch action {
         case .close: stage.close()
@@ -1314,6 +1344,9 @@ final class Assistant {
                 decide(step.session_id, approve: false, note: step.text)
             case .showStage?:
                 stage.show(focus: step.session_id.isEmpty ? nil : step.session_id)
+            case .ask?:
+                guard let question = firstText(step.text) else { continue }
+                askSession(step.session_id, question: question)
             case .speak?, nil: break
             }
         }
@@ -2200,7 +2233,8 @@ final class Assistant {
         briefing = Task { [weak self] in
             guard let self else { return }
             do { try await Task.sleep(for: .seconds(max(0, deadline - now))) } catch { return }
-            while busy { // Never cut into a turn or an open card; wait for it to end.
+            // Never cut into a turn or an open card; in a conversation, a quiet moment is enough.
+            while busy && !quietMoment {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
             guard let story = batch.take(now: now, canSpeak: true) else { return }
@@ -2208,9 +2242,24 @@ final class Assistant {
         }
     }
 
-    /// Something changed while you were busy elsewhere: a small card slides in.
+    /// A conversation is open and nobody is talking, speaking or working: room for one line.
+    private var quietMoment: Bool {
+        state.session && state.phase == .listening && work == nil && computing == nil && paused == nil
+            && state.card?.sending == nil && now - heardAt > 2.5
+    }
+
+    /// Something changed while you were busy elsewhere: a small card slides in. In a conversation,
+    /// an agent that newly needs them is also said in one short line (the user's choice, 2026-12-18:
+    /// the silent card went unnoticed); outside one it stays silent.
     private func brief(_ story: Story) {
         guard !story.text.isEmpty else { return }
+        if state.session, quietMoment, let session = story.sessionIDs.compactMap({ index.sessions[$0] })
+            .filter({ $0.signal == .needsYou && toldNeeds[$0.id] != ($0.updatedAt ?? 0) })
+            .max(by: { ($0.updatedAt ?? 0) < ($1.updatedAt ?? 0) }) {
+            Log.note("need: telling them in the conversation")
+            askFor(session)
+            return
+        }
         remember("assistant", story.text)
         conversation.remember(story.text, ids: story.sessionIDs)
         let sessions = story.sessionIDs.compactMap { index.sessions[$0] }

@@ -141,7 +141,8 @@ struct VesperMain {
                 let start = Date()
                 do {
                     let answer = try await SessionAsk.ask(arguments[index + 3], session: arguments[index + 1],
-                                                          cwd: arguments[index + 2], claude: agent.claude)
+                                                          cwd: arguments[index + 2], claude: agent.claude,
+                                                          inPlace: arguments.contains("--in-place"))
                     print(String(format: "%.1f s: %@", Date().timeIntervalSince(start), answer))
                     exit(EXIT_SUCCESS)
                 } catch {
