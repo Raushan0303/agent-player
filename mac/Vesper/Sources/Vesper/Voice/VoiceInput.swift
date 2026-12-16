@@ -91,11 +91,19 @@ final class VoiceInput {
     private var lastNamed = false
     /// Words Deepgram already closed while Silero still heard the user: the next words join them.
     private var held: (text: String, named: Bool, measured: String, start: TimeInterval)?
-    /// Silero's silence that ends a turn once Deepgram has heard a pause: Pipecat's stop_secs
-    /// before Smart Turn. Deepgram's own pause (500 ms) passes first, so most turns wait little more.
+    /// The longest silence a turn waits when Smart Turn hears it unfinished (Pipecat waits up to 3 s).
     nonisolated static let endQuiet = 0.8
-    /// The end-of-turn quiet when an early reply already planned these words.
-    nonisolated static let readyQuiet = 0.3
+    /// Pipecat's VAD stop_secs: at this much silence Smart Turn judges the turn, and a finished plan
+    /// (the early reply) ends it.
+    nonisolated static let stopQuiet = 0.2
+    /// Smart Turn's verdict for the current silence (keyed by Silero's last speech), so it runs once a pause.
+    private var verdict: (speech: Double, probability: Double?)?
+    /// When Deepgram was asked to Finalize the words so far: their final comes back in ~0.3 s.
+    private var finalizing: TimeInterval?
+    /// Silero's last speech whose pause already asked Deepgram to Finalize: once a pause.
+    private var finalizedFor: Double = 0
+    /// Voice before this host time is Vesper's own reply coming back, not a turn to end.
+    private var listeningFrom: TimeInterval = 0
     private var idle: Task<Void, Never>?
     /// An open Deepgram socket waiting for the next turn (see `keepWarm`).
     private var spare: DeepgramSTT?
@@ -144,6 +152,9 @@ final class VoiceInput {
         mic.onFailure = { [weak self] in self?.onError(.device) }
         // The speaker model loads, and runs once, off the main thread now, so the first request
         // doesn't wait for it.
+        if SmartTurn.shared.available {
+            Task.detached(priority: .utility) { SmartTurn.shared.warm() }
+        }
         if VoiceLock.mode != .off {
             Task.detached(priority: .utility) {
                 let started = Date()
@@ -158,6 +169,9 @@ final class VoiceInput {
         timer?.cancel()
         endpoint?.cancel()
         pauseWatch?.cancel()
+        finalizing = nil
+        finalizedFor = 0
+        listeningFrom = 0
         localStop?.cancel()
         localUntil = 0
         if !keepingLocal { wake.stop() }
@@ -640,6 +654,7 @@ final class VoiceInput {
             if holdingAudio || (deepgram == nil && !apple.active) {
                 if pending.count < 3000 { pending.append(frame) }
             } else { forward(frame) }
+            if conversing { checkPause() }
             return
         }
         // Talking over Vesper is heard by BargeIn, which knows what she is playing.
@@ -730,6 +745,7 @@ final class VoiceInput {
         muted = nil
         echo = (reply, now + 30)
         deafUntil = 0
+        listeningFrom = onset - 0.15
         lastText = ""
         consumed = ""
         held = nil
@@ -745,6 +761,7 @@ final class VoiceInput {
         guard conversing, muted != nil else { return }
         echo = (muted ?? "", now + 30)
         muted = nil
+        listeningFrom = clock
         // The reply's last words are still on their way back from Deepgram.
         deafUntil = now + 1.2
         lastText = ""
@@ -774,16 +791,19 @@ final class VoiceInput {
         guard vad.available, !VoiceCommand.isHalt(turn.text) else { emitHeld(waited: 0); return }
         let since = clock
         endpoint?.cancel()
+        // Deepgram's words are in before the turn is over: the early plan can start on them now.
+        if turnEnds(turn.text, since: turn.start) == nil { onPause(turn.text) }
         endpoint = Task { [weak self] in
             while true {
                 guard let self, conversing, held != nil else { return }
                 let waited = clock - since
-                // A finished plan for exactly these words (the early reply): a short quiet is
-                // enough, and room noise holds it 0.6 s at most instead of 3.
-                let ready = planReady(turn.text)
-                let quiet = ready ? Self.readyQuiet : Self.endQuiet
-                if clock - vad.lastSpeech >= quiet || waited > (ready ? 0.6 : 3) {
-                    emitHeld(waited: waited, ready: ready)
+                if let reason = turnEnds(turn.text, since: turn.start) {
+                    emitHeld(waited: waited, reason: reason)
+                    return
+                }
+                // Room noise Silero takes for a voice: a finished plan holds it 0.6 s at most, else 3.
+                if waited > (planReady(turn.text) ? 0.6 : 3) {
+                    emitHeld(waited: waited, reason: "noise, no silence")
                     return
                 }
                 do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
@@ -807,13 +827,19 @@ final class VoiceInput {
                 guard let self, conversing, muted == nil, held == nil, lastText == words,
                       clock - since < 4 else { return }
                 let quiet = clock - vad.lastSpeech
-                if !asked, quiet >= Self.pauseQuiet {
+                if !asked, quiet >= Self.stopQuiet {
                     asked = true
                     onPause(words)
                 }
-                guard planReady(words), quiet >= Self.readyQuiet else { continue }
-                consumed = lastRaw
                 let began = utteranceStart ?? clock - 3
+                // Over, and the words already planned: they go now, Deepgram's final is skipped.
+                // Over otherwise: checkPause told Deepgram to Finalize, and its final ends the turn
+                // (settle); if that takes over 0.6 s the words so far go instead.
+                guard let reason = turnEnds(words, since: began) else { continue }
+                let late = finalizedFor == vad.lastSpeech && finalizing.map { clock - $0 > 0.6 } == true
+                if reason != "plan ready early" && !late { continue }
+                finalizing = nil
+                consumed = lastRaw
                 lastText = ""
                 utteranceStart = nil
                 lastFinal = clock
@@ -821,22 +847,60 @@ final class VoiceInput {
                 quietAtEnd = quiet
                 expect()
                 deliver(words, named: lastNamed, measured: measured, since: began,
-                        note: ", plan ready early, before Deepgram closed the sentence")
+                        note: ", \(late ? "Deepgram's final late, the words so far" : reason), before Deepgram closed the sentence")
                 return
             }
         }
     }
 
-    /// A pause this long mid-utterance starts the early plan.
-    nonisolated static let pauseQuiet = 0.2
+    /// Pipecat's pause, driven by the sound and not by Deepgram's words, which came up to 1.8 s
+    /// after the voice stopped (measured): at 0.2 s of Silero silence Deepgram is told to Finalize
+    /// at once, so the words so far are back in ~0.35 s, and Smart Turn hears the turn. Whether the
+    /// turn is over stays with `turnEnds` (settle): words said after the pause join these.
+    /// Once a pause; nothing while Vesper talks.
+    private func checkPause() {
+        let vad = VoiceActivity.shared
+        let speech = vad.lastSpeech
+        guard vad.available, muted == nil, let deepgram, speech > max(finalizedFor, listeningFrom) else { return }
+        guard clock - speech >= Self.stopQuiet else { return }
+        let words = lastText.isEmpty ? held?.text ?? "" : lastText
+        let start = held?.start ?? utteranceStart ?? max(lastFinal, listeningFrom, clock - 8)
+        let reason = turnEnds(words, since: start)
+        finalizedFor = speech
+        finalizing = clock
+        deepgram.endSentence()
+        Log.note(String(format: "pause: %.2f s of silence, Deepgram told to finalize, %@", clock - speech, reason ?? "the turn may go on"))
+    }
 
-    private func emitHeld(waited: Double, ready: Bool = false) {
+    /// Whether the turn is over, and why; nil while it may go on. Pipecat's rule: at 0.2 s of
+    /// silence Smart Turn hears the utterance and ends a finished turn; an unfinished one waits for
+    /// more words, up to `endQuiet` of silence. A plan the early reply already finished for exactly
+    /// these words ends it at 0.2 s too.
+    private func turnEnds(_ words: String, since start: TimeInterval) -> String? {
+        let vad = VoiceActivity.shared
+        let quiet = clock - vad.lastSpeech
+        if VoiceCommand.isHalt(words) { return "a stop word" }
+        if quiet >= Self.endQuiet { return String(format: "%.1f s of silence", Self.endQuiet) }
+        guard quiet >= Self.stopQuiet else { return nil }
+        if planReady(words) { return "plan ready early" }
+        if verdict?.speech != vad.lastSpeech {
+            let samples = Self.samples(recent.audio(since: max(start - 0.3, clock - 8)))
+            let probability = SmartTurn.shared.probability(samples)
+            verdict = (vad.lastSpeech, probability)
+            if let probability { Log.note(String(format: "smart turn: %.2f, %@", probability, probability >= SmartTurn.finished ? "finished" : "not finished, listening on")) }
+        }
+        guard let probability = verdict?.probability, probability >= SmartTurn.finished else { return nil }
+        return String(format: "smart turn %.2f", probability)
+    }
+
+    private func emitHeld(waited: Double, reason: String? = nil) {
         guard let turn = held else { return }
         held = nil
+        finalizing = nil
         let vad = VoiceActivity.shared
         quietAtEnd = vad.available && vad.lastSpeech > 0 ? max(0, clock - vad.lastSpeech) : nil
         var longer = waited >= 0.05 ? String(format: ", %.2f s more for Silero's silence", waited) : ""
-        if ready { longer += ", plan ready early" }
+        if let reason { longer += ", \(reason)" }
         deliver(turn.text, named: turn.named, measured: turn.measured, since: turn.start, note: longer)
     }
 

@@ -41,6 +41,10 @@ install -m 644 Resources/silero_vad.NOTICE.txt "$app/Contents/Resources/silero_v
 rm -rf "${app:?}/Contents/Resources/SpeakerEmbedding.mlmodelc"
 cp -R Resources/SpeakerEmbedding.mlmodelc "$app/Contents/Resources/SpeakerEmbedding.mlmodelc"
 install -m 644 Resources/speaker.NOTICE.txt "$app/Contents/Resources/speaker.NOTICE.txt"
+# Smart Turn v3.2 end-of-turn model (BSD 2-Clause) for Voice/SmartTurn.swift; see Resources/smartturn.NOTICE.txt.
+rm -rf "${app:?}/Contents/Resources/SmartTurn.mlmodelc"
+cp -R Resources/SmartTurn.mlmodelc "$app/Contents/Resources/SmartTurn.mlmodelc"
+install -m 644 Resources/smartturn.NOTICE.txt "$app/Contents/Resources/smartturn.NOTICE.txt"
 # Ad-hoc signatures default to a cdhash requirement, so every rebuild looked like a
 # new app to macOS privacy (Microphone, Speech) and Keychain. Pin it to the bundle id.
 codesign --force --sign - --timestamp=none \

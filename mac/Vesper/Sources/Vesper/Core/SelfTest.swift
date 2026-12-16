@@ -84,6 +84,16 @@ enum SelfTest {
         let nothing = try? silent.consume(Data(#"{"type":"UtteranceEnd","channel":[0,1]}"#.utf8))
         check(started == .some(nil) && closed == Transcript(text: "what's the status", final: true) && nothing == .some(nil),
               "utterance end closes a turn in a noisy room")
+        var asked = DeepgramTranscript()
+        _ = try? asked.consume(Data(#"{"is_final":true,"speech_final":false,"channel":{"alternatives":[{"transcript":"calculator"}]}}"#.utf8))
+        let flushed = try? asked.consume(Data(#"{"is_final":true,"speech_final":false,"from_finalize":true,"channel":{"alternatives":[{"transcript":"खोलो"}]}}"#.utf8))
+        check(flushed == Transcript(text: "calculator खोलो", final: true),
+              "Finalize's answer ends the turn in a conversation (Silero and Smart Turn decided it)")
+        let turnModel = SmartTurn.shared
+        let quiet = turnModel.probability([Float](repeating: 0, count: 16_000))
+        check(turnModel.available && quiet.map { (0...1).contains($0) } == true && VoiceInput.stopQuiet == 0.2
+              && VoiceInput.endQuiet == 0.8,
+              "smart turn: the end-of-turn model loads and answers a probability; judged at 0.2 s of silence")
         let reply = "7 of your agents need you. Should I stop the deploy?"
         check(!VoiceInput.isInterruption("Seven of your agents need you, and 2 items", during: reply) &&
               !VoiceInput.isInterruption("Yeah, right. Should I stop the deploy", during: reply) &&
