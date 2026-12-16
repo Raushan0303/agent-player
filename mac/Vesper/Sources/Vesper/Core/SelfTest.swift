@@ -92,7 +92,7 @@ enum SelfTest {
         let turnModel = SmartTurn.shared
         let quiet = turnModel.probability([Float](repeating: 0, count: 16_000))
         check(turnModel.available && quiet.map { (0...1).contains($0) } == true && VoiceInput.stopQuiet == 0.2
-              && VoiceInput.endQuiet == 0.8,
+              && VoiceInput.endQuiet == 0.4,
               "smart turn: the end-of-turn model loads and answers a probability; judged at 0.2 s of silence")
         let reply = "7 of your agents need you. Should I stop the deploy?"
         check(!VoiceInput.isInterruption("Seven of your agents need you, and 2 items", during: reply) &&

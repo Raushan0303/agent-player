@@ -91,8 +91,9 @@ final class VoiceInput {
     private var lastNamed = false
     /// Words Deepgram already closed while Silero still heard the user: the next words join them.
     private var held: (text: String, named: Bool, measured: String, start: TimeInterval)?
-    /// The longest silence a turn waits when Smart Turn hears it unfinished (Pipecat waits up to 3 s).
-    nonisolated static let endQuiet = 0.8
+    /// The longest silence a turn waits when Smart Turn hears it unfinished (Pipecat waits up to 3 s;
+    /// the user chose 0.4 s, knowing a longer breath mid-sentence can split a command).
+    nonisolated static let endQuiet = 0.4
     /// Pipecat's VAD stop_secs: at this much silence Smart Turn judges the turn, and a finished plan
     /// (the early reply) ends it.
     nonisolated static let stopQuiet = 0.2
