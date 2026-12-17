@@ -1182,8 +1182,16 @@ enum SelfTest {
         check(work.cards == ["need:n"] && work.item("need:n")?.phase == .needsYou,
               "a waiting chip becomes the card, retaining its identity")
         work.present(nil)
+        check(work.openID == mac && work.order().visible.count == 4 && work.order().hidden.isEmpty,
+              "an open panel leaves room for three other chips")
+        work.fold(mac)
         check(work.cards.isEmpty && work.item("need:n")?.status == "waiting for you" &&
-              work.order.visible.count == 3 && work.order.hidden.count == 1, "fold keeps an amber chip and caps overflow")
+              work.order().visible.count == 3 && work.order().hidden.count == 1, "fold keeps an amber chip and caps overflow")
+        if let hidden = work.order().hidden.first {
+            work.open(hidden.id)
+            work.fold(hidden.id)
+            check(work.order().visible.contains { $0.id == hidden.id }, "closing a task from overflow returns to a visible chip")
+        } else { check(false, "overflow fixture") }
         check(work.openWork(matching: "user apis") && work.openID == "need:n",
               "a waiting need outranks a cooking ask on the same project")
         work.fold("need:n")

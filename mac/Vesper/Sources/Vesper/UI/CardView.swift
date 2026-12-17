@@ -18,20 +18,6 @@ final class CardRelay {
     var stop: () -> Void = {}
     var hitRegion: (String, CGRect?) -> Void = { _, _ in }
     var paused = false
-    var resized: (CGSize) -> Void = { _ in }
-    var lifting = false
-    var leavingID: String?
-
-    func dismiss(_ id: String, reduced: Bool) {
-        guard leavingID == nil, !lifting else { return }
-        withAnimation(CardLift.animation(reduced)) {
-            leavingID = id
-        } completion: { [weak self] in
-            guard let self, leavingID == id else { return }
-            leavingID = nil
-            if !lifting { handle(.dismiss(id)) }
-        }
-    }
 }
 
 enum Ink {
@@ -94,7 +80,7 @@ struct CardView: View {
             VStack(spacing: 12) {
                 if card.mode == .queue {
                     surface {
-                        queue(card)
+                        CardQueue(card: card, relay: relay)
                         CardFooter(card: card, relay: relay)
                     }
                     .modifier(CardDrop(motion: .init(slot: 0), previewTime: previewTime))
@@ -107,7 +93,6 @@ struct CardView: View {
                                              landing: motion.landing, previewTime: previewTime)
                             if card.focused?.id == need.id { CardFooter(card: card, relay: relay) }
                         }
-                        .modifier(CardLift(leaving: relay.leavingID == need.id))
                         .modifier(CardDrop(motion: motion, previewTime: previewTime))
                         .zIndex(-Double(slot))
                     }
@@ -116,8 +101,6 @@ struct CardView: View {
             .coordinateSpace(name: "notifications")
             .padding(Self.margin)
             .fixedSize()
-            .modifier(CardViewport(preview: previewTime != nil, relay: relay))
-            .modifier(CardLift(leaving: relay.lifting))
             .frame(maxHeight: .infinity, alignment: .top)
         } else {
             Color.clear.frame(width: Self.width + Self.margin * 2, height: 1)
@@ -143,8 +126,14 @@ struct CardView: View {
             }
     }
 
-    /// The explicitly requested pending list remains a single window.
-    func queue(_ card: VesperCard) -> some View {
+    nonisolated static func chip(_ option: String) -> String { Glance.button(option) }
+}
+
+struct CardQueue: View {
+    let card: VesperCard
+    let relay: CardRelay
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
                 Text(card.title).font(.system(size: 15, weight: .semibold))
@@ -168,8 +157,6 @@ struct CardView: View {
             }
         }
     }
-
-    nonisolated static func chip(_ option: String) -> String { Glance.button(option) }
 }
 
 struct CardFooter: View {
@@ -195,32 +182,6 @@ struct CardFooter: View {
         } else if let hint = card.hint {
             Text(hint).font(.system(size: 13, weight: .medium))
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-/// The host measures the whole stack, then constrains the panel to the usable
-/// screen. A pair of tall key requests or a long queue can exceed that height.
-private struct CardViewport: ViewModifier {
-    let preview: Bool
-    let relay: CardRelay
-    @State private var idealHeight: CGFloat?
-
-    func body(content: Content) -> some View {
-        if preview {
-            content
-        } else {
-            // Keep one view identity as the stack grows so the first card's
-            // entrance and secure draft survive insertion of a second card.
-            ScrollView {
-                content.onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
-                    idealHeight = size.height
-                    relay.resized(size)
-                }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(width: CardView.width + 2 * CardView.margin)
-            .frame(idealHeight: idealHeight)
         }
     }
 }
@@ -267,7 +228,6 @@ struct NeedNotification: View {
     let previewTime: Double?
     var panel = false
     @State private var inserted = Date()
-    @Environment(\.accessibilityReduceMotion) private var reduced
 
     private var reading: NeedReading? { need.signal == .needsYou ? need.reading : nil }
     private var primary: Bool { card.focused?.id == need.id }

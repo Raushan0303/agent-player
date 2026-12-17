@@ -41,8 +41,8 @@ final class FloatingPanel: NSPanel {
     }
 }
 
-/// Owns the two floating surfaces: the liquid orb and the briefing panel under it.
-/// Nothing is on screen at rest; `present()` and `hide()` drive the liquid reveal.
+/// The orb and its captions have their own lifetime. Background tasks share
+/// one fixed corner panel that can remain visible while the orb is asleep.
 @MainActor
 final class Overlay: NSObject {
     enum Anchor: String { case left, center, right }
@@ -69,6 +69,7 @@ final class Overlay: NSObject {
     private var orderOut: Task<Void, Never>?
     private var asleep = false
     private var locked = false
+    private var outsideID: String?
     var onOpen: (String) -> Void = { _ in }
     var onClose: () -> Void = {}
     var onStage: (StageAction) -> Void = { _ in }
@@ -126,8 +127,6 @@ final class Overlay: NSObject {
 
     // MARK: The fixed, nonactivating corner
 
-    var isCardLeaving: Bool { state.card == nil }
-
     func showCard() { work.present(state.card) }
 
     func hideCard() {
@@ -180,7 +179,9 @@ final class Overlay: NSObject {
 
     private func updatePointer() {
         let p = pointer
-        let inside = regions.contains { id, frame in !id.hasPrefix("field:") && contains(p, in: frame) }
+        let inside = (!work.items.isEmpty || state.card != nil) && regions.contains { id, frame in
+            !id.hasPrefix("field:") && frame.contains(p) && contains(p, in: frame)
+        }
         if cardPanel.ignoresMouseEvents == inside { cardPanel.ignoresMouseEvents = !inside }
         if cardPanel.keyable && !regions.keys.contains(where: { $0.hasPrefix("field:") }) { endEditing() }
     }
@@ -195,7 +196,8 @@ final class Overlay: NSObject {
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
             MainActor.assumeIsolated { self?.track(event) }
         }) { monitors.append(global) }
-        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+        let localMask = mask.union([.leftMouseUp, .rightMouseUp, .otherMouseUp])
+        if let local = NSEvent.addLocalMonitorForEvents(matching: localMask, handler: { [weak self] event in
             MainActor.assumeIsolated { self?.track(event) }
             return event
         }) { monitors.append(local) }
@@ -207,9 +209,22 @@ final class Overlay: NSObject {
             if event.keyCode == 53 && work.openID != nil { onClose() }
         case .mouseMoved:
             updatePointer()
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            guard let id = outsideID else { return }
+            outsideID = nil
+            Task { @MainActor [weak self] in
+                guard let self, work.openID == id else { return }
+                onClose()
+            }
         default:
             let p = pointer
-            if let id = work.openID, let frame = regions[id], !contains(p, in: frame) { onClose() }
+            // A different chip handles the switch on mouse-up. Closing on
+            // mouse-down would move the button before SwiftUI sees its click.
+            outsideID = nil
+            if let id = work.openID {
+                if event.window !== cardPanel { onClose() }
+                else if let frame = regions[id], !contains(p, in: frame) { outsideID = id }
+            }
             if event.window === cardPanel && event.type == .leftMouseDown &&
                 regions.contains(where: { $0.key.hasPrefix("field:") && $0.value.contains(p) }) {
                 cardPanel.keyable = true

@@ -26,16 +26,17 @@ final class Assistant {
     private let background = BackgroundWork()
     lazy var overlay = Overlay(state: state, work: background)
 
-    var openWorkID: String? { background.openID }
+    public var openWorkID: String? { background.openID }
 
     @discardableResult
-    func openWork(matching project: String) -> Bool {
+    public func openWork(matching project: String) -> Bool {
         background.openWork(matching: project, prepare: prepareWork)
     }
 
     private func prepareWork(_ item: WorkItem) -> Bool {
-        if item.kind == .need {
-            guard state.card?.sending == nil, let session = index.sessions[item.source] else { return false }
+        if item.kind == .need && (state.card?.sending != nil || index.sessions[item.source] == nil) { return false }
+        if openWorkID != nil { closeWork() }
+        if item.kind == .need, let session = index.sessions[item.source] {
             if state.card?.mode == .queue || state.card?.visibleNeeds.contains(where: { $0.id == item.source }) != true {
                 present(VesperCard(mode: .overview, needs: [enriched(session)]))
                 read(session)
@@ -44,14 +45,14 @@ final class Assistant {
         return true
     }
 
-    func closeWork() {
+    public func closeWork() {
         guard let id = openWorkID else { return }
         if let item = background.item(id), item.kind == .need {
             if state.card?.sending != nil { background.openCard(id); return }
             if (state.card?.needs.count ?? 0) > 1 { cardAction(.dismiss(item.source)) }
-            else { closeCard() }
+            else { overlay.hideCard() }
         }
-        background.fold(id)
+        if background.openID == id { background.fold(id) }
     }
 
     private let input = VoiceInput()
@@ -1108,6 +1109,7 @@ final class Assistant {
             case .brain: break
             case .dismiss:
                 closeCard()
+                background.deferReviews()
                 stage.close()
                 respond("")
             case .back:
@@ -1260,7 +1262,7 @@ final class Assistant {
             let reviewID = "review:" + id
             @MainActor func decided() {
                 guard background.item(reviewID)?.phase == .needsYou else { return }
-                background.finish(reviewID, answer: approve ? "Approved" : "Sent back for revision")
+                background.finish(reviewID, answer: approve ? "Approval requested" : "Revision requested")
                 if openWorkID == reviewID { background.fold(reviewID) }
             }
             guard let text = firstText(message) else {
@@ -1390,6 +1392,7 @@ final class Assistant {
                 if !startSending(need, text: message) { return }
             case .dismiss?:
                 closeCard()
+                background.deferReviews()
                 stage.close()
             case .computer?:
                 guard let request = firstText(step.text) else { continue }
@@ -1530,8 +1533,8 @@ final class Assistant {
             do { try await Task.sleep(for: .seconds(mode == .peek ? 20 : 45)) } catch { return }
             guard let self, state.phase == .listening || state.phase == .idle, !pushActive,
                   state.card?.sending == nil, state.card?.awaitingKey != true else { return }
-            if let openWorkID, openWorkID.hasPrefix("need:") { return }
             state.lingering = false
+            if let openWorkID, openWorkID.hasPrefix("need:") { return }
             overlay.hideCard()
         }
     }
@@ -1555,8 +1558,7 @@ final class Assistant {
 
     private func updateCard(_ id: String) {
         guard let card = state.card, card.mode != .queue,
-              let slot = card.needs.firstIndex(where: { $0.id == id }), let session = index.sessions[id],
-              !overlay.isCardLeaving else { return }
+              let slot = card.needs.firstIndex(where: { $0.id == id }), let session = index.sessions[id] else { return }
         let need = enriched(session)
         guard card.needs[slot] != need else { return }
         state.card?.needs[slot] = need
