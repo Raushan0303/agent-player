@@ -857,7 +857,7 @@ enum SelfTest {
                                            screen: .init(card: "video-studio's task (id=x)", dashboard: nil),
                                            history: [Message(role: "user", text: "kya pending hai")],
                                            now: Date(timeIntervalSince1970: (sessions.first?.updatedAt ?? 0) / 1000 + 60))
-        check(request.contains("SESSIONS (newest first):") && request.contains("ON SCREEN: card = video-studio's task (id=x); dashboard = closed")
+        check(request.contains("SESSIONS (newest first):") && request.contains("ON SCREEN: card = video-studio's task (id=x); panel = closed; dashboard = closed")
               && request.contains("USER: kya pending hai") && request.hasSuffix("USER NOW: video studio ko bolo context chhota rakho"),
               "orchestrator request carries sessions, screen, history and the words")
         let schema = try? JSONSerialization.jsonObject(with: Data(Orchestrator.schema.utf8)) as? [String: Any]
@@ -1136,6 +1136,19 @@ enum SelfTest {
               && !SessionAsk.askInPlace(status: "running", permission: false) && !SessionAsk.askInPlace(status: "stalled", permission: false)
               && !SessionAsk.askInPlace(status: "waiting", permission: true) && !SessionAsk.askInPlace(status: nil, permission: false),
               "only an idle session with nothing waiting on the user is asked in place")
+        let workPlan = Plan(say: "", actions: [.init(type: "show_work", session_id: "", text: "ask:s1"),
+                                               .init(type: "close_work", session_id: "", text: "")])
+        check(workPlan.restricted(to: []).actions.map(\.kind) == [.showWork, .closeWork]
+              && Orchestrator.schema.contains("\"show_work\"") && Orchestrator.schema.contains("\"close_work\""),
+              "show_work and close_work are planner actions that need no session id")
+        var screen = Orchestrator.Screen()
+        screen.work = ["- work=ask:s1 kind=ask project=user-apis status=asking…"]
+        screen.panel = "user-apis's ask (work=ask:s1)"
+        let withWork = Orchestrator.request("wo wala dikha", sessions: [], screen: screen, history: [])
+        let without = Orchestrator.request("wo wala dikha", sessions: [], screen: Orchestrator.Screen(), history: [])
+        check(withWork.contains("BACKGROUND") && withWork.contains("work=ask:s1") && withWork.contains("panel = user-apis's ask")
+              && !without.contains("BACKGROUND") && without.contains("panel = closed"),
+              "the planner sees Vesper's background jobs and the open panel, and nothing when there are none")
     }
 
     @MainActor private static func testWork(_ check: (Bool, String) -> Void) {

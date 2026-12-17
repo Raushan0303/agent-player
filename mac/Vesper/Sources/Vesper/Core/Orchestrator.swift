@@ -10,6 +10,7 @@ struct Plan: Decodable, Sendable, Equatable {
             case computer
             case reviewTask = "review_task", approveTask = "approve_task", redoTask = "redo_task", showStage = "show_stage"
             case allow, ask
+            case showWork = "show_work", closeWork = "close_work"
         }
         let type: String
         let session_id: String
@@ -110,6 +111,13 @@ enum Orchestrator {
     the user says yes to it: "haan allow kar do", "yes", "kar do", "approve", "chalne do". Vesper presses \
     Yes in that session's own window after the four-second cancel. text: the PERMISSION line. say "". \
     Never send for a PERMISSION; never allow without one.
+    - show_work(text): open one of Vesper's own background jobs listed in BACKGROUND (an ask, a review, \
+    the computer agent, an agent waiting on the user) as a panel on screen, so the user can look inside: \
+    "user-apis wala dikha", "wo wala khol", "review kahan tak pahuncha dikha", "computer kya kar raha hai \
+    dikha", "jo peeche chal raha hai wo dikha". text: that job's work id from BACKGROUND, exactly. When the \
+    named project has a job in BACKGROUND, show_work wins over show_task. say "".
+    - close_work: ON SCREEN shows an open panel and the user is done with it: "theek hai", "baad mein", \
+    "band kar", "hata do", "chal theek". It shrinks back into its chip; the work goes on. say "".
     - speak: explicitly requested speech ("bol ke batao"). dismiss: close the card and the stage ("bas", "chhodo").
     - review_task(session_id): go inside an agent's work and judge it: "isko check karo", "dekh sahi kiya kya", \
     "X ka kaam review kar", "verdict de", "jaake dekh kya kiya". Works for Claude Code and CODEX sessions. \
@@ -151,7 +159,7 @@ enum Orchestrator {
     "say":{"type":"string","description":"Spoken Hinglish, Hindi words in Devanagari and English words in English letters: acknowledgement or answer."},\
     "actions":{"type":"array","items":{"type":"object","additionalProperties":false,\
     "required":["type","session_id","text"],"properties":{\
-    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage","allow","ask"]},\
+    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage","allow","ask","show_work","close_work"]},\
     "session_id":{"type":"string"},"text":{"type":"string"}}}}}}
     """
 
@@ -160,6 +168,9 @@ enum Orchestrator {
         var card: String?
         var dashboard: String?
         var stage: String?
+        /// Vesper's own background jobs, one line each, and the one open as a panel.
+        var work: [String] = []
+        var panel: String?
     }
 
     static func catalogue(_ sessions: [Session], including ids: Set<String>, now: Date) -> [Session] {
@@ -185,8 +196,13 @@ enum Orchestrator {
         parts.append("")
         parts.append("DETAILS:")
         parts += live.compactMap { details[$0.id]?.context(id: $0.id) }.prefix(3)
+        if !screen.work.isEmpty {
+            parts.append("")
+            parts.append("BACKGROUND (Vesper's own jobs, shown as chips; only show_work takes these ids):")
+            parts += screen.work.prefix(8)
+        }
         parts.append("")
-        parts.append("ON SCREEN: card = \(screen.card ?? "none"); dashboard = \(screen.dashboard ?? "closed"); stage = \(screen.stage ?? "closed")")
+        parts.append("ON SCREEN: card = \(screen.card ?? "none"); panel = \(screen.panel ?? "closed"); dashboard = \(screen.dashboard ?? "closed"); stage = \(screen.stage ?? "closed")")
         if !history.isEmpty {
             parts.append("")
             parts.append("RECENT:")

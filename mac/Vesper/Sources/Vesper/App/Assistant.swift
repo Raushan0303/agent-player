@@ -1390,7 +1390,14 @@ final class Assistant {
             case .send?:
                 guard let need, let message = firstText(step.text) else { continue }
                 if !startSending(need, text: message) { return }
+            case .showWork?:
+                let id = step.text.trimmingCharacters(in: .whitespaces)
+                if background.item(id) != nil { background.open(id, prepare: prepareWork) }
+                else if let name = firstText(step.text) { openWork(matching: name) }
+            case .closeWork?:
+                closeWork()
             case .dismiss?:
+                closeWork()
                 closeCard()
                 background.deferReviews()
                 stage.close()
@@ -1447,6 +1454,8 @@ final class Assistant {
             screen.dashboard = route.hasPrefix("#/s/") ? "task page id=\(route.dropFirst(4))" : "home, all tasks"
         }
         screen.stage = stage.describe
+        screen.work = background.items.map { "- work=\($0.id) kind=\($0.kind.rawValue) project=\($0.project) status=\($0.status)" }
+        screen.panel = background.openID.flatMap(background.item).map { "\($0.project)'s \($0.kind.rawValue) (work=\($0.id))" }
         return screen
     }
 
@@ -1942,6 +1951,8 @@ final class Assistant {
         // Talking about an agent a moment ago, and not to the computer agent since: the planner
         // has the thread in RECENT and knows who "isko" is.
         if !steering, let threadAt = sessionThreadAt, now - threadAt < 120, threadAt >= (lastComputer?.at ?? 0) { return nil }
+        // Chips on screen: "wo wala dikha", "theek hai" may be about them, and only the planner sees BACKGROUND.
+        if !steering, !background.items.isEmpty { return nil }
         let aboutCard = state.card != nil && Instant.pointsAtSomething(text)
         guard steering || (command == .question && !aboutCard
                            && !Instant.aboutSessions(text, projects: index.projects)) else { return nil }
@@ -2049,6 +2060,11 @@ final class Assistant {
         var sessionID: String?
         switch action {
         case .task(let project):
+            // That project has a chip: open its panel, the same place the card would have been.
+            if background.matching(project) != nil, openWork(matching: project) {
+                Log.note("work: opened by voice")
+                return
+            }
             guard let need = need(for: project) else { return }
             focus(need)
             sessionID = need.id
