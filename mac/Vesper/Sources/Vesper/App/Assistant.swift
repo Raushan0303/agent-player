@@ -46,7 +46,7 @@ final class Assistant {
     }
 
     public func closeWork() {
-        guard let id = openWorkID else { return }
+        guard let id = openWorkID else { background.foldAnswers(); return }
         if let item = background.item(id), item.kind == .need {
             if state.card?.sending != nil { background.openCard(id); return }
             if (state.card?.needs.count ?? 0) > 1 { cardAction(.dismiss(item.source)) }
@@ -1454,7 +1454,10 @@ final class Assistant {
             screen.dashboard = route.hasPrefix("#/s/") ? "task page id=\(route.dropFirst(4))" : "home, all tasks"
         }
         screen.stage = stage.describe
-        screen.work = background.items.map { "- work=\($0.id) kind=\($0.kind.rawValue) project=\($0.project) status=\($0.status)" }
+        screen.work = background.items.map {
+            "- work=\($0.id) kind=\($0.kind.rawValue) project=\($0.project) status=\($0.status)"
+                + (background.cards.contains($0.id) ? " (card on screen)" : "")
+        }
         screen.panel = background.openID.flatMap(background.item).map { "\($0.project)'s \($0.kind.rawValue) (work=\($0.id))" }
         return screen
     }
@@ -2140,8 +2143,10 @@ final class Assistant {
         if !pushActive, work == nil, state.phase != .speaking { phase(.working) }
     }
 
-    private func computed(_ reply: String, request: String, id: Int) {
+    private func computed(_ full: String, request: String, id: Int) {
         guard id == computeID else { return }
+        // A last "VISUAL: {json}" line is the answer's card; it is shown, never spoken.
+        let (reply, visual) = AnswerVisual.split(full)
         computing = nil
         computerTask = nil
         lastComputer = (request, reply, now)
@@ -2153,6 +2158,13 @@ final class Assistant {
         if marker == "DONE" || marker == "SKIP" {
             background.finish(BackgroundWork.computerID)
             if !pushActive && work == nil { settle() }
+            return
+        }
+        if let visual {
+            Log.note("computer: answer card (\(visual.kindName))")
+            background.finish(BackgroundWork.computerID)
+            background.answer(visual, spoken: reply)
+            deliver(reply)
             return
         }
         background.finish(BackgroundWork.computerID, held: true)

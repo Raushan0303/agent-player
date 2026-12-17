@@ -1149,6 +1149,21 @@ enum SelfTest {
         check(withWork.contains("BACKGROUND") && withWork.contains("work=ask:s1") && withWork.contains("panel = user-apis's ask")
               && !without.contains("BACKGROUND") && without.contains("panel = closed"),
               "the planner sees Vesper's background jobs and the open panel, and nothing when there are none")
+        let split = AnswerVisual.split("""
+        गांधी जी का जन्म 2 October 1869 को हुआ था।
+        VISUAL: {"kind":"facts","title":"Mahatma Gandhi","subtitle":"","symbol":"person.fill","facts":[{"label":"Born","value":"2 October 1869"},{"label":"Link","value":"https://x.y"},{"label":"Birthplace","value":"Porbandar"}]}
+        """)
+        if case .facts(let facts)? = split.visual?.body {
+            check(split.spoken == "गांधी जी का जन्म 2 October 1869 को हुआ था।" && facts.map(\.label) == ["Born", "Birthplace"],
+                  "an answer's VISUAL line is split off the spoken text, and a value with a link is dropped")
+        } else { check(false, "an answer's VISUAL line is split off the spoken text, and a value with a link is dropped") }
+        check(AnswerVisual.split("DONE").visual == nil && AnswerVisual.split("बस हो गया।").spoken == "बस हो गया।"
+              && AnswerVisual.split("x\nVISUAL: {garbage").visual == nil && AnswerVisual.split("x\nVISUAL: {garbage").spoken == "x"
+              && AnswerVisual.split(#"x VISUAL: {"kind":"steps","title":"T","steps":["one"]}"#).visual == nil
+              && AnswerVisual.split(#"x VISUAL: {"kind":"compare","title":"T","columns":["A","B"],"rows":[{"label":"r","values":["1"]}]}"#).visual == nil,
+              "a reply without a usable VISUAL is just spoken: no line, garbage, too few steps or ragged rows")
+        check(AnswerVisual.prompt.contains("never spoken") && AnswerVisual.prompt.contains("No VISUAL after DONE or SKIP"),
+              "the computer agent is told the visual line is never spoken and never follows DONE or SKIP")
     }
 
     @MainActor private static func testWork(_ check: (Bool, String) -> Void) {

@@ -116,7 +116,7 @@ enum Orchestrator {
     "user-apis wala dikha", "wo wala khol", "review kahan tak pahuncha dikha", "computer kya kar raha hai \
     dikha", "jo peeche chal raha hai wo dikha". text: that job's work id from BACKGROUND, exactly. When the \
     named project has a job in BACKGROUND, show_work wins over show_task. say "".
-    - close_work: ON SCREEN shows an open panel and the user is done with it: "theek hai", "baad mein", \
+    - close_work: ON SCREEN shows an open panel, or BACKGROUND has a card on screen, and the user is done with it: "theek hai", "baad mein", \
     "band kar", "hata do", "chal theek". It shrinks back into its chip; the work goes on. say "".
     - speak: explicitly requested speech ("bol ke batao"). dismiss: close the card and the stage ("bas", "chhodo").
     - review_task(session_id): go inside an agent's work and judge it: "isko check karo", "dekh sahi kiya kya", \
