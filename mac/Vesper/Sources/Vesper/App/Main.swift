@@ -100,6 +100,20 @@ struct VesperMain {
             }
             RunLoop.main.run()
         }
+        let arguments = CommandLine.arguments
+        func argument(_ flag: String) -> String? {
+            guard let i = arguments.firstIndex(of: flag), arguments.indices.contains(i + 1) else { return nil }
+            return arguments[i + 1]
+        }
+        if arguments.contains("--snapshot-work") {
+            guard let file = argument("--snapshot-work"), let fixture = argument("--fixture") else { exit(EXIT_FAILURE) }
+            exit(WorkSnapshot.write(fixture, to: file) ? EXIT_SUCCESS : EXIT_FAILURE)
+        }
+        if arguments.contains("--demo-work") || arguments.contains("--work-cost") {
+            let folder = argument("--demo-work")
+            guard folder != nil || arguments.contains("--work-cost") else { exit(EXIT_FAILURE) }
+            exit(WorkSnapshot.frames(folder: folder, only: argument("--motion")) ? EXIT_SUCCESS : EXIT_FAILURE)
+        }
         if let index = CommandLine.arguments.firstIndex(of: "--snapshot-card"), index + 1 < CommandLine.arguments.count {
             let path = CommandLine.arguments[index + 1]
             Task { @MainActor in exit(await CardSnapshot.write(to: path) ? EXIT_SUCCESS : EXIT_FAILURE) }

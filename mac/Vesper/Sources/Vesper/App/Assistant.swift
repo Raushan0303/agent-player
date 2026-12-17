@@ -23,7 +23,37 @@ private struct TurnTiming {
 @MainActor
 final class Assistant {
     let state = OrbState()
-    lazy var overlay = Overlay(state: state)
+    private let background = BackgroundWork()
+    lazy var overlay = Overlay(state: state, work: background)
+
+    var openWorkID: String? { background.openID }
+
+    @discardableResult
+    func openWork(matching project: String) -> Bool {
+        background.openWork(matching: project, prepare: prepareWork)
+    }
+
+    private func prepareWork(_ item: WorkItem) -> Bool {
+        if item.kind == .need {
+            guard state.card?.sending == nil, let session = index.sessions[item.source] else { return false }
+            if state.card?.mode == .queue || state.card?.visibleNeeds.contains(where: { $0.id == item.source }) != true {
+                present(VesperCard(mode: .overview, needs: [enriched(session)]))
+                read(session)
+            }
+        }
+        return true
+    }
+
+    func closeWork() {
+        guard let id = openWorkID else { return }
+        if let item = background.item(id), item.kind == .need {
+            if state.card?.sending != nil { background.openCard(id); return }
+            if (state.card?.needs.count ?? 0) > 1 { cardAction(.dismiss(item.source)) }
+            else { closeCard() }
+        }
+        background.fold(id)
+    }
+
     private let input = VoiceInput()
     private let credentials = VoiceCredentials()
     private lazy var speaker = Speaker(credentials: credentials)
@@ -99,7 +129,13 @@ final class Assistant {
     /// When the talk was last about an agent session (shown, asked about, sent to): unnamed
     /// follow-ups soon after ("aur ye bhi bolo", "bol ki kaam kar raha hai") are for the planner.
     private var sessionThreadAt: TimeInterval?
-    private var heldReply: String?
+    private var heldWorkID: String?
+    private var heldReply: String? {
+        didSet {
+            if let heldWorkID { background.retire(heldWorkID) }
+            heldWorkID = nil
+        }
+    }
     private var watchdog: NSObjectProtocol?
     private var computeID = 0
     private var conversation = Conversation()
@@ -170,6 +206,18 @@ final class Assistant {
         keys.onFn = { [weak self] in self?.fn($0) }
         overlay.toggle = { [weak self] in self?.toggle() }
         overlay.onCard = { [weak self] in self?.cardAction($0) }
+        overlay.onOpen = { [weak self] id in
+            guard let self else { return }
+            background.open(id, prepare: prepareWork)
+        }
+        overlay.onClose = { [weak self] in self?.closeWork() }
+        overlay.onStage = { [weak self] in self?.stageAction($0) }
+        overlay.onStop = { [weak self] in
+            guard let self, stopComputer() else { return }
+            if !pushActive && work == nil && state.phase == .working { settle() }
+        }
+        keys.onEscape = { [weak self] in self?.closeWork() }
+        stage.onVerdictFailure = { [weak self] in self?.background.finish("review:" + $0, failed: true) }
         keys.toggle = { [weak self] in self?.toggle() }
         keys.stop = { [weak self] in self?.stop() }
         keys.toggleMic = { [weak self] in self?.toggleMic() }
@@ -1129,10 +1177,12 @@ final class Assistant {
 
     private func review(_ id: String, spoken: Bool) {
         guard StageAPI.route(id) != nil else { return }
+        background.review(id, project: stageName(id))
         if spoken { reviewAsked.insert(id) }
         Log.note("stage: review asked\(id.hasPrefix("codex:") ? " (codex)" : "")")
         Task { [weak self] in
             do { try await self?.stage.requestVerdict(id) } catch {
+                self?.background.finish("review:" + id, failed: true)
                 self?.reviewAsked.remove(id)
                 self?.notice("Review शुरू नहीं हो पाया, Agent Player check करो।")
             }
@@ -1149,6 +1199,7 @@ final class Assistant {
         let project = NeedCard(session: session).project
         let inPlace = SessionAsk.askInPlace(status: session.status, permission: session.permission != nil)
         Log.note("ask: \(inPlace ? "\(project) itself (idle)" : "a read-only copy of \(project) (it's busy)") is asked")
+        let workID = background.ask(id, project: project, question: question, inPlace: inPlace)
         asking[id]?.cancel()
         asking[id] = Task { [weak self] in
             let started = ProcessInfo.processInfo.systemUptime
@@ -1157,13 +1208,15 @@ final class Assistant {
             asking[id] = nil
             Log.note("ask: \(project) answered in \(Int(ProcessInfo.processInfo.systemUptime - started)) s")
             guard let answer else {
+                background.finish(workID, failed: true)
                 deliver("\(project) से जवाब नहीं मिल पाया।")
                 return
             }
             remember("assistant", "[asked \(project), id=\(id): \(question.prefix(200))] \(answer)")
             conversation.remember(answer, ids: [id])
             sessionThreadAt = now
-            deliver("\(project): \(answer)")
+            background.finish(workID, answer: answer, held: true)
+            deliver("\(project): \(answer)", workID: workID)
         }
     }
 
@@ -1178,6 +1231,7 @@ final class Assistant {
 
     /// The reviewer finished: say it, and remember it so "haan sahi hai" knows what it answers.
     private func verdictArrived(_ tile: StageTile, _ verdict: Verdict) {
+        background.reviewed(tile.id, project: tile.project, verdict: verdict)
         let words = verdict.headline + " " + verdict.question
         remember("assistant", "[verdict on \(tile.project), id=\(tile.id): \(verdict.verdict)] \(words)")
         if !tile.isCodex { conversation.remember(words, ids: [tile.id]) }
@@ -1203,15 +1257,24 @@ final class Assistant {
             remember("assistant", "[\(approve ? "approved" : "sent back") \(project), id=\(id)]")
             Log.note("stage: \(approve ? "approve" : "redo")\(firstText(message) == nil ? " (nothing to send)" : "")")
             if approve { try? await StageAPI.markReviewed(id) }
+            let reviewID = "review:" + id
+            @MainActor func decided() {
+                guard background.item(reviewID)?.phase == .needsYou else { return }
+                background.finish(reviewID, answer: approve ? "Approved" : "Sent back for revision")
+                if openWorkID == reviewID { background.fold(reviewID) }
+            }
             guard let text = firstText(message) else {
+                decided()
                 stage.decided(id, text: "Approved. It’s finished, nothing to send.", good: true)
                 settle()
                 return
             }
             if id.hasPrefix("codex:") {
+                decided()
                 sendToCodex(id, project: project, text: text, approve: approve)
             } else if let session = index.sessions[id] {
                 if startSending(enriched(session), text: text) {
+                    decided()
                     stage.decided(id, text: approve ? "Approved. Sending your OK to \(project)…" : "Sending it back to \(project) to redo…",
                                   good: approve)
                 }
@@ -1467,6 +1530,7 @@ final class Assistant {
             do { try await Task.sleep(for: .seconds(mode == .peek ? 20 : 45)) } catch { return }
             guard let self, state.phase == .listening || state.phase == .idle, !pushActive,
                   state.card?.sending == nil, state.card?.awaitingKey != true else { return }
+            if let openWorkID, openWorkID.hasPrefix("need:") { return }
             state.lingering = false
             overlay.hideCard()
         }
@@ -2029,6 +2093,7 @@ final class Assistant {
         computeID &+= 1
         let id = computeID
         computing?.cancel()
+        background.computer()
         computerTask = asked
         heldReply = nil
         Log.note("computer: \(asked.prefix(160))\(earlier.isEmpty ? "" : " (with the conversation so far)")")
@@ -2050,7 +2115,7 @@ final class Assistant {
 
     private func computerStepped(_ step: String, id: Int) {
         guard id == computeID, computing != nil else { return }
-        // The step is for logs only: the pill just says "Working".
+        background.step(step, apps: appNames)
         observe?("  step: " + step)
         Log.note("computer step: \(step)")
         overlay.present()
@@ -2068,16 +2133,19 @@ final class Assistant {
         // Done or not meant for her: nothing to say, the screen already shows it.
         let marker = reply.uppercased().filter(\.isLetter)
         if marker == "DONE" || marker == "SKIP" {
+            background.finish(BackgroundWork.computerID)
             if !pushActive && work == nil { settle() }
             return
         }
-        deliver(reply)
+        background.finish(BackgroundWork.computerID, held: true)
+        deliver(reply, workID: BackgroundWork.computerID)
     }
 
     private func computeFailed(_ error: Error, request: String, id: Int) {
         guard id == computeID else { return }
         computing = nil
         computerTask = nil
+        background.finish(BackgroundWork.computerID, failed: true)
         observe?("COMPUTER FAILED: \(error)")
         let text = switch error {
         case ComputerAgent.Failure.timedOut: "बहुत time लग रहा था, इसलिए रोक दिया।"
@@ -2090,8 +2158,13 @@ final class Assistant {
     }
 
     /// The agent's answer never talks over you or over another reply.
-    private func deliver(_ reply: String) {
-        if pushActive || work != nil || paused != nil { heldReply = reply; return }
+    private func deliver(_ reply: String, workID: String? = nil) {
+        if pushActive || work != nil || paused != nil {
+            heldReply = reply
+            heldWorkID = workID
+            return
+        }
+        if let workID { background.retire(workID) }
         speakComputer(reply)
     }
 
@@ -2110,6 +2183,7 @@ final class Assistant {
         computing = nil
         computerTask = nil
         heldReply = nil
+        background.finish(BackgroundWork.computerID, answer: "Stopped", failed: true)
         observe?("COMPUTER STOPPED")
         Task { await ComputerAgent.shared.stop() }
         remember("assistant", "[computer stopped by the user]")
@@ -2255,6 +2329,7 @@ final class Assistant {
                     updateCard(need.id)
                 }
             }
+            background.reconcile(index.sessions)
             // No announcement at launch; the first snapshot is only the baseline.
             if batch.startup(sessions, full: full, now: now, canSpeak: !busy) != nil { return }
             for session in sessions where !session.signal.warrantsBriefing { batch.remove(session.id) }
@@ -2268,6 +2343,7 @@ final class Assistant {
         // Use the existing coalescing interval to prepare the visual before the
         // drop. brief() and askFor() reuse this revision's in-flight task.
         if item.signal == .needsYou, let id = item.sessionID, let session = index.sessions[id] {
+            if session.signal == .needsYou { background.waiting(id, project: firstText(session.projectName) ?? "Agent") }
             read(session)
         }
         briefing?.cancel()

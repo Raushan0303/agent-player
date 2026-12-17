@@ -3,7 +3,7 @@ import CoreAudio
 import Foundation
 
 enum SelfTest {
-    static func run() -> Bool {
+    @MainActor static func run() -> Bool {
         var failed = 0
         var total = 0
         func check(_ condition: Bool, _ label: String) {
@@ -166,6 +166,7 @@ enum SelfTest {
         testHybrid(check)
         testHands(check)
         testStage(check)
+        testWork(check)
         print("\(failed == 0 ? "PASS" : "FAIL")  \(total - failed)/\(total) checks")
         return failed == 0
     }
@@ -1135,6 +1136,82 @@ enum SelfTest {
               && !SessionAsk.askInPlace(status: "running", permission: false) && !SessionAsk.askInPlace(status: "stalled", permission: false)
               && !SessionAsk.askInPlace(status: "waiting", permission: true) && !SessionAsk.askInPlace(status: nil, permission: false),
               "only an idle session with nothing waiting on the user is asked in place")
+    }
+
+    @MainActor private static func testWork(_ check: (Bool, String) -> Void) {
+        let work = BackgroundWork()
+        let ask = work.ask("a", project: "user-apis", question: "Is the Meta webhook verified?", inPlace: false)
+        check(work.items.count == 1 && work.item(ask)?.phase == .cooking && work.item(ask)?.inPlace == false,
+              "a question starts on a read-only copy")
+        work.review("a", project: "user-apis-dev")
+        check(work.openWork(matching: "USER APIs") && work.openID == ask,
+              "openWork normalizes spaces and prefers the exact project to a longer prefix")
+        check(!work.openWork(matching: "  ") && !work.openWork(matching: "unrelated") && work.openID == ask,
+              "a miss leaves the current panel open")
+        work.finish(ask, answer: "Verified")
+        check(work.item(ask)?.result == "Verified" && work.item(ask)?.finishedAt != nil &&
+              work.item(ask)?.phase == .done && work.openID == ask, "an open answer stays readable")
+        work.fold(ask)
+        work.finish("review:a", failed: true)
+        check(work.item("review:a")?.phase == .failed && work.openID == nil, "review failure is distinct from done")
+        work.ask("a", project: "user-apis", question: "Is it deployed?", inPlace: true)
+        check(work.items.count == 2 && work.item(ask)?.result == nil && work.item(ask)?.inPlace == true,
+              "asking again replaces the old result without duplicating a chip")
+        work.computer()
+        let mac = BackgroundWork.computerID
+        for label in ["Working", "Opening Chrome", "Reading Chrome", "Scrolling"] {
+            work.step(label, apps: ["chrome"])
+        }
+        check(work.item(mac)?.steps == ["Opening Chrome", "Reading Chrome", "Scrolling"]
+              && work.item(mac)?.status == "step 3 · Chrome" && work.openWork(matching: "chrome")
+              && work.openID == mac, "real steps count from one and retain the current app")
+        let privateWords = "personal utterance 419"
+        work.step(privateWords, apps: [])
+        work.step("Pressing " + privateWords, apps: [])
+        work.finish(mac)
+        work.step("Clicking", apps: [])
+        check(work.item(mac)?.steps.count == 5 && work.item(mac)?.phase == .done,
+              "late steps after completion are ignored")
+        let json = #"[{"id":"n","projectName":"user-apis","title":"personal utterance 419","status":"needs_you"}]"#
+        guard let session = sessions(json).first else { check(false, "work session fixture"); return }
+        let need = NeedCard(session: session, details: nil, sent: [.init(text: privateWords, date: nil)])
+        var card = VesperCard(mode: .overview, needs: [need])
+        card.sending = .init(need: need, text: privateWords, seconds: 4)
+        work.waiting(need.id, project: need.project)
+        work.present(card)
+        check(work.cards == ["need:n"] && work.item("need:n")?.phase == .needsYou,
+              "a waiting chip becomes the card, retaining its identity")
+        work.present(nil)
+        check(work.cards.isEmpty && work.item("need:n")?.status == "waiting for you" &&
+              work.order.visible.count == 3 && work.order.hidden.count == 1, "fold keeps an amber chip and caps overflow")
+        check(work.openWork(matching: "user apis") && work.openID == "need:n",
+              "a waiting need outranks a cooking ask on the same project")
+        work.fold("need:n")
+        work.reconcile([:])
+        check(work.item("need:n")?.phase == .done, "a resolved or removed session releases its waiting chip")
+        work.review("a", project: "agent-player")
+        let verdict = Verdict(verdict: "needs_work", title: "Playback", headline: "One issue", summary: "",
+                              did: [], issues: [.init(severity: "high", what: "Race", where: "Player", fix: "Check the state")],
+                              verified: [], unverified: [], approve_message: privateWords, redo_message: privateWords, diagram: nil)
+        work.reviewed("a", project: "agent-player", verdict: verdict)
+        check(work.item("review:a")?.issues == verdict.issues && work.cards == ["review:a"] &&
+              work.item("review:a")?.phase == .needsYou, "a verdict raises the review for a decision")
+        work.fold("review:a")
+        check(work.cards.isEmpty && work.openWork(matching: "player") && work.openID == "review:a",
+              "a deferred decision can be reopened from a partial project name")
+        check(!String(reflecting: work.items).contains(privateWords),
+              "work excludes session titles, drafts, sent messages, reviewer commands and raw tool text")
+
+        let chip = WorkPose(), panel = WorkPose.rest(.panel, height: 300)
+        let mid = WorkMotion.expand.sample(0.1, from: chip, to: panel)
+        let early = WorkMotion.birth.sample(0.06, from: chip, to: chip)
+        let late = WorkMotion.dissolve.sample(0.31, from: chip, to: chip)
+        check(chip.size.width < mid.size.width && mid.size.width < panel.size.width &&
+              early.flare > 0 && early.label == 0 && late.y < 0 && late.label == 0 && late.flare > 0,
+              "light precedes the label, glass grows continuously and the afterglow rises")
+        let quiet = WorkMotion.fall.sample(0.07, from: chip, to: panel, reduced: true)
+        check(quiet.y == 0 && quiet.flare == 0 && quiet.sweep == nil && quiet.detail > 0 && quiet.detail < 1,
+              "Reduce Motion replaces the fall and sweep with a short cross-fade")
     }
 
     private static func testAudio() -> Bool {

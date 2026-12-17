@@ -8,19 +8,36 @@ enum CardAction {
     case more, dismiss(String)
 }
 
-@MainActor
+@MainActor @Observable
 final class CardRelay {
     var handle: (CardAction) -> Void = { _ in }
+    var open: (String) -> Void = { _ in }
+    var close: () -> Void = {}
+    var fold: (String) -> Void = { _ in }
+    var decide: (StageAction) -> Void = { _ in }
+    var stop: () -> Void = {}
+    var hitRegion: (String, CGRect?) -> Void = { _, _ in }
+    var paused = false
+    var resized: (CGSize) -> Void = { _ in }
+    var lifting = false
+    var leavingID: String?
+
+    func dismiss(_ id: String, reduced: Bool) {
+        guard leavingID == nil, !lifting else { return }
+        withAnimation(CardLift.animation(reduced)) {
+            leavingID = id
+        } completion: { [weak self] in
+            guard let self, leavingID == id else { return }
+            leavingID = nil
+            if !lifting { handle(.dismiss(id)) }
+        }
+    }
 }
 
-/// Ink on dark Liquid Glass, as on an iPhone notification: white, two greys, amber for "needs you".
-private enum Ink {
-    static let primary = Color.white
-    static let body = Color.white.opacity(0.86)
-    static let muted = Color.white.opacity(0.55)
-    static let amber = Color(red: 1.0, green: 0.73, blue: 0.36)
-    static let fill = Color.white.opacity(0.12)
-    static let mint = Color(red: 0.45, green: 0.88, blue: 0.62)
+enum Ink {
+    static let inverse = Color(nsColor: .textBackgroundColor)
+    static let fill = Color.primary.opacity(0.055)
+    static let border = Color.primary.opacity(0.10)
 }
 
 /// Words cut down for a glance: the first clause, never the explanation after it.
@@ -63,124 +80,88 @@ enum Glance {
     }
 }
 
-/// The top-right card, where macOS shows notifications: Liquid Glass and SF Pro,
-/// one sentence and at most two buttons. Everything else is on the dashboard.
 struct CardView: View {
-    /// ImageRenderer can't draw Liquid Glass, so snapshots fall back to a dark fill.
-    nonisolated(unsafe) static var snapshotting = false
-
-    static let width: CGFloat = 356
-    /// An agent waiting on the user gets a little more room: the steps and the key field.
-    static let wide: CGFloat = 404
-    static let margin: CGFloat = 14 // room for the shadow inside the panel
-
+    nonisolated static let width: CGFloat = 392
+    static let margin: CGFloat = 16
     let state: OrbState
     let relay: CardRelay
-    @State private var key = ""
+    // ImageRenderer has no WindowServer backdrop. A time selects the offline
+    // material and deterministic motion, including the connector reveal.
+    var previewTime: Double?
 
     var body: some View {
-        Group {
-            if let card = state.card {
-                content(card)
-                    .padding(Self.margin)
-            } else {
-                Color.clear.frame(width: Self.width + Self.margin * 2, height: 1)
-            }
-        }
-        .environment(\.colorScheme, .dark)
-    }
-
-    private func content(_ card: VesperCard) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            switch card.mode {
-            case .peek: peek(card)
-            case .queue: queue(card)
-            case .overview:
-                if let need = card.needs.first {
-                    if let reading = card.asking { asking(need, reading, stored: card.stored) } else { overview(need) }
+        if let card = state.card {
+            VStack(spacing: 12) {
+                if card.mode == .queue {
+                    surface {
+                        queue(card)
+                        CardFooter(card: card, relay: relay)
+                    }
+                    .modifier(CardDrop(motion: .init(slot: 0), previewTime: previewTime))
+                } else {
+                    ForEach(Array(card.visibleNeeds.enumerated()), id: \.element.id) { slot, need in
+                        let motion = CardMotion(slot: slot)
+                        surface {
+                            NeedNotification(need: need, card: card, relay: relay,
+                                             overflow: slot == 1 ? card.needs.count - 2 : 0,
+                                             landing: motion.landing, previewTime: previewTime)
+                            if card.focused?.id == need.id { CardFooter(card: card, relay: relay) }
+                        }
+                        .modifier(CardLift(leaving: relay.leavingID == need.id))
+                        .modifier(CardDrop(motion: motion, previewTime: previewTime))
+                        .zIndex(-Double(slot))
+                    }
                 }
             }
-            footer(card)
-        }
-        .padding(16)
-        .frame(width: card.mode == .peek ? Self.width - 24 : card.asking != nil ? Self.wide : Self.width, alignment: .leading)
-        .background { glass }
-        .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
-        .animation(.smooth(duration: 0.3), value: card)
-    }
-
-    @ViewBuilder
-    private var glass: some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        if Self.snapshotting {
-            shape.fill(Color(white: 0.13).opacity(0.94))
+            .coordinateSpace(name: "notifications")
+            .padding(Self.margin)
+            .fixedSize()
+            .modifier(CardViewport(preview: previewTime != nil, relay: relay))
+            .modifier(CardLift(leaving: relay.lifting))
+            .frame(maxHeight: .infinity, alignment: .top)
         } else {
-            Color.clear.glassEffect(.regular, in: shape)
+            Color.clear.frame(width: Self.width + Self.margin * 2, height: 1)
         }
     }
 
-    private var closeButton: some View {
-        Button { relay.handle(.close) } label: {
-            Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(Ink.muted).frame(width: 22, height: 22)
-                .background(Ink.fill, in: Circle())
-        }
-        .buttonStyle(.plain)
-        .help("Close")
-    }
-
-    private func avatar(_ need: NeedCard, size: CGFloat) -> some View {
-        Text(need.initials)
-            .font(.system(size: size * 0.38, weight: .semibold)).foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(Theme.avatar(need.project).gradient, in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
-    }
-
-    private func status(_ need: NeedCard) -> some View {
-        let waiting = need.signal == .needsYou
-        return HStack(spacing: 5) {
-            Circle().fill(waiting ? Ink.amber : Ink.muted).frame(width: 6, height: 6)
-            Text([need.signal.rawValue, need.age].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.system(size: 12.5)).foregroundStyle(waiting ? Ink.amber : Ink.muted).lineLimit(1)
-        }
-    }
-
-    /// The slide-in: who, and the one line that matters.
-    private func peek(_ card: VesperCard) -> some View {
-        let first = card.needs.first
-        let line = card.needs.count == 1 ? Glance.clause(first?.ask ?? "", words: 10)
-            : card.needs.map(\.project).joined(separator: " · ")
-        return HStack(spacing: 11) {
-            if let first, card.needs.count == 1 { avatar(first, size: 34) }
-            else if let image = PearlOrb.image { Image(nsImage: image).resizable().interpolation(.high).frame(width: 34, height: 34) }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(card.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
-                Text(line).font(.system(size: 13)).foregroundStyle(Ink.body).lineLimit(1)
+    private func surface(@ViewBuilder _ content: () -> some View) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 27, style: .continuous)
+        return VStack(alignment: .leading, spacing: 14, content: content)
+            .padding(.horizontal, 19).padding(.vertical, 17)
+            .frame(width: Self.width, alignment: .leading)
+            .background {
+                Group {
+                    if previewTime != nil {
+                        shape.fill(.linearGradient(colors: [.white.opacity(0.88), .white.opacity(0.68)],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .overlay(shape.strokeBorder(.white.opacity(0.85), lineWidth: 0.85))
+                    } else {
+                        GlassEffectContainer { Color.clear.glassEffect(.regular, in: shape) }
+                    }
+                }
+                .shadow(color: .black.opacity(0.12), radius: 9, y: 5)
             }
-            Spacer(minLength: 0)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { if let first { relay.handle(.focus(first)) } }
     }
 
-    /// "kya pending hai": one row per agent.
-    private func queue(_ card: VesperCard) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    /// The explicitly requested pending list remains a single window.
+    func queue(_ card: VesperCard) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Text(card.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.primary)
+                Text(card.title).font(.system(size: 15, weight: .semibold))
                 Spacer()
-                closeButton
+                CardClose { relay.handle(.close) }
             }
             ForEach(Array(card.needs.enumerated()), id: \.element.id) { index, need in
-                if index > 0 { Divider().overlay(Ink.fill) }
+                if index > 0 { Divider() }
                 HStack(spacing: 10) {
-                    avatar(need, size: 30)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(need.project).font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
-                        Text(Glance.clause(need.ask, words: 8)).font(.system(size: 12.5)).foregroundStyle(Ink.muted).lineLimit(1)
+                    ProjectMark(need: need)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(need.project).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        Text(Glance.clause(need.cardLine, words: 8))
+                            .font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    Text(need.age).font(.system(size: 12)).foregroundStyle(Ink.muted)
+                    Text(need.age).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { relay.handle(.focus(need)) }
@@ -188,185 +169,294 @@ struct CardView: View {
         }
     }
 
-    /// One task: who, its state, one sentence, and the decision as buttons.
-    private func overview(_ need: NeedCard) -> some View {
-        let task = need.content
-        let waiting = need.signal == .needsYou
-        let line = waiting ? firstText(task.ask, need.ask) : firstText(task.now, task.task, need.ask)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                avatar(need, size: 36)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(need.project).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
-                    status(need)
-                }
-                Spacer(minLength: 0)
-                closeButton
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { relay.handle(.open(need.id)) }
-            .help("Open on the dashboard")
-            if let line {
-                Text(Glance.clause(line))
-                    .font(.system(size: 15)).foregroundStyle(Ink.body)
-                    .lineSpacing(1.5).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    .help(line)
-            }
-            actions(need, review: task.review)
-        }
-    }
+    nonisolated static func chip(_ option: String) -> String { Glance.button(option) }
+}
 
-    /// An agent is waiting on the user: what it needs in full, how to get it, and where to put it.
-    private func asking(_ need: NeedCard, _ reading: NeedReading, stored: String?) -> some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack(spacing: 10) {
-                avatar(need, size: 36)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(need.project).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
-                    status(need)
-                }
-                Spacer(minLength: 0)
-                closeButton
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { relay.handle(.open(need.id)) }
-            .help("Open on the dashboard")
-            Text(reading.ask)
-                .font(.system(size: 15)).foregroundStyle(Ink.body)
-                .lineSpacing(1.5).lineLimit(4).fixedSize(horizontal: false, vertical: true)
-            if !reading.steps.isEmpty {
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(Array(reading.steps.enumerated()), id: \.offset) { index, step in
-                        HStack(alignment: .firstTextBaseline, spacing: 9) {
-                            Text("\(index + 1)")
-                                .font(.system(size: 11, weight: .bold)).foregroundStyle(.black)
-                                .frame(width: 18, height: 18)
-                                .background(Color.white.opacity(0.85), in: Circle())
-                            Text(step)
-                                .font(.system(size: 13.5)).foregroundStyle(Ink.body)
-                                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-            if let secret = reading.secret { keyField(need, secret, stored: stored == secret.name) }
-            // Once the key is in, the only thing left is the message to the agent.
-            if reading.secret == nil || stored != reading.secret?.name { askingButtons(need, reading) }
-        }
-    }
+struct CardFooter: View {
+    let card: VesperCard
+    let relay: CardRelay
 
-    /// Where the key goes. Paste & save reads the clipboard, so nothing has to be typed.
-    @ViewBuilder
-    private func keyField(_ need: NeedCard, _ secret: NeedReading.Secret, stored: Bool) -> some View {
-        if stored {
-            Label("Saved \(secret.name) in \(secret.file)", systemImage: "checkmark.circle.fill")
-                .font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.mint).lineLimit(1)
-        } else {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("\(secret.name) → \(secret.file)")
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced)).foregroundStyle(Ink.muted)
-                    .lineLimit(1).truncationMode(.middle)
-                HStack(spacing: 8) {
-                    SecureField("Paste the key", text: $key)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                        .padding(.horizontal, 12)
-                        .frame(height: 32)
-                        .background(Ink.fill, in: Capsule())
-                        .onSubmit { saveKey(need) }
-                    button(key.isEmpty ? "Paste & save" : "Save", primary: true) { saveKey(need) }
-                        .frame(width: 118)
-                        .help("Saves it in the project's \(secret.file). Only the name goes to the agent.")
-                }
-            }
-        }
-    }
-
-    private func saveKey(_ need: NeedCard) {
-        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        key = ""
-        relay.handle(.saveKey(need, typed.isEmpty ? nil : typed))
-    }
-
-    @ViewBuilder
-    private func askingButtons(_ need: NeedCard, _ reading: NeedReading) -> some View {
-        // Something to do by hand comes first: the agent's options are for a decision.
-        let options = reading.secret == nil && !reading.guide ? Array(need.options.prefix(2)) : []
-        if !options.isEmpty {
-            HStack(spacing: 8) {
-                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                    button(Self.chip(option), primary: index == 0) { relay.handle(.choose(need, option)) }.help(option)
-                }
-            }
-        } else if reading.guide || reading.link != nil {
-            HStack(spacing: 8) {
-                if reading.guide {
-                    button("Guide me", primary: reading.secret == nil) { relay.handle(.guide(need)) }
-                        .help("Vesper opens it and tells you each step")
-                }
-                if let link = reading.link {
-                    button("Open page", primary: false) { relay.handle(.link(link)) }.help(link.absoluteString)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func actions(_ need: NeedCard, review: URL?) -> some View {
-        let options = Array(need.options.prefix(2))
-        if !options.isEmpty {
-            HStack(spacing: 8) {
-                ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                    button(Self.chip(option), primary: index == 0) { relay.handle(.choose(need, option)) }.help(option)
-                }
-            }
-        } else if let review {
-            HStack(spacing: 8) {
-                button("Review", primary: true) { relay.handle(.review(need, review)) }.help(review.absoluteString)
-                button("Open task", primary: false) { relay.handle(.open(need.id)) }
-            }
-        }
-    }
-
-    private func button(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(primary ? Color.black : Ink.primary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 32)
-                .background(primary ? AnyShapeStyle(Color.white.opacity(0.92)) : AnyShapeStyle(Ink.fill), in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private func footer(_ card: VesperCard) -> some View {
+    var body: some View {
         if let sending = card.sending {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Sending to \(sending.need.project)…")
-                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.primary).lineLimit(1)
+                        .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     Spacer(minLength: 0)
                     Button("Cancel") { relay.handle(.cancel) }
                         .buttonStyle(.plain)
-                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.amber)
+                        .font(.system(size: 13, weight: .semibold))
                 }
                 Countdown(sending: sending)
             }
         } else if let sent = card.sent {
             Label(sent, systemImage: "checkmark.circle.fill")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Ink.mint)
         } else if let hint = card.hint {
-            Text(hint).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.amber)
+            Text(hint).font(.system(size: 13, weight: .medium))
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
     }
+}
 
-    /// The short label for an option: "go: start them, after …" shows as "go".
-    nonisolated static func chip(_ option: String) -> String { Glance.button(option) }
+/// The host measures the whole stack, then constrains the panel to the usable
+/// screen. A pair of tall key requests or a long queue can exceed that height.
+private struct CardViewport: ViewModifier {
+    let preview: Bool
+    let relay: CardRelay
+    @State private var idealHeight: CGFloat?
+
+    func body(content: Content) -> some View {
+        if preview {
+            content
+        } else {
+            // Keep one view identity as the stack grows so the first card's
+            // entrance and secure draft survive insertion of a second card.
+            ScrollView {
+                content.onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+                    idealHeight = size.height
+                    relay.resized(size)
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: CardView.width + 2 * CardView.margin)
+            .frame(idealHeight: idealHeight)
+        }
+    }
+}
+
+private extension NeedCard {
+    var cardLine: String {
+        // A session title can be a copy of a user's prompt. Use only agent fields.
+        let line = signal == .needsYou ? firstText(reading?.ask, content.ask, content.now) : firstText(content.now, content.ask)
+        return line ?? (signal == .needsYou ? "Review the request" : headline)
+    }
+}
+
+struct CardClose: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(.secondary).frame(width: 22, height: 22)
+                .background(Ink.fill, in: Circle())
+        }
+        .buttonStyle(.plain).help("Close").accessibilityLabel("Close")
+    }
+}
+
+private struct ProjectMark: View {
+    let need: NeedCard
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        Text(need.initials)
+            .font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
+            .frame(width: 26, height: 26)
+            .background(Theme.avatar(need.project).gradient, in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.75))
+            .accessibilityHidden(true)
+    }
+}
+
+struct NeedNotification: View {
+    let need: NeedCard
+    let card: VesperCard
+    let relay: CardRelay
+    let overflow: Int
+    let landing: Double
+    let previewTime: Double?
+    var panel = false
+    @State private var inserted = Date()
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var reading: NeedReading? { need.signal == .needsYou ? need.reading : nil }
+    private var primary: Bool { card.focused?.id == need.id }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            header
+            Text(panel ? need.cardLine : Glance.clause(need.cardLine, words: 10))
+                .font(.system(size: 20, weight: .semibold))
+                .lineLimit(panel ? nil : 1).minimumScaleFactor(0.83)
+                .help(need.cardLine).accessibilityLabel(need.cardLine)
+                .contentShape(Rectangle())
+                .onTapGesture { open() }
+            if let visual = reading?.visual {
+                CardVisual(visual: visual, landing: inserted.addingTimeInterval(landing),
+                           previewSinceLanding: previewTime.map { $0 - landing })
+            } else if let steps = reading?.steps, !steps.isEmpty {
+                stepList(steps)
+            }
+            if let secret = reading?.secret, primary && card.stored == secret.name {
+                Label("Saved \(secret.name) in \(secret.file)", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 13, weight: .medium)).lineLimit(1)
+            } else if card.sending == nil || !primary {
+                actions.disabled(card.sending != nil)
+            }
+        }
+    }
+
+    private func open() {
+        relay.handle(card.mode == .peek ? .focus(need) : .open(need.id))
+    }
+
+    private var header: some View {
+        HStack(spacing: 9) {
+            HStack(spacing: 9) {
+                ProjectMark(need: need)
+                Text(need.project)
+                    .font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 5) {
+                    Circle().fill(need.signal == .needsYou ? Theme.needsDot : .secondary)
+                        .frame(width: 6, height: 6)
+                    Text(need.signal.rawValue.lowercased()).foregroundStyle(.secondary)
+                }
+                .fixedSize()
+                Spacer(minLength: 0)
+                Text(need.age).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+            }
+            .font(.system(size: 12, weight: .medium))
+            .contentShape(Rectangle()).onTapGesture {
+                if panel { open() } else { relay.open("need:" + need.id) }
+            }
+            .help(panel ? "Open task" : "Look inside")
+            if overflow > 0 {
+                Button("+\(overflow)") { relay.handle(.more) }
+                    .font(.system(size: 12, weight: .semibold)).buttonStyle(.plain)
+                    .padding(.horizontal, 7).frame(height: 22).background(Ink.fill, in: Capsule())
+                    .help("Show all pending tasks")
+            }
+            CardClose {
+                if panel {
+                    relay.close()
+                } else if card.needs.count > 1 {
+                    relay.handle(.dismiss(need.id))
+                } else {
+                    relay.handle(.close)
+                }
+            }
+            .disabled(card.sending != nil && card.needs.count > 1)
+        }
+    }
+
+    private func stepList(_ steps: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(steps.indices, id: \.self) { index in
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Text("\(index + 1)").font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit().frame(width: 19, height: 19)
+                        .background(Ink.border, in: Circle())
+                    Text(steps[index]).font(.system(size: 13))
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                        .help(steps[index])
+                }
+            }
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Ink.fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        if let reading, let secret = reading.secret {
+            KeyEntry(need: need, secret: secret, relay: relay, preview: previewTime != nil) { secondaryAction(reading) }
+                .id(secret.name + "|" + secret.file)
+        } else if let reading, reading.guide {
+            HStack(spacing: 9) {
+                action("Guide me", icon: "sparkles") { relay.handle(.guide(need)) }
+                if let link = reading.link { page(link) }
+            }
+        } else if !need.options.isEmpty {
+            HStack(spacing: 9) {
+                ForEach(Array(need.options.prefix(2).enumerated()), id: \.offset) { index, option in
+                    action(CardView.chip(option), primary: index == 0) { relay.handle(.choose(need, option)) }
+                        .help(option)
+                }
+            }
+        } else if let link = reading?.link {
+            page(link)
+        } else if let url = need.content.review {
+            HStack(spacing: 9) {
+                action("Review", icon: "arrow.up.right") { relay.handle(.review(need, url)) }
+                action("Open task", primary: false) { relay.handle(.open(need.id)) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func secondaryAction(_ reading: NeedReading) -> some View {
+        if reading.guide {
+            action("Guide me", icon: "sparkles", primary: false) { relay.handle(.guide(need)) }
+                .contextMenu {
+                    if let link = reading.link { Button("Open page") { relay.handle(.link(link)) } }
+                }
+        } else if let link = reading.link { page(link) }
+    }
+
+    private func page(_ link: URL) -> some View {
+        action("Open page", icon: "arrow.up.right", primary: false) { relay.handle(.link(link)) }.help(link.absoluteString)
+    }
+}
+
+/// Keep typed text local to this session and variable. A second notification
+/// cannot see the first one's draft, even when the first card is dismissed.
+private struct KeyEntry<Secondary: View>: View {
+    let need: NeedCard
+    let secret: NeedReading.Secret
+    let relay: CardRelay
+    let preview: Bool
+    @ViewBuilder let secondary: () -> Secondary
+    @State private var key = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("\(secret.name) → \(secret.file)")
+                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+            Group {
+                if preview {
+                    Text("Paste the key").foregroundStyle(.secondary)
+                } else {
+                    SecureField("Paste the key", text: $key)
+                        .textFieldStyle(.plain).onSubmit(save)
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("work")) }) {
+                            relay.hitRegion("field:" + need.id, $0)
+                        }
+                        .onDisappear { relay.hitRegion("field:" + need.id, nil) }
+                }
+            }
+            .font(.system(size: 13))
+            .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 33, alignment: .leading)
+            .background(Ink.fill, in: Capsule())
+            HStack(spacing: 9) {
+                action(key.isEmpty ? "Paste & save" : "Save", icon: "lock.fill", perform: save)
+                    .help("Saves it in the project's \(secret.file). Only the name goes to the agent.")
+                secondary()
+            }
+        }
+    }
+
+    private func save() {
+        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        key = ""
+        relay.handle(.saveKey(need, typed.isEmpty ? nil : typed))
+    }
+}
+
+@MainActor
+func action(_ title: String, icon: String? = nil, primary: Bool = true,
+                    perform: @escaping () -> Void) -> some View {
+    Button(action: perform) {
+        HStack(spacing: 6) {
+            if let icon { Image(systemName: icon).font(.system(size: 11, weight: .semibold)) }
+            Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.9)
+        }
+        .foregroundStyle(primary ? Ink.inverse : .primary)
+        .frame(maxWidth: .infinity, minHeight: 35)
+        .background(primary ? Color.primary : Ink.fill, in: Capsule())
+        .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
 }
 
 /// The few seconds before an answer goes to an agent, drawn as a draining bar.
@@ -387,78 +477,3 @@ private struct Countdown: View {
     }
 }
 
-/// `Vesper --snapshot-card out.png`: the card in each mode, from live sessions.
-enum CardSnapshot {
-    /// An offline fixture for comparing the overview, list and countdown at actual card width.
-    private static func fixture() throws -> [NeedCard] {
-        let now = Date().timeIntervalSince1970 * 1000
-        let json = #"""
-        [{"id":"demo","projectName":"doubt-platform","status":"needs_you","updatedAt":\#(now - 180000),
-          "brief":{"task":"Tutor review flow","headline":"Built the review screen and published a preview.",
-          "needs_you":{"ask":"Ship the new review flow to all tutors?","options":["Approve: ship the flow","Hold: wait for QA"]},
-          "dependencies":[{"what":"Sign-off","state":"waiting","on":"you"},{"what":"QA pass","state":"met","on":"agent"}],
-          "next":"Roll out to the first cohort."}},
-         {"id":"other","projectName":"video-studio","status":"needs_you","updatedAt":\#(now - 660000),
-          "brief":{"needs_you":{"ask":"Which cut should we send to the editor?"}}}]
-        """#
-        let sessions = try JSONDecoder().decode([Session].self, from: Data(json.utf8))
-        let detail = SessionDetails(last_request: "Show the tutor a preview before publishing", last_request_at: now - 720000,
-                                    links: ["https://example.org/tutor/preview"])
-        return sessions.map { NeedCard(session: $0, details: detail, sent: []) }
-    }
-
-    @MainActor
-    static func write(to path: String) async -> Bool {
-        let needs: [NeedCard]
-        if CommandLine.arguments.contains("--fixture") {
-            needs = (try? fixture()) ?? []
-        } else {
-            guard let sessions = try? await API.sessions() else { return false }
-            needs = sessions.filter { $0.signal == .needsYou }
-                .sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }.map(NeedCard.init)
-        }
-        guard let first = needs.first(where: { !$0.options.isEmpty }) ?? needs.first else { return false }
-        var sending = VesperCard(mode: .overview, needs: [first])
-        sending.sending = .init(need: first, text: first.options.first ?? "go", seconds: 4)
-        var keyed = first
-        keyed.reading = NeedReading(
-            say: "", ask: "It needs your ElevenLabs API key to turn the tutor's answers into voice.",
-            steps: ["Open ElevenLabs and sign in", "Go to Settings → API Keys", "Create a key and copy it"],
-            secret: .init(name: "ELEVENLABS_API_KEY", file: ".env"),
-            link: URL(string: "https://elevenlabs.io/app/settings/api-keys"), guide: true)
-        var guided = first
-        guided.reading = NeedReading(
-            say: "", ask: "Sign in to Instagram in Chrome so it can read your reel insights.",
-            steps: ["Open instagram.com in Chrome", "Sign in with your account", "Say “ho gaya” when you see your feed"],
-            secret: nil, link: URL(string: "https://www.instagram.com/"), guide: true)
-        var saved = VesperCard(mode: .overview, needs: [keyed])
-        saved.stored = "ELEVENLABS_API_KEY"
-        saved.sending = .init(need: keyed, text: "saved", seconds: 4)
-        let cards: [VesperCard] = [
-            VesperCard(mode: .overview, needs: [keyed]),
-            VesperCard(mode: .overview, needs: [guided]),
-            saved,
-            VesperCard(mode: .peek, needs: [first]),
-            VesperCard(mode: .overview, needs: [first], expanded: true),
-            VesperCard(mode: .queue, needs: Array(needs.prefix(4))),
-            sending
-        ]
-        CardView.snapshotting = true
-        let relay = CardRelay()
-        let row = HStack(alignment: .top, spacing: 0) {
-            ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
-                let state = OrbState()
-                let _ = { state.card = card }()
-                CardView(state: state, relay: relay)
-            }
-        }
-        .padding(20)
-        .background(LinearGradient(colors: [Color(red: 0.36, green: 0.42, blue: 0.55), Color(red: 0.62, green: 0.52, blue: 0.6)],
-                                    startPoint: .topLeading, endPoint: .bottomTrailing))
-        let renderer = ImageRenderer(content: row)
-        renderer.scale = 2
-        guard let cg = renderer.cgImage,
-              let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { return false }
-        return (try? data.write(to: URL(fileURLWithPath: path))) != nil
-    }
-}

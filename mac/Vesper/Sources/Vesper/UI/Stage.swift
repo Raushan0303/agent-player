@@ -76,6 +76,7 @@ final class StageController: NSObject {
     private var polling: Task<Void, Never>?
     /// Verdicts asked for, by stage id, with when: each is announced once when it lands.
     private var requested: [String: Double] = [:]
+    var onVerdictFailure: (String) -> Void = { _ in }
     var onVerdict: (StageTile, Verdict) -> Void = { _, _ in }
     var onAction: (StageAction) -> Void = { _ in }
 
@@ -224,10 +225,11 @@ final class StageController: NSObject {
                 if let verdict = detail.verdict {
                     Log.note("stage: verdict \(verdict.verdict) with \(verdict.issues.count) issues")
                     onVerdict(detail.tile, verdict)
-                }
+                } else { onVerdictFailure(id) }
             case "failed":
                 requested[id] = nil
                 withAnimation(.smooth) { _ = model.thinking.remove(id) }
+                onVerdictFailure(id)
                 Log.note("stage: verdict failed")
             default: continue
             }

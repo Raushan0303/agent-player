@@ -37,12 +37,14 @@ Allow Microphone and Speech Recognition when prompted. Accessibility lets Vesper
 | Hold Fn alone, then release | Ask one question. Taps shorter than 250 ms and shortcuts are discarded. The next press cuts off speech or a plan. |
 | Say “Vesper” or “Whisper”, double-tap Option, or press Control + Option + Space | Start a hands-free session. Say “so ja” or double-tap Option to end it. |
 | Press Escape twice within one second or say “ruko” | Stop the current reply, plan or pending send. |
-| Click the project heading | Focus the notification or open a focused task on the dashboard. |
+| Click a work chip or card header | Expand the task in place. Click **+N** below the chips to pick another task. |
+| Close a panel, click outside it, or press Escape | Fold it back into its chip. An active send keeps its countdown and Cancel control visible. |
+| Click the request headline | Focus the notification or open a focused task on the dashboard. |
 | Click **Open page** or **Review** | Open the agent’s link in the default browser. |
 | Click an option or say “approve karo” | Start a four-second countdown. Click **Cancel**, say “ruko” or press Escape twice to cancel it. Fn alone leaves the countdown running. |
 | Secondary-click the orb or use the menu bar | Choose a brain or voice, enable or disable Fn, wake detection and automatic speech, or quit. |
 
-Try “doubt wala dikha” for one task, “doubt platform ka kya scene hai” for its spoken story, or “kya pending hai” for the queue. When an agent needs you, the card shows its request and a path, comparison, figures or short steps. Two notifications can stack under the menu bar. Click **+N** for the full list. On a key request with both guidance and a link, secondary-click **Guide me** for **Open page**.
+Try “doubt wala dikha” for one task, “doubt platform ka kya scene hai” for its spoken story, or “kya pending hai” for the queue. When an agent needs you, the card shows its request and a path, comparison, figures or short steps. Two notifications can stack under the menu bar. Click **+N** on the second card for the full list. Closing a waiting card keeps an amber chip until the session moves on. On a key request with both guidance and a link, secondary-click **Guide me** for **Open page**.
 
 ## Privacy and scope
 
@@ -52,6 +54,8 @@ Try “doubt wala dikha” for one task, “doubt platform ka kya scene hai” f
 - The Mac checks links against its safety rules and refuses requests to operate WhatsApp or Telegram. Agent replies go through the visible countdown.
 
 ## Offline checks
+
+[Background work report](WORK-REPORT.md) covers the chip, card and panel fixtures, individual motion sequences and measured frame costs.
 
 After a debug build, run these offline checks from `mac/Vesper`. The PNGs use the live layout and a light stand-in for the window’s Liquid Glass backdrop. The fall sequence samples the entrance at 24 fps.
 

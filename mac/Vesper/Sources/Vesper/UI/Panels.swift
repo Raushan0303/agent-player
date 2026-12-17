@@ -44,7 +44,7 @@ final class FloatingPanel: NSPanel {
 /// Owns the two floating surfaces: the liquid orb and the briefing panel under it.
 /// Nothing is on screen at rest; `present()` and `hide()` drive the liquid reveal.
 @MainActor
-final class Overlay {
+final class Overlay: NSObject {
     enum Anchor: String { case left, center, right }
     private static let orbSize: CGFloat = 120
     // Room for the status, a notice or the captions card (clicks pass through the empty part).
@@ -61,16 +61,25 @@ final class Overlay {
     private var origin: CGPoint = .zero
     private var dragging = false
     private var fallbackHide: Task<Void, Never>?
-    private let cardHost: NSHostingView<CardView>
+    private let work: BackgroundWork
     private let cardPanel: FloatingPanel
     private let relay = CardRelay()
-    private var cardGeneration = 0
+    private var regions: [String: CGRect] = [:]
+    private var monitors: [Any] = []
+    private var orderOut: Task<Void, Never>?
+    private var asleep = false
+    private var locked = false
+    var onOpen: (String) -> Void = { _ in }
+    var onClose: () -> Void = {}
+    var onStage: (StageAction) -> Void = { _ in }
+    var onStop: () -> Void = {}
 
     var toggle: () -> Void = {}
     var menu: () -> NSMenu = { NSMenu() }
     var onCard: (CardAction) -> Void = { _ in }
 
-    init(state: OrbState) {
+    init(state: OrbState, work: BackgroundWork = BackgroundWork()) {
+        self.work = work
         self.state = state
         let made = LiquidOrb.make(state: state)
         renderer = made.renderer
@@ -78,63 +87,134 @@ final class Overlay {
         orb = FloatingPanel(content: made.view)
         caption = FloatingPanel(BriefingView(state: state))
         caption.ignoresMouseEvents = true
-        let host = NSHostingView(rootView: CardView(state: state, relay: relay))
-        host.sizingOptions = [.intrinsicContentSize]
-        cardHost = host
-        cardPanel = FloatingPanel(content: host)
-        cardPanel.appearance = nil // Let regular glass and SF Pro follow the system appearance.
+        cardPanel = FloatingPanel(WorkLayer(state: state, work: work, relay: relay))
+        super.init()
+        cardPanel.appearance = nil
+        cardPanel.ignoresMouseEvents = true
         orb.handleMouse = { [weak self] event in self?.mouse(event) ?? false }
         renderer?.onHidden = { [weak self] in self?.finishHiding() }
         relay.handle = { [weak self] in self?.onCard($0) }
-        relay.resized = { [weak self] size in
-            // The view may grow after the initial fitting pass, e.g. when the
-            // reader supplies a diagram. Avoid changing the window mid-layout.
-            Task { @MainActor [weak self] in
-                guard let self, state.card != nil, !relay.lifting else { return }
-                placeCard(size)
-            }
+        relay.open = { [weak self] in self?.onOpen($0) }
+        relay.close = { [weak self] in self?.onClose() }
+        relay.fold = { [weak work] in work?.fold($0) }
+        relay.stop = { [weak self] in self?.onStop() }
+        relay.decide = { [weak self] in self?.onStage($0) }
+        relay.hitRegion = { [weak self] id, frame in
+            guard let self else { return }
+            regions[id] = frame
+            updatePointer()
+        }
+        work.changed = { [weak self] in self?.refreshWork() }
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(displayChanged), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(displayChanged), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
+            DistributedNotificationCenter.default().addObserver(self, selector: #selector(lockChanged),
+                                                                 name: Notification.Name(name), object: nil)
         }
     }
 
-    // MARK: The card, where macOS shows notifications (top right)
-
-    var isCardLeaving: Bool { relay.lifting }
-
-    /// The panel stays anchored. SwiftUI moves each glass surface independently
-    /// so later readings resize the content without restarting the entrance.
-    func showCard() {
-        guard state.card != nil else { hideCard(); return }
-        cardPanel.keyable = state.card?.awaitingKey == true
-        cardGeneration &+= 1
-        relay.lifting = false
-        cardHost.layoutSubtreeIfNeeded()
-        placeCard(cardHost.fittingSize)
+    @objc private func displayChanged(_ notification: Notification) {
+        asleep = notification.name == NSWorkspace.screensDidSleepNotification
+        relay.paused = locked || asleep
     }
 
-    private func placeCard(_ size: CGSize) {
-        guard size.height > 4, let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
-        let height = min(size.height, area.height)
-        let frame = CGRect(x: area.maxX - size.width, y: area.maxY - height + CardView.margin - 12,
-                           width: size.width, height: height).integral
-        if cardPanel.frame != frame { cardPanel.setFrame(frame, display: true) }
-        if !cardPanel.isVisible { cardPanel.orderFrontRegardless() }
+    @objc private func lockChanged(_ notification: Notification) {
+        locked = notification.name.rawValue == "com.apple.screenIsLocked"
+        relay.paused = locked || asleep
     }
 
-    /// Lift inside the fixed panel, clipped at the menu bar. Clearing the card
-    /// tears down the pulse and countdown along with the secure field.
+    // MARK: The fixed, nonactivating corner
+
+    var isCardLeaving: Bool { state.card == nil }
+
+    func showCard() { work.present(state.card) }
+
     func hideCard() {
-        guard !relay.lifting else { return }
+        state.card = nil
+        work.present(nil)
+    }
+
+    private func refreshWork() {
+        orderOut?.cancel()
+        if work.items.isEmpty && state.card == nil {
+            guard cardPanel.isVisible else { return }
+            cardPanel.ignoresMouseEvents = true
+            orderOut = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(420)) } catch { return }
+                guard let self else { return }
+                cardPanel.orderOut(nil)
+                for monitor in monitors { NSEvent.removeMonitor(monitor) }
+                monitors.removeAll()
+                regions.removeAll()
+            }
+            return
+        }
+        if !cardPanel.isVisible {
+            placeWork()
+            watchPointer()
+            cardPanel.orderFrontRegardless()
+        }
+        updatePointer()
+    }
+
+    private func placeWork() {
+        guard let area = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
+        let width = WorkPose.panelWidth + 48
+        let frame = CGRect(x: area.maxX - width, y: area.minY, width: width, height: area.height).integral
+        if cardPanel.frame != frame { cardPanel.setFrame(frame, display: true) }
+    }
+
+    /// Hit testing an NSView alone cannot pass a click to a different app.
+    /// Track the actual clipped surfaces in window coordinates and opt the
+    /// entire panel out of WindowServer hit testing between them.
+    private var pointer: CGPoint {
+        let p = cardPanel.convertPoint(fromScreen: NSEvent.mouseLocation)
+        return CGPoint(x: p.x, y: cardPanel.frame.height - p.y)
+    }
+
+    private func contains(_ point: CGPoint, in frame: CGRect) -> Bool {
+        let radius = min(28, frame.height / 2)
+        return CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil).contains(point)
+    }
+
+    private func updatePointer() {
+        let p = pointer
+        let inside = regions.contains { id, frame in !id.hasPrefix("field:") && contains(p, in: frame) }
+        if cardPanel.ignoresMouseEvents == inside { cardPanel.ignoresMouseEvents = !inside }
+        if cardPanel.keyable && !regions.keys.contains(where: { $0.hasPrefix("field:") }) { endEditing() }
+    }
+
+    private func endEditing() {
         cardPanel.keyable = false
-        cardGeneration &+= 1
-        let generation = cardGeneration
-        guard cardPanel.isVisible else { state.card = nil; return }
-        withAnimation(CardLift.animation(reduceMotion)) {
-            relay.lifting = true
-        } completion: { [weak self] in
-            guard let self, generation == cardGeneration else { return }
-            cardPanel.orderOut(nil)
-            state.card = nil
-            relay.lifting = false
+        if cardPanel.isKeyWindow { cardPanel.resignKey() }
+    }
+
+    private func watchPointer() {
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.track(event) }
+        }) { monitors.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            MainActor.assumeIsolated { self?.track(event) }
+            return event
+        }) { monitors.append(local) }
+    }
+
+    private func track(_ event: NSEvent) {
+        switch event.type {
+        case .keyDown:
+            if event.keyCode == 53 && work.openID != nil { onClose() }
+        case .mouseMoved:
+            updatePointer()
+        default:
+            let p = pointer
+            if let id = work.openID, let frame = regions[id], !contains(p, in: frame) { onClose() }
+            if event.window === cardPanel && event.type == .leftMouseDown &&
+                regions.contains(where: { $0.key.hasPrefix("field:") && $0.value.contains(p) }) {
+                cardPanel.keyable = true
+                cardPanel.makeKey()
+            } else { endEditing() }
         }
     }
 
@@ -196,7 +276,7 @@ final class Overlay {
 
     func layout() {
         if !NSScreen.screens.contains(where: { $0 == screen }) { screen = NSScreen.main }
-        if cardPanel.isVisible && !relay.lifting { placeCard(cardHost.fittingSize) }
+        if cardPanel.isVisible { placeWork() }
         let area = bounds
         guard !area.isEmpty else { return }
         let size = Self.orbSize
