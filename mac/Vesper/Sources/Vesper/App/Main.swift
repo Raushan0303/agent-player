@@ -109,6 +109,12 @@ struct VesperMain {
             guard let file = argument("--snapshot-work"), let fixture = argument("--fixture") else { exit(EXIT_FAILURE) }
             exit(WorkSnapshot.write(fixture, to: file) ? EXIT_SUCCESS : EXIT_FAILURE)
         }
+        if arguments.contains("--demo-live") {
+            let application = NSApplication.shared
+            application.setActivationPolicy(.accessory)
+            Task { @MainActor in exit(await WorkLive.run() ? EXIT_SUCCESS : EXIT_FAILURE) }
+            application.run()
+        }
         if arguments.contains("--demo-work") || arguments.contains("--work-cost") {
             let folder = argument("--demo-work")
             guard folder != nil || arguments.contains("--work-cost") else { exit(EXIT_FAILURE) }
