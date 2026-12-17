@@ -61,6 +61,14 @@ enum WorkLive {
         await at(1.5)
         work.finish(review)
         work.finish(waiting)
+
+        // "गांधी जी का जन्म कब हुआ था": the answer balloons open from light, half the screen tall.
+        await at(3.0)
+        if let visual = WorkSnapshot.answerFixture("facts") {
+            let id = work.answer(visual, spoken: "गांधी जी का जन्म 2 October 1869 को Porbandar, Gujarat में हुआ था।", linger: 9)
+            await at(11.0)
+            work.retire(id)
+        }
         await at(5.0)
         Self.overlay = nil
         return true

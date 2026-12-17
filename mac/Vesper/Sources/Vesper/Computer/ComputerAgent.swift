@@ -128,7 +128,7 @@ actor ComputerAgent {
                              "--no-session-persistence", "--strict-mcp-config", "--mcp-config", mcp,
                              "--setting-sources", "", "--settings", hooks, "--disable-slash-commands",
                              "--tools", tools, "--allowedTools", tools + ",mcp__mac",
-                             "--system-prompt", Self.prompt]
+                             "--system-prompt", Self.prompt + "\n\n" + AnswerVisual.prompt]
         process.environment = Brain.childEnvironment
         process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
