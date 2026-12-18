@@ -173,6 +173,9 @@ body[data-voice='listening'] #status { color: var(--teal); }
   background: rgba(20, 13, 2, 0.82); color: #fde3b0; font: 400 13px var(--sans); box-shadow: 0 0 24px rgba(245, 158, 11, 0.18); }
 .lbl-hand i { font-style: normal; animation: wave 2.4s ease-in-out infinite; display: inline-block; transform-origin: 60% 90%; }
 .lbl-hand:hover { border-color: var(--amber); color: #fff; }
+/* A hand lifted clear of a neighbour keeps a stem down to its beam. */
+.lbl-hand::after { content: ''; position: absolute; left: 50%; top: 100%; width: 1px; height: var(--stem, 0px); margin-left: -0.5px;
+  background: linear-gradient(rgba(245, 158, 11, 0.75), rgba(245, 158, 11, 0.25)); pointer-events: none; }
 @keyframes wave { 0%, 60%, 100% { transform: rotate(0); } 70% { transform: rotate(14deg); } 80% { transform: rotate(-8deg); } 90% { transform: rotate(10deg); } }
 .lbl-link { display: flex; flex-direction: column; align-items: center; font: 400 13.5px var(--sans); color: var(--text); text-shadow: 0 0 8px #05070b; }
 .lbl-link small, .lbl-ref small { font: 10px var(--mono); color: var(--teal); letter-spacing: 0.06em; }

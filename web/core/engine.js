@@ -245,7 +245,8 @@ export class Engine {
       const kept = spare.get(key);
       if (kept) {
         spare.delete(key);
-        return { ...L, cls: L.cls || '', el: kept.el, start: kept.start, shown: kept.shown, x0: kept.x0, y0: kept.y0, r0: kept.r0 };
+        return { ...L, cls: L.cls || '', el: kept.el, start: kept.start, shown: kept.shown, x0: kept.x0, y0: kept.y0, r0: kept.r0,
+                 lift: kept.lift, w: kept.w, h: kept.h };
       }
       const el = document.createElement('div');
       el.className = 'lbl ' + (L.cls || '');
@@ -777,12 +778,16 @@ export class Engine {
     const t = this.t;
     const p = this._lp || (this._lp = new Float32Array(4));
     const q = this._lq || (this._lq = new Float32Array(4));
+    const hands = this._hands || (this._hands = []);
+    hands.length = 0;
     for (const L of this.labels) {
       this.project(L.x, L.y, L.z, p);
       const visible = p[2] > 0.05 && t >= L.start;
       if (visible && !L.shown) { L.el.classList.add('on'); L.shown = true; }
-      if (!visible) { if (L.shown) { L.el.classList.remove('on'); L.shown = false; } continue; }
-      let x = p[0] + (L.dx || 0), y = p[1] + (L.dy || 0);
+      if (!visible) { if (L.shown) { L.el.classList.remove('on'); L.shown = false; } L.vis = false; continue; }
+      L.vis = true;
+      L.px = p[0] + (L.dx || 0);
+      L.py = p[1] + (L.dy || 0);
       let rot = 0;
       if (L.along) {
         this.project(L.along[0], L.along[1], L.along[2], q);
@@ -790,9 +795,38 @@ export class Engine {
         if (rot > Math.PI / 2) rot -= Math.PI;
         if (rot < -Math.PI / 2) rot += Math.PI;
       }
+      L.prot = rot;
+      if (L.cls.includes('lbl-hand')) hands.push(L);
+    }
+    if (hands.length) this._unstack(hands);
+    for (const L of this.labels) {
+      if (!L.vis) continue;
+      const lift = L.lift || 0;
+      const x = L.px, y = L.py - lift, rot = L.prot;
       if (Math.abs(x - L.x0) < 0.2 && Math.abs(y - L.y0) < 0.2 && Math.abs(rot - (L.r0 || 0)) < 0.002) continue;
       L.x0 = x; L.y0 = y; L.r0 = rot;
+      if (L.lift !== undefined) L.el.style.setProperty('--stem', lift.toFixed(1) + 'px');
       L.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(${L.ax ?? '-50%'}, ${L.ay ?? '-50%'})${rot ? ` rotate(${rot.toFixed(4)}rad)` : ''}`;
+    }
+  }
+
+  /** Raised hands whose pills would cover each other stack upward, each on a thin stem down to
+   *  its beam. The nearest hand keeps its place; the lift eases in, so nothing jumps. */
+  _unstack(hands) {
+    hands.sort((a, b) => b.py - a.py);
+    const placed = [];
+    for (const L of hands) {
+      if (!L.w) { L.w = L.el.offsetWidth; L.h = L.el.offsetHeight; }
+      const left = L.px - L.w / 2, right = L.px + L.w / 2;
+      let lift = 0;
+      for (let level = 0; level < 4; level++) {
+        const bottom = L.py - lift, top = bottom - L.h;
+        if (!placed.some((o) => left < o.right + 8 && o.left < right + 8 && top < o.bottom + 6 && o.top < bottom + 6)) break;
+        lift += L.h + 8;
+      }
+      placed.push({ left, right, top: L.py - lift - L.h, bottom: L.py - lift });
+      const now = L.lift || 0;
+      L.lift = Math.abs(lift - now) < 0.4 ? lift : now + (lift - now) * 0.16;
     }
   }
 
