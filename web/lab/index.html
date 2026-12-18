@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vesper Lab: choose the shape</title>
+<link rel="stylesheet" href="/static/lab/shared/lab.css">
+<style>
+  html, body { overflow: auto; }
+  body { background: radial-gradient(1200px 700px at 50% -10%, rgba(45, 212, 191, 0.07), transparent 60%), var(--bg); }
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 56px 40px 96px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; margin-bottom: 40px; }
+  .brand { font: 500 13px/1 var(--mono); letter-spacing: 0.28em; text-transform: uppercase; color: var(--teal); }
+  h1 { font: 300 40px/1.15 var(--sans); margin: 14px 0 0; letter-spacing: 0.01em; }
+  .sub { color: var(--muted); font-size: 16px; margin-top: 10px; max-width: 640px; line-height: 1.5; }
+  .keys { color: var(--dim); font: 400 11px/1.9 var(--mono); letter-spacing: 0.04em; text-align: right; white-space: nowrap; }
+  .keys b { color: var(--muted); font-weight: 500; }
+  .card { border: 1px solid var(--glass-line); border-radius: 22px; background: rgba(255, 255, 255, 0.015);
+    padding: 28px; margin-bottom: 28px; }
+  .card.pick { border-color: rgba(45, 212, 191, 0.28); box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.06), 0 30px 80px -40px rgba(45, 212, 191, 0.35); }
+  .head { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
+  .letter { font: 500 12px/1 var(--mono); color: var(--bg); background: var(--text); border-radius: 6px; padding: 5px 7px; }
+  .pick .letter { background: var(--teal); }
+  h2 { font: 400 24px/1.2 var(--sans); margin: 0; }
+  .tag { font: 500 11px/1 var(--mono); letter-spacing: 0.06em; color: var(--teal); border: 1px solid rgba(45, 212, 191, 0.35);
+    border-radius: 999px; padding: 5px 9px; }
+  .desc { color: var(--muted); font-size: 15px; line-height: 1.55; margin: 6px 0 20px; max-width: 860px; }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 18px; }
+  figure { margin: 0; }
+  figure img { display: block; width: 100%; border-radius: 14px; border: 1px solid var(--glass-line); background: #000; }
+  figcaption { font: 400 11px/1 var(--mono); letter-spacing: 0.05em; color: var(--dim); margin-top: 9px; }
+  .phone-row figure img { width: auto; max-height: 560px; margin: 0 auto; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+  a.btn { color: var(--text); text-decoration: none; font: 400 14px/1 var(--sans); padding: 11px 16px; border-radius: 999px;
+    border: 1px solid rgba(244, 241, 234, 0.16); transition: border-color 0.25s, background 0.25s, transform 0.25s; }
+  a.btn:hover { border-color: rgba(45, 212, 191, 0.6); background: rgba(45, 212, 191, 0.08); transform: translateY(-1px); }
+  a.btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  a.btn.primary:hover { background: #fff; }
+  .missing { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="brand">Vesper Lab</div>
+      <h1>Choose the shape of Vesper</h1>
+      <div class="sub">Three shapes for the home screen, plus the phone remote. Each one has Astra's concept picture and a screenshot of the real, live 3D page. Open a live demo to feel the motion.</div>
+    </div>
+    <div class="keys"><b>F</b> frame rate<br><b>L</b> replay the intro<br><b>Esc</b> close a project<br><b>Space</b> Vesper speaks (A)</div>
+  </header>
+
+  <section class="card pick">
+    <div class="head"><span class="letter">C</span><h2>The living machine</h2><span class="tag">your pick</span></div>
+    <p class="desc">A core of armour plates around a glowing heart. Each project is one sector of armour, and the light leaking through its seams shows its state. Click a project and its plates open like petals to show its agents inside.</p>
+    <div class="row">
+      <figure><img src="c-machine/concept.png" alt="" onerror="this.parentNode.classList.add('missing')"><figcaption>CONCEPT · ASTRA</figcaption></figure>
+      <figure><img src="shots/c-closed.png" alt="" onerror="this.parentNode.classList.add('missing')"><figcaption>LIVE RENDER · HOME</figcaption></figure>
+      <figure><img src="shots/c-open.png" alt="" onerror="this.parentNode.classList.add('missing')"><figcaption>LIVE RENDER · A PROJECT OPENED</figcaption></figure>
+    </div>
+    <div class="actions"><a class="btn primary" href="c-machine/index.html">Open live demo</a><a class="btn" href="c-machine/index.html?open=user-apis">Open with a project already opened</a></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><span class="letter">A</span><h2>Vesper as a figure of light</h2></div>
+    <p class="desc">An original being made of light: head and shoulders formed by fine particles. Your agents are lights in its chest. When one needs you, Vesper turns toward it and brings it forward.</p>
+    <div class="row">
+      <figure><img src="a-figure/concept.png" alt="" onerror="this.parentNode.classList.add('missing')"><figcaption>CONCEPT · ASTRA</figcaption></figure>
+      <figure><img src="shots/a.png" alt="" onerror="this.parentNode.classList.add('missing')"><figcaption>LIVE RENDER</figcaption></figure>
+    </div>
+    <div class="actions"><a class="btn primary" href="a-figure/index.html">Open live demo</a></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><span class="letter">B</span><h2>Every agent as a small figure</h2></div>
+    <p class="desc">Inside a project, every agent stands at its post. Working agents type at a panel of light, an agent that needs you raises its hand, and finished ones stand still on a ring.</p>
+    <div class="row">
+      <figure><img src="b-agents/concept.png" alt="" onerror="this.parentNode.classList.add('missing')"><figcaption>CONCEPT · ASTRA</figcaption></figure>
+      <figure><img src="shots/b.png" alt="" onerror="this.parentNode.classList.add('missing')"><figcaption>LIVE RENDER · AGENT-PLAYER</figcaption></figure>
+      <figure><img src="shots/b-review.png" alt="" onerror="this.parentNode.classList.add('missing')"><figcaption>LIVE RENDER · VIDEO-STUDIO</figcaption></figure>
+    </div>
+    <div class="actions"><a class="btn primary" href="b-agents/index.html">Open live demo</a></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><span class="letter">P</span><h2>Your agents from your phone</h2></div>
+    <p class="desc">The Mac stays on and does the work; the phone is a remote. It shows who needs you, lets you reply or approve, and sends risky permissions back to the Mac.</p>
+    <div class="row phone-row">
+      <figure><img src="shots/phone.png" alt="" onerror="this.parentNode.classList.add('missing')"><figcaption>LIVE RENDER · PHONE</figcaption></figure>
+      <figure><img src="shots/phone-reply.png" alt="" onerror="this.parentNode.classList.add('missing')"><figcaption>LIVE RENDER · REPLYING</figcaption></figure>
+    </div>
+    <div class="actions"><a class="btn primary" href="phone/index.html">Open phone demo</a></div>
+  </section>
+</div>
+</body>
+</html>
