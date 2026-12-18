@@ -1,7 +1,10 @@
 // Vesper Core engine: a few thousand particles of light that pour from one shape into the next.
-// Plain Canvas 2D and our own 3D math, no libraries. Every view is a "scene" (see shapes.js):
-// target points for the particles, wire lines that draw themselves in, flows of light along
-// paths, labels and callouts pinned to points in space, and hit regions for the pointer.
+// Our own 3D math and physics; drawing goes through WebGL2 (gl.js, three.js) on the GPU, or plain
+// Canvas 2D where WebGL2 is missing. Every view is a "scene" (see shapes.js): target points for
+// the particles, wire lines that draw themselves in, flows of light along paths, labels and
+// callouts pinned to points in space, and hit regions for the pointer.
+
+import { GLView, webgl2 } from './gl.js';
 
 export const TINT = Object.freeze({ SLATE: 0, WHITE: 1, TEAL: 2, AMBER: 3, DIM: 4, ROSE: 5 });
 export const RGB = [
@@ -17,6 +20,9 @@ const STYLES = RGB.map(([r, g, b]) => Array.from({ length: AQ + 1 }, (_, i) => `
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const fract = (v) => v - Math.floor(v);
 const CAM_KEYS = ['yaw', 'tilt', 'dist', 'x', 'y', 'z', 'shift', 'lift'];
+// Callout leader styles: [tint, alpha, Canvas 2D style].
+const LEAD_AMBER = [TINT.AMBER, 0.75, 'rgba(245,158,11,0.75)'];
+const LEAD_WHITE = [TINT.WHITE, 0.62, 'rgba(244,241,234,0.62)'];
 
 export function prepPath(pts) {
   const n = pts.length / 3;
@@ -31,7 +37,6 @@ export class Engine {
   constructor(canvas, layer, { count = 3600 } = {}) {
     this.canvas = canvas;
     this.layer = layer;
-    this.ctx = canvas.getContext('2d');
     const N = (this.N = count);
     const f = () => new Float32Array(N);
     Object.assign(this, { px: f(), py: f(), pz: f(), vx: f(), vy: f(), vz: f(), tx: f(), ty: f(), tz: f() });
@@ -88,19 +93,86 @@ export class Engine {
     this.onTelemetry = () => {};
     this.onFrame = null;
     this._lastTel = 0;
+    this._hlDirty = false;
+    this._initRenderer();
     this._bind();
     this.resize();
-    this._last = performance.now();
+    this._last = this._rafLast = this._drawnAt = performance.now();
+    // frame pacing: see _pace()
+    this._period = 1000 / 60;
+    this._gaps = new Float32Array(60);
+    this._gapsSorted = new Float32Array(60);
+    this._gapN = 0;
+    this._win = 0;
+    this._miss = 0;
+    this._bad = 0;
+    this._lock60 = false;
+    this._lockedAt = 0;
+    this._probeMs = 5000;
+    this._unlockedAt = -Infinity;
     this._loop = this._loop.bind(this);
-    requestAnimationFrame(this._loop);
+    this._flow2d = this._flow2d.bind(this);
+    this._poly2d = this._poly2d.bind(this);
+    this._ring2d = this._ring2d.bind(this);
+    this._raf = requestAnimationFrame(this._loop);
+  }
+
+  /** WebGL2 when the browser has it, else Canvas 2D. */
+  _initRenderer() {
+    this.gl = null;
+    this.ctx = null;
+    this.drawCanvas = this.canvas;
+    const context = webgl2(this.canvas);
+    if (context) {
+      try {
+        this.gl = new GLView(this.canvas, context, { count: this.N, rgb: RGB });
+        this.canvas.addEventListener('webglcontextlost', () => this._contextLost());
+        return;
+      } catch (err) {
+        console.warn('Vesper Core: WebGL is not usable here, drawing with Canvas 2D.', err);
+        this._canvas2d();
+        return;
+      }
+    }
+    this.ctx = this.drawCanvas.getContext('2d');
+  }
+
+  /** Canvas 2D once the stage canvas holds a WebGL context: draw on a plain canvas just under it,
+   *  and keep the stage on top for the pointer. */
+  _canvas2d() {
+    const c = document.createElement('canvas');
+    c.setAttribute('aria-hidden', 'true');
+    c.style.cssText = 'position:fixed;inset:0;display:block;pointer-events:none';
+    this.canvas.before(c);
+    this.drawCanvas = c;
+    this.ctx = c.getContext('2d');
+  }
+
+  /** The GPU dropped the WebGL context. three.js asks for it back and rebuilds its buffers when it
+   *  returns; if it has not returned in a few seconds, draw with Canvas 2D from then on. */
+  _contextLost() {
+    clearTimeout(this._lostTimer);
+    this._lostTimer = setTimeout(() => {
+      if (!this.gl || !this.gl.gl.isContextLost()) return;
+      console.warn('Vesper Core: the WebGL context did not come back, drawing with Canvas 2D.');
+      this.gl.dispose();
+      this.gl = null;
+      this._canvas2d();
+      this.resize();
+    }, 3000);
   }
 
   // ---- layout -------------------------------------------------------------------
   resize() {
     const dpr = (this.dpr = Math.min(2, window.devicePixelRatio || 1));
     const W = (this.W = window.innerWidth), H = (this.H = window.innerHeight);
-    this.canvas.width = Math.round(W * dpr);
-    this.canvas.height = Math.round(H * dpr);
+    if (this.gl) this.gl.resize(W, H, dpr);
+    else {
+      this.drawCanvas.width = Math.round(W * dpr);
+      this.drawCanvas.height = Math.round(H * dpr);
+      this.drawCanvas.style.width = W + 'px';
+      this.drawCanvas.style.height = H + 'px';
+    }
     this.canvas.style.width = W + 'px';
     this.canvas.style.height = H + 'px';
     for (const c of this.callouts) c.rect = null;
@@ -207,6 +279,10 @@ export class Engine {
     this.drift = scene.drift || 0;
     this.user.vyaw = this.user.vtilt = 0;
     this._userReset = !quiet;
+    if (this.gl) {
+      this._hlDirty = false;
+      this.gl.setScene(this);
+    }
   }
 
   _prepLine(L, i, base, t) {
@@ -228,7 +304,10 @@ export class Engine {
   }
 
   select(ids) {
-    this.selected = new Set(ids || []);
+    const next = new Set(ids || []);
+    if (next.size === this.selected.size && [...next].every((id) => this.selected.has(id))) return;
+    this.selected = next;
+    this._hlDirty = true;
   }
 
   // ---- labels -------------------------------------------------------------------
@@ -293,8 +372,9 @@ export class Engine {
     document.addEventListener('visibilitychange', () => {
       this.paused = document.hidden;
       if (!this.paused) {
-        this._last = performance.now();
-        requestAnimationFrame(this._loop);
+        this._last = this._rafLast = this._drawnAt = performance.now();
+        cancelAnimationFrame(this._raf);
+        this._raf = requestAnimationFrame(this._loop);
       }
     });
     c.addEventListener('pointermove', (e) => {
@@ -345,21 +425,76 @@ export class Engine {
   // ---- frame --------------------------------------------------------------------
   _loop(now) {
     if (this.paused) return;
+    this._raf = requestAnimationFrame(this._loop);
+    if (!this._pace(now)) return;
     const dt = clamp((now - this._last) / 1000, 0.001, 0.05);
     this._last = now;
     this.fps += (1 / dt - this.fps) * 0.05;
     this.t += dt;
     this._camera(dt);
     if (this.scene?.animate) this.scene.animate(this.t, this);
-    const steps = Math.ceil(dt / (1 / 120));
-    for (let s = 0; s < steps; s++) this._step(dt / steps);
+    // Physics in steps of at most ~1/120 s; a frame a hair late at 120 Hz still takes one step.
+    // With WebGL, draw first and step while the GPU process takes the frame (WebKit waits for it
+    // before it shows the frame); the particles drawn are then one step old, which does not show.
+    const steps = Math.max(1, Math.ceil(dt * 120 - 0.2));
+    if (!this.gl) for (let s = 0; s < steps; s++) this._step(dt / steps);
     this._render();
+    if (this.gl) for (let s = 0; s < steps; s++) this._step(dt / steps);
     if (this.onFrame) this.onFrame(this.t);
     if (now - this._lastTel > 250) {
       this._lastTel = now;
       this.onTelemetry({ yaw: (this.B.yaw * 180) / Math.PI, tilt: (this.B.tilt * 180) / Math.PI, particles: this.N, fps: this.fps });
     }
-    requestAnimationFrame(this._loop);
+  }
+
+  /** Frame pacing. Draw on every display frame while they arrive on time. On a fast display where
+   *  frames keep missing (one in ten, two seconds running), draw on every other one instead: a
+   *  steady half rate looks smoother than a ragged full one. Every few seconds, try the full rate
+   *  again; one bad second then is enough to go back. */
+  _pace(now) {
+    const gap = now - this._rafLast;
+    this._rafLast = now;
+    const gaps = this._gaps;
+    gaps[this._gapN++ % gaps.length] = gap;
+    if (this._gapN % gaps.length === 0) {
+      // the display's frame period: a low percentile of recent callback gaps
+      const s = this._gapsSorted;
+      s.set(gaps);
+      s.sort();
+      const p = s[Math.floor(s.length * 0.2)];
+      if (p > 3 && p < 40) this._period = p;
+    }
+    const P = this._period;
+    if (!this._lock60) {
+      if (P < 12) {
+        this._win++;
+        if (gap > 1.5 * P) this._miss++;
+        if (this._win >= 120) {
+          this._bad = this._miss >= 12 ? this._bad + 1 : 0;
+          if (this._bad >= 2) {
+            // a quick relapse after a try at the full rate waits longer before the next try
+            this._probeMs = now - this._unlockedAt < 3000 ? Math.min(60000, this._probeMs * 2) : 5000;
+            this._lock60 = true;
+            this._lockedAt = now;
+            this._bad = 0;
+          }
+          this._win = this._miss = 0;
+        }
+      }
+      this._drawnAt = now;
+      return true;
+    }
+    if (P >= 12 || now - this._lockedAt > this._probeMs) {
+      this._lock60 = false;
+      this._unlockedAt = now;
+      this._win = this._miss = 0;
+      this._bad = 1;
+      this._drawnAt = now;
+      return true;
+    }
+    if (now - this._drawnAt < 1.5 * P) return false;
+    this._drawnAt = now;
+    return true;
   }
 
   _camera(dt) {
@@ -487,21 +622,28 @@ export class Engine {
 
   // ---- drawing ------------------------------------------------------------------
   _render() {
+    this._basis();
+    if (this.mouse.moved) this._hitTest();
+    if (this.gl) this.gl.frame(this);
+    else this._render2d();
+    this._placeLabels();
+  }
+
+  /** Canvas 2D: the fallback where WebGL2 is missing. gl.js draws the same picture on the GPU. */
+  _render2d() {
     const ctx = this.ctx, dpr = this.dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, this.W, this.H);
-    this._basis();
-    if (this.mouse.moved) this._hitTest();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.globalCompositeOperation = 'source-over';
     this._drawLines();
     ctx.globalCompositeOperation = 'lighter';
     this._drawParticles();
-    this._drawFlows();
+    this._flows(this._flow2d);
     ctx.globalCompositeOperation = 'source-over';
-    this._drawLeaders();
-    this._placeLabels();
+    ctx.lineWidth = 0.9;
+    this._leaders(this._poly2d, this._ring2d);
   }
 
   _depthFade(d) {
@@ -528,7 +670,7 @@ export class Engine {
       const fade = 1 - (t - L.fadeFrom) / 0.35;
       if (fade > 0) add(L, fade);
     }
-    this.fading = this.fading.filter((L) => t - L.fadeFrom < 0.35);
+    if (this.fading.length && this.fading.every((L) => t - L.fadeFrom >= 0.35)) this.fading.length = 0;
     for (const L of this.lines) add(L, 1);
     for (const g of groups.values()) {
       ctx.beginPath();
@@ -594,6 +736,7 @@ export class Engine {
     }
   }
 
+  /** Screen point at fraction r along a path, in a shared scratch array, or null if behind the camera. */
   _pointAt(L, r) {
     const pts = L.pts, cum = L.cum, s = r * L.total, n = pts.length / 3;
     for (let i = 0; i < n - 1; i++) {
@@ -601,14 +744,17 @@ export class Engine {
         const u = clamp((s - cum[i]) / (cum[i + 1] - cum[i] || 1e-6), 0, 1);
         const p = this.project(pts[3 * i] + (pts[3 * i + 3] - pts[3 * i]) * u, pts[3 * i + 1] + (pts[3 * i + 4] - pts[3 * i + 1]) * u,
           pts[3 * i + 2] + (pts[3 * i + 5] - pts[3 * i + 2]) * u);
-        return p[2] > 0.05 ? [p[0], p[1]] : null;
+        return p[2] > 0.05 ? p : null;
       }
     }
     return null;
   }
 
-  _drawParticles() {
-    const ctx = this.ctx, N = this.N, B = this.B;
+  /** Each particle's streak on screen (sx0, sy0 to sx1, sy1, CSS px), sorted into style buckets of
+   *  colour, alpha step and size: `order` lists the visible particles bucket by bucket, bucket b
+   *  from starts[b], counts[b] of them. Returns starts. Both renderers draw from this. */
+  _projectParticles() {
+    const N = this.N, B = this.B;
     const { px, py, pz, vx, vy, vz, al, tint, big, bucket, order, counts, sx0, sy0, sx1, sy1 } = this;
     const streak = 0.034, maxLen = 46;
     const W = this.W, H = this.H;
@@ -643,7 +789,7 @@ export class Engine {
       bucket[i] = b;
       counts[b]++;
     }
-    // counting sort into buckets, then one stroke per bucket
+    // counting sort into buckets (Canvas 2D strokes each bucket as one path)
     let acc = 0;
     const starts = this._starts || (this._starts = new Uint32Array(counts.length));
     for (let b = 0; b < counts.length; b++) { starts[b] = acc; acc += counts[b]; }
@@ -653,7 +799,13 @@ export class Engine {
       const b = bucket[i];
       if (b !== NONE) order[fill[b]++] = i;
     }
-    for (let b = 0; b < NONE; b++) {
+    return starts;
+  }
+
+  _drawParticles() {
+    const ctx = this.ctx, { order, counts, sx0, sy0, sx1, sy1 } = this;
+    const starts = this._projectParticles();
+    for (let b = 0; b < counts.length - 1; b++) {
       const c = counts[b];
       if (!c) continue;
       const bigOne = b & 1, q = (b >> 1) % (AQ + 1), ti = Math.floor((b >> 1) / (AQ + 1));
@@ -670,47 +822,56 @@ export class Engine {
     }
   }
 
-  _drawFlows() {
-    const ctx = this.ctx, t = this.t;
-    const draw = (F, u) => {
-      const a = clamp(u - F.len, 0, 1), b = clamp(u, 0, 1);
-      if (b <= a) return;
-      ctx.beginPath();
-      this._trace(F, a, b);
-      ctx.strokeStyle = STYLES[F.tint][Math.round(AQ * (F.alpha ?? 0.85))];
-      ctx.lineWidth = F.width ?? 1.6;
-      ctx.stroke();
-      if (u <= 1) {
-        const p = this._pointAt(F, b);
-        if (p) {
-          ctx.fillStyle = STYLES[TINT.WHITE][AQ];
-          ctx.fillRect(p[0] - 1.3, p[1] - 1.3, 2.6, 2.6);
-        }
-      }
-    };
+  /** Calls draw(F, u, len) for each flow (and each pulse) of light along a path that shows now:
+   *  the stretch [u - len, u] of the path, with its front at u. */
+  _flows(draw) {
+    const t = this.t;
     if (!this.reduced) {
       for (const F of this.flows) {
         if (t < F.start) continue;
-        const period = F.period ?? 2.4, dur = F.dur ?? 1.4, phase = F.phase ?? 0;
+        const period = F.period ?? 2.4, dur = F.dur ?? 1.4, phase = F.phase ?? 0, len = F.len ?? 0.2;
         const local = t - F.start - phase;
         if (local < 0) continue;
         const m = Math.floor(local / period);
         for (let j = Math.max(0, m - 1); j <= m; j++) {
           const u = (local - j * period) / dur;
-          if (u >= 0 && u <= 1 + (F.len ?? 0.2)) draw({ len: 0.2, ...F }, u);
+          if (u >= 0 && u <= 1 + len) draw(F, u, len);
         }
       }
     }
-    this.pulses = this.pulses.filter((P) => t - P.start < P.dur * (1 + P.len) + 0.1);
-    for (const P of this.pulses) {
+    const pulses = this.pulses;
+    let k = 0;
+    for (const P of pulses) if (t - P.start < P.dur * (1 + P.len) + 0.1) pulses[k++] = P;
+    pulses.length = k;
+    for (const P of pulses) {
       if (t < P.start) continue;
-      draw(P, (t - P.start) / P.dur);
+      draw(P, (t - P.start) / P.dur, P.len);
     }
   }
 
-  _drawLeaders() {
-    const ctx = this.ctx, t = this.t;
-    ctx.lineWidth = 0.9;
+  _flow2d(F, u, len) {
+    const ctx = this.ctx;
+    const a = clamp(u - len, 0, 1), b = clamp(u, 0, 1);
+    if (b <= a) return;
+    ctx.beginPath();
+    this._trace(F, a, b);
+    ctx.strokeStyle = STYLES[F.tint][Math.round(AQ * (F.alpha ?? 0.85))];
+    ctx.lineWidth = F.width ?? 1.6;
+    ctx.stroke();
+    if (u <= 1) {
+      const p = this._pointAt(F, b);
+      if (p) {
+        ctx.fillStyle = STYLES[TINT.WHITE][AQ];
+        ctx.fillRect(p[0] - 1.3, p[1] - 1.3, 2.6, 2.6);
+      }
+    }
+  }
+
+  /** Callout leaders (and the ring at each callout's anchor) and rail leaders, in CSS px: calls
+   *  poly(pts, n, tint, alpha, css) with n points in pts, and ring(x, y, tint, alpha, css).
+   *  Also shows each callout as its time comes. */
+  _leaders(poly, ring) {
+    const t = this.t, pts = this._lpts || (this._lpts = new Float64Array(8));
     for (const C of this.callouts) {
       if (t < C.start) continue;
       if (!C.shown) { C.el.classList.add('on'); C.shown = true; }
@@ -721,22 +882,19 @@ export class Engine {
       const left = C.corner.endsWith('l');
       const ax = left ? C.rect.right + 10 : C.rect.left - 10, ay = C.rect.top + 14;
       const ex = ax + (left ? 34 : -34);
-      ctx.strokeStyle = C.tint === TINT.AMBER ? 'rgba(245,158,11,0.75)' : 'rgba(244,241,234,0.62)';
-      ctx.beginPath();
-      ctx.moveTo(ax, ay);
-      const mx = ex + (p[0] - ex) * r, my = ay + (p[1] - ay) * r;
-      ctx.lineTo(ex, ay);
-      ctx.lineTo(mx, my);
-      ctx.stroke();
-      if (r >= 1) {
-        ctx.beginPath();
-        ctx.arc(p[0], p[1], 3.6, 0, Math.PI * 2);
-        ctx.stroke();
-      }
+      const st = C.tint === TINT.AMBER ? LEAD_AMBER : LEAD_WHITE;
+      pts[0] = ax; pts[1] = ay;
+      pts[2] = ex; pts[3] = ay;
+      pts[4] = ex + (p[0] - ex) * r; pts[5] = ay + (p[1] - ay) * r;
+      const px = p[0], py = p[1];
+      poly(pts, 3, st[0], st[1], st[2]);
+      if (r >= 1) ring(px, py, st[0], st[1], st[2]);
     }
     for (const L of this.leaders) {
       if (t < L.start) continue;
-      const el = typeof L.el === 'string' ? document.querySelector(L.el) : L.el;
+      // The panel row this leader points at; looked up again only when the panel is redrawn.
+      let el = L._el;
+      if (!el || !el.isConnected) el = L._el = typeof L.el === 'string' ? document.querySelector(L.el) : L.el;
       if (!el || !el.isConnected) continue;
       const rect = el.getBoundingClientRect();
       if (!rect.width) continue;
@@ -744,17 +902,31 @@ export class Engine {
       if (p[2] <= 0.05) continue;
       const r = clamp((t - L.start) / 0.7, 0, 1);
       const ex = rect.left - 10, ey = rect.top + rect.height / 2;
-      const ox = p[0] + 18;
-      ctx.strokeStyle = STYLES[L.tint ?? TINT.WHITE][Math.round(AQ * (L.alpha ?? 0.5))];
-      ctx.beginPath();
-      ctx.moveTo(p[0], p[1]);
-      ctx.lineTo(ox, p[1]);
-      const kx = ex - 22;
-      const tx = ox + (kx - ox) * r, ty = p[1] + (ey - p[1]) * r;
-      ctx.lineTo(tx, ty);
-      if (r >= 1) ctx.lineTo(ex, ey);
-      ctx.stroke();
+      const ox = p[0] + 18, kx = ex - 22;
+      const tint = L.tint ?? TINT.WHITE, q = Math.round(AQ * (L.alpha ?? 0.5));
+      pts[0] = p[0]; pts[1] = p[1];
+      pts[2] = ox; pts[3] = p[1];
+      pts[4] = ox + (kx - ox) * r; pts[5] = p[1] + (ey - p[1]) * r;
+      pts[6] = ex; pts[7] = ey;
+      poly(pts, r >= 1 ? 4 : 3, tint, q / AQ, STYLES[tint][q]);
     }
+  }
+
+  _poly2d(pts, n, tint, alpha, css) {
+    const ctx = this.ctx;
+    ctx.strokeStyle = css;
+    ctx.beginPath();
+    ctx.moveTo(pts[0], pts[1]);
+    for (let k = 1; k < n; k++) ctx.lineTo(pts[2 * k], pts[2 * k + 1]);
+    ctx.stroke();
+  }
+
+  _ring2d(x, y, tint, alpha, css) {
+    const ctx = this.ctx;
+    ctx.strokeStyle = css;
+    ctx.beginPath();
+    ctx.arc(x, y, 3.6, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   _placeCallout(C) {
@@ -868,6 +1040,7 @@ export class Engine {
     if ((best?.id || null) !== (this.hover?.id || null)) {
       if (this.hover?.range) this.hl.fill(0, this.hover.range[0], this.hover.range[0] + this.hover.range[1]);
       this.hover = best;
+      this._hlDirty = true;
       if (best?.range) this.hl.fill(1, best.range[0], best.range[0] + best.range[1]);
       this.canvas.style.cursor = best ? 'pointer' : 'grab';
       this.onHover(best);
