@@ -98,6 +98,7 @@ final class Overlay: NSObject {
         relay.open = { [weak self] in self?.onOpen($0) }
         relay.close = { [weak self] in self?.onClose() }
         relay.fold = { [weak work] in work?.fold($0) }
+        relay.dismiss = { [weak work] in work?.dismiss($0) }
         relay.stop = { [weak self] in self?.onStop() }
         relay.decide = { [weak self] in self?.onStage($0) }
         relay.hitRegion = { [weak self] id, frame in

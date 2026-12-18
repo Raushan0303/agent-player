@@ -14,6 +14,7 @@ final class CardRelay {
     var open: (String) -> Void = { _ in }
     var close: () -> Void = {}
     var fold: (String) -> Void = { _ in }
+    var dismiss: (String) -> Void = { _ in }
     var decide: (StageAction) -> Void = { _ in }
     var stop: () -> Void = {}
     var hitRegion: (String, CGRect?) -> Void = { _, _ in }

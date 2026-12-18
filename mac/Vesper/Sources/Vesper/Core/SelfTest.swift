@@ -1223,6 +1223,21 @@ enum SelfTest {
         check(work.openWork(matching: "user apis") && work.openID == "need:n",
               "a waiting need outranks a cooking ask on the same project")
         work.fold("need:n")
+        work.dismiss("need:n")
+        work.waiting("n", project: "user-apis")
+        work.present(nil)
+        check(work.item("need:n") == nil, "a hidden waiting chip stays away while the session keeps waiting")
+        work.reconcile(["n": session])
+        work.waiting("n", project: "user-apis")
+        check(work.item("need:n") == nil, "a still-waiting session doesn't bring back its hidden chip")
+        work.reconcile([:])
+        work.waiting("n", project: "user-apis")
+        check(work.item("need:n")?.phase == .needsYou, "the next time the session needs you, its chip returns")
+        if let cooking = work.items.first(where: { $0.phase == .cooking })?.id {
+            work.dismiss(cooking)
+            check(work.item(cooking) != nil, "work still cooking can't be hidden, so its answer isn't lost")
+        } else { check(false, "cooking fixture") }
+        work.fold("need:n")
         work.reconcile([:])
         check(work.item("need:n")?.phase == .done, "a resolved or removed session releases its waiting chip")
         work.review("a", project: "agent-player")

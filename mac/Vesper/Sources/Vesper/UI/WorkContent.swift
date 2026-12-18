@@ -51,6 +51,9 @@ struct WorkMark: View {
 struct WorkLabel: View {
     let item: WorkItem
     let relay: CardRelay
+    @State private var hovering = false
+    private var hideable: Bool { item.kind == .need || item.terminal }
+    private var showsHide: Bool { hovering && hideable }
 
     var body: some View {
         Button { relay.open(item.id) } label: {
@@ -66,6 +69,7 @@ struct WorkLabel: View {
                     .font(.system(size: 12, weight: .medium)).monospacedDigit()
                     .foregroundStyle(item.phase == .needsYou ? .primary : .secondary)
                     .layoutPriority(1)
+                    .opacity(showsHide ? 0 : 1)
             }
             .lineLimit(1)
             .padding(.leading, 8).padding(.trailing, 16)
@@ -74,7 +78,27 @@ struct WorkLabel: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .trailing) {
+            if showsHide {
+                Button { relay.dismiss(item.id) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .bold)).foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Ink.fill, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 8)
+                .help("Hide until it needs you again")
+                .transition(.opacity)
+            }
+        }
+        .onHover { inside in withAnimation(.easeOut(duration: 0.14)) { hovering = inside } }
+        .contextMenu {
+            if hideable { Button("Hide") { relay.dismiss(item.id) } }
+        }
         .accessibilityLabel("\(item.role), \(item.project), \(item.status)")
+        .accessibilityAction(named: "Hide") { if hideable { relay.dismiss(item.id) } }
         .help("Look inside " + item.project)
     }
 }
