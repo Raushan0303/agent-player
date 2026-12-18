@@ -513,11 +513,17 @@ export class Engine {
     const gaps = this._gaps;
     gaps[this._gapN++ % gaps.length] = gap;
     if (this._gapN % gaps.length === 0) {
-      // the display's frame period: a low percentile of recent callback gaps
+      // The display's frame period. Callback times jitter by a millisecond or two and WebKit rounds
+      // them to whole milliseconds, so a low percentile alone reads short (7 ms on a 120 Hz display,
+      // which then counts ordinary 11-12 ms gaps as missed frames). Missed frames only make gaps
+      // longer: the mean of the gaps under 1.5 times that low percentile is the period.
       const s = this._gapsSorted;
       s.set(gaps);
       s.sort();
-      const p = s[Math.floor(s.length * 0.2)];
+      const low = s[Math.floor(s.length * 0.2)];
+      let sum = 0, k = 0;
+      for (let i = 0; i < s.length && s[i] < 1.5 * low; i++) { sum += s[i]; k++; }
+      const p = k ? sum / k : low;
       if (p > 3 && p < 40) this._period = p;
     }
     const P = this._period;
