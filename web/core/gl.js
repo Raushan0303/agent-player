@@ -267,14 +267,15 @@ function quadGeometry() {
   return g;
 }
 
-/** A growable run of capsule instances drawn with one instanced draw call. */
+/** A growable run of capsule instances drawn with one instanced draw call. Room for a typical
+ *  scene is made up front, so a view switch only rewrites the instances it uses. */
 class Batch {
-  constructor(mat, usage) {
+  constructor(mat, usage, cap = 256) {
     this.usage = usage;
     this.n = 0;
     this.cap = 0;
     this.dashed = []; // dashed polylines: [line, first instance, segments], for the per-frame dash positions
-    this.mesh = new Mesh(this._geometry(256), mat);
+    this.mesh = new Mesh(this._geometry(cap), mat);
     this.mesh.frustumCulled = false;
     this.mesh.matrixAutoUpdate = false;
     this.mesh.visible = false;
@@ -370,16 +371,17 @@ export class GLView {
     const flat = material(U, CAPSULE_VS, CAPSULE_FS, { depth: false });
     // Draw order is Canvas 2D's: lines (the last scene's fading first), heads of lines still drawing,
     // particles, flows and pulses, then leaders.
-    this.fadeLines = new Batch(over, StaticDrawUsage);
-    this.lines = new Batch(over, StaticDrawUsage);
-    this.heads = new Batch(flat, DynamicDrawUsage);
-    this.flows = new Batch(add, DynamicDrawUsage);
-    this.leaders = new Batch(over, DynamicDrawUsage);
+    this.fadeLines = new Batch(over, StaticDrawUsage, 8192);
+    this.lines = new Batch(over, StaticDrawUsage, 8192);
+    this.heads = new Batch(flat, DynamicDrawUsage, 512);
+    this.flows = new Batch(add, DynamicDrawUsage, 2048);
+    this.leaders = new Batch(over, DynamicDrawUsage, 256);
     this._particles(count, U, rgb);
     for (const b of [this.fadeLines, this.lines, this.heads]) scene.add(b.mesh);
     scene.add(this.pMesh);
     for (const b of [this.flows, this.leaders]) scene.add(b.mesh);
     this.base = 0;
+    this._dirty = false;
     this.fadeEnd = -Infinity;
     this.drawEnd = -Infinity;
     this.layer = DYN;
@@ -456,9 +458,9 @@ export class GLView {
   }
 
   // ---- per scene ----------------------------------------------------------------------
-  /** A new scene: its line buffers. */
+  /** A new scene: its line buffers are built on the next frame. */
   setScene(e) {
-    this.buildLines(e);
+    this._dirty = true;
   }
 
   /** Static segment buffers for the scene's lines and the last scene's lines still fading out.
@@ -548,11 +550,11 @@ export class GLView {
     U.uRot.value.set(B.cy, B.sy, B.ct, B.st);
     U.uLook.value.set(B.lx, B.ly, B.lz, B.dist);
     U.uView.value.set(B.cx, B.cyS, B.scale, 0);
-    U.uTime.value.set(t - this.base, e.reduced ? 1 : 0, 0, 0);
-    if (e._hlDirty) {
-      e._hlDirty = false;
+    if (this._dirty || e._hlDirty) {
+      this._dirty = e._hlDirty = false;
       this.buildLines(e);
     }
+    U.uTime.value.set(t - this.base, e.reduced ? 1 : 0, 0, 0);
     if (this.fadeLines.n && t >= this.fadeEnd) {
       e.fading.length = 0;
       this.fadeLines.n = 0;

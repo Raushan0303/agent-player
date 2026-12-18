@@ -23,6 +23,8 @@ const CAM_KEYS = ['yaw', 'tilt', 'dist', 'x', 'y', 'z', 'shift', 'lift'];
 // Callout leader styles: [tint, alpha, Canvas 2D style].
 const LEAD_AMBER = [TINT.AMBER, 0.75, 'rgba(245,158,11,0.75)'];
 const LEAD_WHITE = [TINT.WHITE, 0.62, 'rgba(244,241,234,0.62)'];
+// Drawing resolution per quality step, as a share of the display's (see Engine._quality).
+const QUALITY = [1, 0.75, 0.5];
 
 export function prepPath(pts) {
   const n = pts.length / 3;
@@ -94,6 +96,16 @@ export class Engine {
     this.onFrame = null;
     this._lastTel = 0;
     this._hlDirty = false;
+    // quality: 0 draws at the display's resolution; 1 and 2 at three quarters and half of it, while
+    // the Mac is too busy to take full frames in time (see _quality)
+    this.quality = 0;
+    this._qWait = 8;
+    this._qUpAt = -Infinity;
+    this._qHold = 0;
+    this._qFrom = 0;
+    this._qSum = 0;
+    this._qN = 12;
+    this._calmUntil = 0;
     this._initRenderer();
     this._bind();
     this.resize();
@@ -105,11 +117,17 @@ export class Engine {
     this._gapN = 0;
     this._win = 0;
     this._miss = 0;
-    this._bad = 0;
+    // the share of display frames missed in each of the last eight windows (two seconds at 120 Hz)
+    this._recent = new Float32Array(8);
+    this._recentN = 0;
     this._lock60 = false;
     this._lockedAt = 0;
-    this._probeMs = 5000;
+    this._probeMs = 4000;
     this._unlockedAt = -Infinity;
+    // the frame-rate readout: times of the frames drawn in the last second (see _count())
+    this._ft = new Float64Array(512);
+    this._ftHead = 0;
+    this._ftTail = 0;
     this._loop = this._loop.bind(this);
     this._flow2d = this._flow2d.bind(this);
     this._poly2d = this._poly2d.bind(this);
@@ -127,6 +145,8 @@ export class Engine {
       try {
         this.gl = new GLView(this.canvas, context, { count: this.N, rgb: RGB });
         this.canvas.addEventListener('webglcontextlost', () => this._contextLost());
+        // the first frames after the context returns rebuild shaders and buffers: not judged
+        this.canvas.addEventListener('webglcontextrestored', () => this._calm(1500));
         return;
       } catch (err) {
         console.warn('Vesper Core: WebGL is not usable here, drawing with Canvas 2D.', err);
@@ -151,6 +171,7 @@ export class Engine {
   /** The GPU dropped the WebGL context. three.js asks for it back and rebuilds its buffers when it
    *  returns; if it has not returned in a few seconds, draw with Canvas 2D from then on. */
   _contextLost() {
+    this._calm(4000);
     clearTimeout(this._lostTimer);
     this._lostTimer = setTimeout(() => {
       if (!this.gl || !this.gl.gl.isContextLost()) return;
@@ -164,18 +185,37 @@ export class Engine {
 
   // ---- layout -------------------------------------------------------------------
   resize() {
-    const dpr = (this.dpr = Math.min(2, window.devicePixelRatio || 1));
-    const W = (this.W = window.innerWidth), H = (this.H = window.innerHeight);
-    if (this.gl) this.gl.resize(W, H, dpr);
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.W = window.innerWidth;
+    this.H = window.innerHeight;
+    this._size();
+    this.canvas.style.width = this.W + 'px';
+    this.canvas.style.height = this.H + 'px';
+    for (const c of this.callouts) c.rect = null;
+    this._calm(600);
+  }
+
+  /** The drawing buffer: the display's pixels, or fewer while the Mac is too busy (see _quality). */
+  _size() {
+    const W = this.W, H = this.H;
+    const d = (this.ddpr = this._density(this.quality));
+    if (this.gl) this.gl.resize(W, H, d);
     else {
-      this.drawCanvas.width = Math.round(W * dpr);
-      this.drawCanvas.height = Math.round(H * dpr);
+      this.drawCanvas.width = Math.round(W * d);
+      this.drawCanvas.height = Math.round(H * d);
       this.drawCanvas.style.width = W + 'px';
       this.drawCanvas.style.height = H + 'px';
     }
-    this.canvas.style.width = W + 'px';
-    this.canvas.style.height = H + 'px';
-    for (const c of this.callouts) c.rect = null;
+  }
+
+  /** Drawing-buffer pixels per CSS pixel at quality q: never under one. */
+  _density(q) {
+    return Math.max(Math.min(1, this.dpr), this.dpr * QUALITY[q]);
+  }
+
+  /** Whether a lower quality would still draw fewer pixels (on a 1x display none does). */
+  _canLower() {
+    return this.quality < QUALITY.length - 1 && this._density(this.quality + 1) < this.ddpr;
   }
 
   // ---- scenes -------------------------------------------------------------------
@@ -186,6 +226,7 @@ export class Engine {
     const launch = mode === 'launch';
     const reduced = this.reduced;
     this.scene = scene;
+    this._calm(quiet ? 300 : 800);
     this.t0 = t;
     const lineDelay = quiet ? 0 : launch ? 1.25 : 0.7;
     const previous = this.lines;
@@ -279,10 +320,9 @@ export class Engine {
     this.drift = scene.drift || 0;
     this.user.vyaw = this.user.vtilt = 0;
     this._userReset = !quiet;
-    if (this.gl) {
-      this._hlDirty = false;
-      this.gl.setScene(this);
-    }
+    // WebGL builds the scene's line buffers on the next frame, once, together with any change of
+    // selection made in the same task (a view switch selects right after it shows).
+    if (this.gl) this.gl.setScene(this);
   }
 
   _prepLine(L, i, base, t) {
@@ -325,7 +365,7 @@ export class Engine {
       if (kept) {
         spare.delete(key);
         return { ...L, cls: L.cls || '', el: kept.el, start: kept.start, shown: kept.shown, x0: kept.x0, y0: kept.y0, r0: kept.r0,
-                 lift: kept.lift, w: kept.w, h: kept.h };
+                 lift: kept.lift, s0: kept.s0, w: kept.w, h: kept.h };
       }
       const el = document.createElement('div');
       el.className = 'lbl ' + (L.cls || '');
@@ -373,6 +413,8 @@ export class Engine {
       this.paused = document.hidden;
       if (!this.paused) {
         this._last = this._rafLast = this._drawnAt = performance.now();
+        this._ftTail = this._ftHead;
+        this._calm(600);
         cancelAnimationFrame(this._raf);
         this._raf = requestAnimationFrame(this._loop);
       }
@@ -429,7 +471,7 @@ export class Engine {
     if (!this._pace(now)) return;
     const dt = clamp((now - this._last) / 1000, 0.001, 0.05);
     this._last = now;
-    this.fps += (1 / dt - this.fps) * 0.05;
+    this.fps = this._count(now);
     this.t += dt;
     this._camera(dt);
     if (this.scene?.animate) this.scene.animate(this.t, this);
@@ -443,14 +485,28 @@ export class Engine {
     if (this.onFrame) this.onFrame(this.t);
     if (now - this._lastTel > 250) {
       this._lastTel = now;
-      this.onTelemetry({ yaw: (this.B.yaw * 180) / Math.PI, tilt: (this.B.tilt * 180) / Math.PI, particles: this.N, fps: this.fps });
+      // quality: 0 full resolution, 1 three quarters, 2 half; halfRate: drawing every other frame
+      this.onTelemetry({ yaw: (this.B.yaw * 180) / Math.PI, tilt: (this.B.tilt * 180) / Math.PI, particles: this.N, fps: this.fps,
+                         quality: this.quality, halfRate: this._lock60 });
     }
   }
 
-  /** Frame pacing. Draw on every display frame while they arrive on time. On a fast display where
-   *  frames keep missing (one in ten, two seconds running), draw on every other one instead: a
-   *  steady half rate looks smoother than a ragged full one. Every few seconds, try the full rate
-   *  again; one bad second then is enough to go back. */
+  /** Frames drawn per second, over the last second: what the F readout shows. */
+  _count(now) {
+    const ft = this._ft, n = ft.length;
+    ft[this._ftHead++ % n] = now;
+    if (this._ftHead - this._ftTail > n) this._ftTail = this._ftHead - n;
+    while (this._ftHead - this._ftTail > 2 && ft[this._ftTail % n] <= now - 1000) this._ftTail++;
+    const frames = this._ftHead - this._ftTail - 1, span = now - ft[this._ftTail % n];
+    return frames > 0 && span > 0 ? (frames * 1000) / span : this.fps;
+  }
+
+  /** Frame pacing: draw on every display frame. A frame that comes late (the Mac is busy) is just
+   *  one frame shown a little longer, and the next one catches up in time. Frames that keep missing
+   *  lower the drawing resolution first (see _quality). Only on a fast display, and only when even
+   *  the lowest resolution misses more than two frames in five over two seconds, does it draw on
+   *  every other display frame (a steady half rate then looks smoother than a ragged one); it tries
+   *  the full rate again a few seconds later. */
   _pace(now) {
     const gap = now - this._rafLast;
     this._rafLast = now;
@@ -465,36 +521,100 @@ export class Engine {
       if (p > 3 && p < 40) this._period = p;
     }
     const P = this._period;
-    if (!this._lock60) {
-      if (P < 12) {
-        this._win++;
-        if (gap > 1.5 * P) this._miss++;
-        if (this._win >= 120) {
-          this._bad = this._miss >= 12 ? this._bad + 1 : 0;
-          if (this._bad >= 2) {
-            // a quick relapse after a try at the full rate waits longer before the next try
-            this._probeMs = now - this._unlockedAt < 3000 ? Math.min(60000, this._probeMs * 2) : 5000;
-            this._lock60 = true;
-            this._lockedAt = now;
-            this._bad = 0;
-          }
-          this._win = this._miss = 0;
-        }
-      }
-      this._drawnAt = now;
-      return true;
+    if (this._lock60) {
+      if (P >= 12 || now - this._lockedAt > this._probeMs) {
+        this._lock60 = false;
+        this._unlockedAt = now;
+        this._win = this._miss = this._recentN = 0;
+      } else if (now - this._drawnAt < 1.5 * P) return false;
     }
-    if (P >= 12 || now - this._lockedAt > this._probeMs) {
-      this._lock60 = false;
-      this._unlockedAt = now;
-      this._win = this._miss = 0;
-      this._bad = 1;
-      this._drawnAt = now;
-      return true;
-    }
-    if (now - this._drawnAt < 1.5 * P) return false;
+    this._judge(now, P);
     this._drawnAt = now;
     return true;
+  }
+
+  /** Counts the display frames missed since the last drawn frame, and every 30 display frames
+   *  judges the share missed (see _pace). A single long stall counts as a few frames, not dozens. */
+  _judge(now, P) {
+    const frames = Math.min(6, Math.max(1, Math.round((now - this._drawnAt) / P)));
+    this._win += frames;
+    this._miss += Math.max(0, frames - (this._lock60 ? 2 : 1));
+    if (this._win < 30) return;
+    const missed = this._miss / this._win;
+    this._win = this._miss = 0;
+    // the frames right after a scene change or a resize carry one-off work: not judged
+    if (this._lock60 || now < this._calmUntil) return;
+    const R = this._recent;
+    R[this._recentN++ % R.length] = missed;
+    if (this._quality(now)) return; // a new resolution starts the record afresh
+    // half rate: a fast display, the lowest resolution (or one that did not help), two bad seconds
+    if (P >= 12 || this._recentN < R.length || (this._canLower() && now >= this._qHold)) return;
+    if (this._missed(R.length) <= 0.4) return;
+    // a quick relapse after a try at the full rate waits longer before the next try
+    this._probeMs = now - this._unlockedAt < 3000 ? Math.min(30000, this._probeMs * 2) : 4000;
+    this._lock60 = true;
+    this._lockedAt = now;
+    this._recentN = 0;
+  }
+
+  /** The mean share of display frames missed over the last k windows (see _judge). */
+  _missed(k) {
+    const R = this._recent, n = Math.min(k, this._recentN, R.length);
+    let sum = 0;
+    for (let i = 1; i <= n; i++) sum += R[(this._recentN - i) % R.length];
+    return n ? sum / n : 0;
+  }
+
+  /** Drawing resolution. When another app keeps the GPU busy (a video render, say), what a WebGL
+   *  frame costs grows with the canvas size, and a smaller drawing buffer is what keeps the frames
+   *  coming. A second of steady misses (more than one display frame in twelve, spread over at least
+   *  three of its four windows: one stall is not enough) steps the resolution down; two clean
+   *  seconds (fewer than one frame in thirty missed) step it back up, and a relapse within ten
+   *  seconds of a step up doubles that wait (up to 30 s). A step down that did not cut the misses
+   *  (the GPU was not what was short) is undone, and none is tried again for 30 s. Returns whether
+   *  the resolution changed. */
+  _quality(now) {
+    const R = this._recent, n = this._recentN;
+    if (this._qN < 12) {
+      // the last step down, judged over its first twelve windows
+      this._qSum += R[(n - 1) % R.length];
+      if (++this._qN === 12 && this._qSum / 12 > 0.7 * this._qFrom) {
+        this._qHold = now + 30000;
+        return this._setQuality(this.quality - 1);
+      }
+    }
+    if (n >= 4 && this._canLower() && now >= this._qHold) {
+      let spread = 0;
+      for (let i = 1; i <= 4; i++) if (R[(n - i) % R.length] > 0.04) spread++;
+      const m = this._missed(4);
+      if (m > 0.08 && spread >= 3) {
+        if (now - this._qUpAt < 10000) this._qWait = Math.min(120, this._qWait * 2);
+        this._qFrom = m;
+        this._qSum = this._qN = 0;
+        return this._setQuality(this.quality + 1);
+      }
+    }
+    if (this.quality > 0 && n >= Math.max(8, this._qWait) && this._missed(8) < 0.03) {
+      this._qUpAt = now;
+      this._qN = 12;
+      return this._setQuality(this.quality - 1);
+    }
+    if (this.quality === 0 && n >= 240) this._qWait = 8; // a calm minute forgets
+    return false;
+  }
+
+  _setQuality(q) {
+    this.quality = q;
+    this._recentN = 0;
+    this._calm(500);
+    this._size();
+    return true;
+  }
+
+  /** Frames in the next `ms` carry one-off work (a new scene, a resize, a new drawing buffer, a
+   *  context coming back): pacing does not judge them. */
+  _calm(ms) {
+    this._calmUntil = Math.max(this._calmUntil, performance.now() + ms);
   }
 
   _camera(dt) {
@@ -599,10 +719,12 @@ export class Engine {
     const yaw = c.yaw + u.yaw + this.spin + drift + p.x * 0.045;
     const tilt = clamp(c.tilt + u.tilt + p.y * 0.03, -0.35, 1.5);
     const scale = Math.min(this.W * 0.62, this.H) * 0.31;
-    this.B = {
-      yaw, tilt, cy: Math.cos(yaw), sy: Math.sin(yaw), ct: Math.cos(tilt), st: Math.sin(tilt),
-      dist: c.dist * u.zoom, lx: c.x, ly: c.y, lz: c.z, cx: this.W * c.shift, cyS: this.H * (0.5 + c.lift), scale,
-    };
+    // one object, rewritten in place every frame (no garbage per frame)
+    const B = this.B || (this.B = { yaw: 0, tilt: 0, cy: 1, sy: 0, ct: 1, st: 0, dist: 1, lx: 0, ly: 0, lz: 0, cx: 0, cyS: 0, scale: 1 });
+    B.yaw = yaw; B.tilt = tilt;
+    B.cy = Math.cos(yaw); B.sy = Math.sin(yaw); B.ct = Math.cos(tilt); B.st = Math.sin(tilt);
+    B.dist = c.dist * u.zoom; B.lx = c.x; B.ly = c.y; B.lz = c.z;
+    B.cx = this.W * c.shift; B.cyS = this.H * (0.5 + c.lift); B.scale = scale;
   }
 
   /** World point to screen: [x, y, depth, scale]. depth > 0 means in front of the camera. */
@@ -631,7 +753,7 @@ export class Engine {
 
   /** Canvas 2D: the fallback where WebGL2 is missing. gl.js draws the same picture on the GPU. */
   _render2d() {
-    const ctx = this.ctx, dpr = this.dpr;
+    const ctx = this.ctx, dpr = this.ddpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, this.W, this.H);
     ctx.lineCap = 'round';
@@ -971,14 +1093,17 @@ export class Engine {
       if (L.cls.includes('lbl-hand')) hands.push(L);
     }
     if (hands.length) this._unstack(hands);
+    // Whole device pixels: a label is rewritten only when it moves by one, so a slow drift touches
+    // few labels per frame (each write costs WebKit style and compositing work) and text stays sharp.
+    const k = this.dpr || 1;
     for (const L of this.labels) {
       if (!L.vis) continue;
-      const lift = L.lift || 0;
-      const x = L.px, y = L.py - lift, rot = L.prot;
-      if (Math.abs(x - L.x0) < 0.2 && Math.abs(y - L.y0) < 0.2 && Math.abs(rot - (L.r0 || 0)) < 0.002) continue;
+      const lift = L.lift || 0, rot = L.prot;
+      const x = Math.round(L.px * k) / k, y = Math.round((L.py - lift) * k) / k;
+      if (x === L.x0 && y === L.y0 && Math.abs(rot - (L.r0 || 0)) < 0.002) continue;
       L.x0 = x; L.y0 = y; L.r0 = rot;
-      if (L.lift !== undefined) L.el.style.setProperty('--stem', lift.toFixed(1) + 'px');
-      L.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(${L.ax ?? '-50%'}, ${L.ay ?? '-50%'})${rot ? ` rotate(${rot.toFixed(4)}rad)` : ''}`;
+      if (L.lift !== undefined && lift !== L.s0) { L.s0 = lift; L.el.style.setProperty('--stem', lift.toFixed(1) + 'px'); }
+      L.el.style.transform = `translate3d(${+x.toFixed(2)}px, ${+y.toFixed(2)}px, 0) translate(${L.ax ?? '-50%'}, ${L.ay ?? '-50%'})${rot ? ` rotate(${rot.toFixed(4)}rad)` : ''}`;
     }
   }
 

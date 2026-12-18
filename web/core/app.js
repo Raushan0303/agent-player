@@ -862,8 +862,14 @@ function say(text, mode) {
   if (mode === 'quiet' && (Date.now() < status.hold || status.text === String(text).toUpperCase())) return;
   sequence([[0, text]]);
 }
-eng.onTelemetry = ({ fps }) => {
-  if (document.body.dataset.fps === '1') $('#telemetry').textContent = `${Math.round(fps)} FPS`;
+// The F readout: frames drawn in the last second, and why the picture is softer or slower when the
+// engine is saving work because the Mac is busy (a lower drawing resolution, or every other frame).
+eng.onTelemetry = ({ fps, quality, halfRate }) => {
+  if (document.body.dataset.fps !== '1') return;
+  const notes = [`${Math.round(fps)} FPS`];
+  if (quality) notes.push(quality === 1 ? '3/4 RES' : '1/2 RES');
+  if (halfRate) notes.push('HALF RATE');
+  $('#telemetry').textContent = notes.join(' · ');
 };
 let toastTimer = 0;
 function toast(text) {
