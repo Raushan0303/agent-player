@@ -32,8 +32,9 @@ rm -r "$check"
 plutil -lint Info.plist
 cp Info.plist "$app/Contents/Info.plist"
 install -m 755 .build/release/Vesper "$app/Contents/MacOS/Vesper"
-# The dashboard's persona orb (web/brand/presence.svg), used for the overlay and menu bar.
-install -m 644 Resources/orb.png "$app/Contents/Resources/orb.png"
+# Vesper Core's type: Jost and JetBrains Mono (SIL OFL 1.1; see Resources/Fonts/OFL-*.txt).
+mkdir -p "$app/Contents/Resources/Fonts"
+install -m 644 Resources/Fonts/*.ttf Resources/Fonts/OFL-*.txt "$app/Contents/Resources/Fonts/"
 # Silero VAD v5 weights (MIT) for Voice/Silero.swift; see Resources/silero_vad.NOTICE.txt.
 install -m 644 Resources/silero_vad.bin "$app/Contents/Resources/silero_vad.bin"
 install -m 644 Resources/silero_vad.NOTICE.txt "$app/Contents/Resources/silero_vad.NOTICE.txt"

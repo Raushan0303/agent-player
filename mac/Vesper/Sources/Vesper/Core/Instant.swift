@@ -6,7 +6,8 @@ import Foundation
 /// Claude entirely. Instructions and judgment calls never act here.
 enum Instant: Equatable, Sendable {
     case task(String)      // a project's single-task card
-    case open(String)      // "le chal", "X ki window": the window the session runs in
+    case go(String)        // "le chal": the project's newest session on Vesper Core (the dashboard)
+    case open(String)      // "X ki window", "Devin khol": the window the session runs in
     case pending
     case dashboard
     case app(String)       // "settings khol": an installed app, opened at once
@@ -19,7 +20,7 @@ enum Instant: Equatable, Sendable {
 
     var project: String? {
         switch self {
-        case .task(let name), .open(let name): name
+        case .task(let name), .go(let name), .open(let name): name
         case .pending, .dashboard, .app: nil
         }
     }
@@ -249,7 +250,8 @@ enum Instant: Equatable, Sendable {
         let pure = !wantsWords && core.count <= 6
 
         if let project = named.first?.name {
-            if has(goThere) || has(windowWords) { return Reading(action: .open(project), pure: pure) }
+            if has(windowWords) { return Reading(action: .open(project), pure: pure) }
+            if has(goThere) { return Reading(action: .go(project), pure: pure) }
             if has(look) || has(pendingWords) { return Reading(action: .task(project), pure: pure) }
             return nil
         }
@@ -265,7 +267,8 @@ enum Instant: Equatable, Sendable {
         func spoken(_ project: String) -> String { project.replacingOccurrences(of: "-", with: " ") }
         return switch self {
         case .task(let project): "Theek hai, \(spoken(project)) khol raha hoon."
-        case .open(let project): "Theek hai, \(spoken(project)) pe le chal raha hoon."
+        case .go(let project): "Theek hai, \(spoken(project)) dikha raha hoon."
+        case .open(let project): "Theek hai, \(spoken(project)) ki window la raha hoon."
         case .pending: "Ye rahe pending kaam."
         case .dashboard: "Dashboard khol raha hoon."
         case .app(let name): "Theek hai, \(name.capitalized) khol raha hoon."
@@ -276,6 +279,7 @@ enum Instant: Equatable, Sendable {
     func done(_ sessionID: String?) -> String {
         switch self {
         case .task(let project): "opened \(project)'s task card (session \(sessionID ?? "?"))"
+        case .go(let project): "opened \(project)'s work on the dashboard (session \(sessionID ?? "?"))"
         case .open(let project): "brought \(project)'s window to the front (session \(sessionID ?? "?"))"
         case .pending: "opened the pending list"
         case .dashboard: "opened the dashboard"

@@ -8,16 +8,16 @@ struct AnswerView: View {
     let panel: Bool
     let relay: CardRelay
 
-    private let accent = Color.indigo
+    private let accent = Theme.teal
 
     var body: some View {
         VStack(alignment: .leading, spacing: panel ? 20 : 15) {
             hero
             content
             if let said = item.result, !said.isEmpty, panel {
-                Divider()
+                Hairline()
                 Label {
-                    Text(said).font(.system(size: 13.5)).foregroundStyle(.secondary)
+                    Text(said).font(.jost(14, .light)).foregroundStyle(Theme.muted)
                         .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 } icon: {
                     Image(systemName: "waveform").font(.system(size: 12, weight: .semibold)).foregroundStyle(accent)
@@ -29,18 +29,19 @@ struct AnswerView: View {
     private var hero: some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: NSImage(systemSymbolName: visual.symbol, accessibilityDescription: nil) == nil ? "sparkles" : visual.symbol)
-                .font(.system(size: panel ? 22 : 18, weight: .semibold))
-                .foregroundStyle(.white)
+                .font(.system(size: panel ? 20 : 17, weight: .regular))
+                .foregroundStyle(accent)
                 .frame(width: panel ? 50 : 42, height: panel ? 50 : 42)
-                .background(LinearGradient(colors: [accent, Color.purple.opacity(0.85)], startPoint: .topLeading,
-                                           endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .shadow(color: accent.opacity(0.25), radius: 8, y: 3)
+                .background(accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(accent.opacity(0.4), lineWidth: 0.8))
+                .overlay(CornerTicks(color: accent, length: 5, inset: 3))
+                .shadow(color: accent.opacity(0.25), radius: 10)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(visual.title).font(.system(size: panel ? 25 : 20, weight: .semibold))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(visual.title).font(.jost(panel ? 30 : 23, .light)).foregroundStyle(Theme.text)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 if !visual.subtitle.isEmpty {
-                    Text(visual.subtitle).font(.system(size: 13.5)).foregroundStyle(.secondary)
+                    Text(visual.subtitle).font(.jost(14, .light)).foregroundStyle(Theme.muted)
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -64,8 +65,8 @@ struct AnswerView: View {
         content()
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .padding(.horizontal, 14).padding(.vertical, 12)
-            .background(Ink.fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Ink.border, lineWidth: 0.8))
+            .background(Theme.fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.line, lineWidth: 0.8))
     }
 
     private func factGrid(_ facts: [AnswerVisual.Fact]) -> some View {
@@ -77,9 +78,8 @@ struct AnswerView: View {
                         let fact = rows[r][c]
                         tile {
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(fact.label.uppercased()).font(.system(size: 10.5, weight: .semibold)).kerning(0.6)
-                                    .foregroundStyle(.secondary)
-                                Text(fact.value).font(.system(size: panel ? 17 : 15, weight: .semibold))
+                                Text(fact.label).coreLabel(9.5)
+                                Text(fact.value).font(.jost(panel ? 18 : 15.5, .regular)).foregroundStyle(Theme.text)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -94,15 +94,21 @@ struct AnswerView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(events.indices, id: \.self) { i in
                 HStack(alignment: .top, spacing: 14) {
-                    Text(events[i].when).font(.system(size: 13.5, weight: .bold)).monospacedDigit()
-                        .foregroundStyle(accent).frame(width: 64, alignment: .trailing).padding(.top, 1)
+                    Text(events[i].when).font(.mono(12.5, .medium)).monospacedDigit()
+                        .foregroundStyle(accent).frame(width: 64, alignment: .trailing).padding(.top, 2)
                     VStack(spacing: 0) {
-                        Circle().fill(i == events.count - 1 ? accent : accent.opacity(0.35)).frame(width: 10, height: 10)
-                            .padding(.top, 4)
-                        if i < events.count - 1 { Rectangle().fill(accent.opacity(0.22)).frame(width: 2).frame(maxHeight: .infinity) }
+                        Group {
+                            if i == events.count - 1 {
+                                Circle().fill(accent).shadow(color: accent.opacity(0.8), radius: 4)
+                            } else {
+                                Circle().strokeBorder(accent.opacity(0.7), lineWidth: 1)
+                            }
+                        }
+                        .frame(width: 8, height: 8).padding(.top, 6)
+                        if i < events.count - 1 { Rectangle().fill(Theme.line).frame(width: 1).frame(maxHeight: .infinity) }
                     }
                     .frame(width: 10)
-                    Text(events[i].what).font(.system(size: 14.5)).padding(.bottom, 16)
+                    Text(events[i].what).font(.jost(15, .light)).foregroundStyle(Theme.body).padding(.bottom, 16)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
@@ -115,32 +121,36 @@ struct AnswerView: View {
             GridRow {
                 Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                 ForEach(columns.indices, id: \.self) { c in
-                    Text(columns[c]).font(.system(size: 14, weight: .semibold)).lineLimit(2)
+                    Text(columns[c]).font(.jost(15, .regular)).foregroundStyle(Theme.text).lineLimit(2)
                 }
             }
             .padding(.bottom, 9)
             ForEach(rows.indices, id: \.self) { r in
-                Divider().gridCellColumns(columns.count + 1)
+                Hairline().gridCellColumns(columns.count + 1)
                 GridRow {
-                    Text(rows[r].label).font(.system(size: 12.5, weight: .medium)).foregroundStyle(.secondary)
+                    Text(rows[r].label).coreLabel(9.5)
                     ForEach(rows[r].values.indices, id: \.self) { c in
-                        Text(rows[r].values[c]).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
+                        Text(rows[r].values[c]).font(.jost(14.5, .light)).foregroundStyle(Theme.body)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.vertical, 10)
             }
         }
         .padding(14)
-        .background(Ink.fill, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .background(Theme.fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.line, lineWidth: 0.8))
     }
 
     private func stepList(_ steps: [String]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(steps.indices, id: \.self) { i in
                 HStack(alignment: .top, spacing: 12) {
-                    Text("\(i + 1)").font(.system(size: 12.5, weight: .bold)).monospacedDigit().foregroundStyle(accent)
-                        .frame(width: 24, height: 24).background(accent.opacity(0.12), in: Circle())
-                    Text(steps[i]).font(.system(size: 14.5)).padding(.top, 2).fixedSize(horizontal: false, vertical: true)
+                    Text(String(format: "%02d", i + 1)).font(.mono(10.5, .medium)).foregroundStyle(accent)
+                        .frame(width: 26, height: 22)
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(accent.opacity(0.45), lineWidth: 0.8))
+                    Text(steps[i]).font(.jost(15, .light)).foregroundStyle(Theme.body).padding(.top, 1)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                 }
             }

@@ -54,7 +54,12 @@ enum Typeface {
     static func register() {
         guard !registered else { return }
         registered = true
-        let urls = Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: "Fonts") ?? []
+        var urls = Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: "Fonts") ?? []
+        // Snapshots run the bare binary: `VESPER_FONTS=Resources/Fonts` points it at the package's copy.
+        if urls.isEmpty, let folder = ProcessInfo.processInfo.environment["VESPER_FONTS"],
+           let names = try? FileManager.default.contentsOfDirectory(atPath: folder) {
+            urls = names.filter { $0.hasSuffix(".ttf") }.map { URL(fileURLWithPath: folder).appendingPathComponent($0) }
+        }
         var loaded = 0
         for url in urls where CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil) { loaded += 1 }
         available = loaded > 0 || NSFont(name: "Jost-Regular", size: 12) != nil

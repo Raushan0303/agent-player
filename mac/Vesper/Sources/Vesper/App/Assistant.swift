@@ -101,6 +101,9 @@ final class Assistant {
     var activeBrain: Brain.Choice { brain.selection.active }
     var fnEnabled: Bool { keys.fnEnabled }
     private var pushActive = false
+    /// Fn went down over a text field: this push types its words there (see Dictation).
+    private var dictation: DictationTarget?
+    private var dictationRetry: Task<Void, Never>?
     private var releasedAt: TimeInterval?
     private var timing: TurnTiming?
     private let details = DetailCache()
@@ -418,6 +421,9 @@ final class Assistant {
     private func fn(_ event: FnHold.Event) {
         switch event {
         case .press(let time):
+            // Read the focused field first, before anything here can move focus.
+            let focus = DictationAX.capture()
+            startDictation(focus.target)
             interrupt(keepSend: true)
             instant.reset()
             instantDone = nil
@@ -426,7 +432,9 @@ final class Assistant {
             phase(.listening)
             overlay.present()
             input.listen(.push(time), credential: credentials.deepgram, projects: vocabulary)
-            prefetch()
+            if dictation == nil { prefetch() }
+            // An editor that only now built its accessibility tree shows the field a moment later.
+            if focus.retry { retryDictation(press: time) }
             let defaults = UserDefaults.standard
             if !defaults.bool(forKey: "fnTipShown"),
                let usage = defaults.persistentDomain(forName: "com.apple.HIToolbox")?["AppleFnUsageType"],
@@ -446,6 +454,7 @@ final class Assistant {
 
     private func cancelPush() {
         pushActive = false
+        startDictation(nil)
         releasedAt = nil
         input.discardPush()
         if state.session { resumeConversation() }
@@ -457,6 +466,43 @@ final class Assistant {
         input.listen(.manual, credential: credentials.deepgram, projects: vocabulary,
                      continuous: true, resuming: true)
         input.expect()
+    }
+
+    // MARK: Dictation
+
+    private func startDictation(_ target: DictationTarget?) {
+        dictationRetry?.cancel()
+        dictationRetry = nil
+        dictation = target
+        state.typingInto = target?.app
+    }
+
+    private func retryDictation(press: TimeInterval) {
+        dictationRetry = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard let self, pushActive, dictation == nil, case .push(let time) = turnSource, time == press,
+                  let target = DictationAX.capture().target else { return }
+            startDictation(target)
+            Log.note("dictation: field found after asking \(target.app) for its accessibility tree")
+        }
+    }
+
+    /// The words go into the field Fn was pressed over, or onto the clipboard if another app
+    /// came forward meanwhile. Nothing is spoken and the brain isn't asked.
+    private func type(_ text: String, into target: DictationTarget) {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let before = front == target.pid ? DictationAX.characterBeforeCaret(in: target.element) : nil
+        state.clearCaptions()
+        switch Dictation.outcome(text, before: before, targetPID: target.pid, frontPID: front) {
+        case .paste(let words):
+            Paste.type(words)
+            Log.note("dictation: \(words.count) chars into \(target.app)")
+        case .copy(let words):
+            Paste.copy(words)
+            Log.note("dictation: \(words.count) chars copied, \(target.app) is no longer in front")
+            notice("Copied — paste with ⌘V")
+        }
+        settle()
     }
 
     private func begin(_ source: Summon) {
@@ -870,6 +916,8 @@ final class Assistant {
 
     private func interim(_ words: String) {
         heardAt = now
+        // Typing into a field: "open chrome" is text, never an action.
+        if pushActive && dictation != nil { return }
         for session in index.subjects(words) { details.prefetch(session) }
         // Fn held, or a conversation they opened: the screen moves as soon as the words are
         // clear, not a second later when Deepgram closes the sentence. The final words still
@@ -936,6 +984,8 @@ final class Assistant {
         if pushActive {
             guard update.final else { return }
             pushActive = false
+            let target = dictation
+            startDictation(nil)
             if state.session { resumeConversation() }
             else { input.monitor(wake: wakeEnabled, stopOnly: true) }
             guard let words = firstText(update.text) else { releasedAt = nil; settle(); return }
@@ -944,6 +994,19 @@ final class Assistant {
                 if stopComputer() { notice("Theek hai, rok diya.") }
                 settle()
                 return
+            }
+            if let target {
+                switch Dictation.route(words) {
+                case .type(let text):
+                    releasedAt = nil
+                    type(text, into: target)
+                    return
+                case .command(let text):
+                    // "Vesper, …" over a field: said to Vesper, not typed.
+                    guard let command = firstText(text) else { releasedAt = nil; settle(); return }
+                    startTurn(command, named: true, released: releasedAt, push: true)
+                    return
+                }
             }
             startTurn(words, named: true, released: releasedAt, push: true)
             return
@@ -1374,6 +1437,8 @@ final class Assistant {
                 } else if let need { focus(need) }
             case .openTask?:
                 if let need { try openTask(need.id) }
+            case .openWindow?:
+                if let need { try openWindow(need.id) }
             case .openURL?:
                 guard let need, let url = URL(string: step.text),
                       context[need.id]?.safeLinks.contains(url) == true else {
@@ -1620,9 +1685,21 @@ final class Assistant {
         return sessions.max(by: newest).map(enriched)
     }
 
-    /// "Le chal", "X ki window": the window the session runs in (its editor, the Claude app or
-    /// a terminal), brought to the front. The dashboard page only when no such window is open.
+    /// "Le chal", "take me there": Vesper's dashboard (Vesper Core) on that agent's work tree, with
+    /// what it changed, the APIs and the step it's stuck on. Its own editor is `openWindow`.
     private func openTask(_ id: String) throws {
+        guard let session = index.sessions[id] else { throw ServiceError.unknownProject }
+        try dashboard.show(id: id)
+        details.prefetch(session)
+        conversation.remember("Ye raha \(session.projectName ?? "") ka kaam.", ids: [id])
+        // The dashboard shows the same need with its choices; a card over it would only cover it.
+        closeCard()
+        Log.note("open: the dashboard on the session")
+    }
+
+    /// "X ki window", "Devin mein khol": the window the session runs in (its editor, the Claude
+    /// app or a terminal), brought to the front. The dashboard page only when no such window is open.
+    private func openWindow(_ id: String) throws {
         guard let session = index.sessions[id] else { throw ServiceError.unknownProject }
         let project = session.projectName ?? ""
         if let outcome = SessionWindow.bringForward(project: project, cwd: session.cwd, entrypoint: session.entrypoint) {
@@ -1709,6 +1786,7 @@ final class Assistant {
                 if state.card?.sending == nil {
                     state.card?.hint = nil
                     state.card?.sent = fork ? "Sent to a copy of \(need.project)." : "Sent to \(need.project)."
+                    if state.visible { state.flash(.check, seconds: 1.6) }
                 }
                 dashboard.live(.init(phase: "idle", doing: "Sent to \(need.project)"))
             } catch {
@@ -1734,6 +1812,7 @@ final class Assistant {
             updateCard(need.id)
             state.card?.hint = nil
             state.card?.sent = allow ? "Allowed in \(app)." : "Sent in \(need.project)'s tab."
+            if state.visible { state.flash(.check, seconds: 1.6) }
             dashboard.live(.init(phase: "idle", doing: allow ? "Allowed \(need.project)" : "Sent to \(need.project)"))
         case .notOpen where !allow:
             Log.note("live send: \(need.project) isn't open in an editor tab, sending in the background")
@@ -2071,8 +2150,11 @@ final class Assistant {
             guard let need = need(for: project) else { return }
             focus(need)
             sessionID = need.id
-        case .open(let project):
+        case .go(let project):
             guard let need = need(for: project), (try? openTask(need.id)) != nil else { return }
+            sessionID = need.id
+        case .open(let project):
+            guard let need = need(for: project), (try? openWindow(need.id)) != nil else { return }
             sessionID = need.id
         case .pending:
             showQueue()
@@ -2373,7 +2455,11 @@ final class Assistant {
         // Use the existing coalescing interval to prepare the visual before the
         // drop. brief() and askFor() reuse this revision's in-flight task.
         if item.signal == .needsYou, let id = item.sessionID, let session = index.sessions[id] {
-            if session.signal == .needsYou { background.waiting(id, project: firstText(session.projectName) ?? "Agent") }
+            if session.signal == .needsYou {
+                background.waiting(id, project: firstText(session.projectName) ?? "Agent")
+                // The orb, when it is up, raises a hand too.
+                if state.visible { state.flash(.hand) }
+            }
             read(session)
         }
         briefing?.cancel()
