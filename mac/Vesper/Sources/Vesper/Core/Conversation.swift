@@ -225,6 +225,15 @@ enum DashboardRoute {
         return URL(string: "http://127.0.0.1:7777/#/s/" + id)
     }
 
+    /// "#/p/<project>", the project's wheel on the dashboard.
+    static func project(_ name: String) -> String? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.utf8.count <= 200,
+              let encoded = name.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~"))
+        else { return nil }
+        return "#/p/" + encoded
+    }
+
     static func allows(_ url: URL) -> Bool {
         Safety.allows(url) && url.scheme == "http" && url.host == "127.0.0.1" && url.port == 7777 &&
             url.user == nil && url.password == nil

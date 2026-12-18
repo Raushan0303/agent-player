@@ -5,7 +5,7 @@ import Foundation
 struct Plan: Decodable, Sendable, Equatable {
     struct Step: Decodable, Sendable, Equatable {
         enum Kind: String, Sendable {
-            case showPending = "show_pending", showTask = "show_task", openTask = "open_task"
+            case showPending = "show_pending", showTask = "show_task", openTask = "open_task", openWindow = "open_window"
             case openURL = "open_url", openDashboard = "open_dashboard", goBack = "go_back", send, speak, dismiss
             case computer
             case reviewTask = "review_task", approveTask = "approve_task", redoTask = "redo_task", showStage = "show_stage"
@@ -28,14 +28,14 @@ struct Plan: Decodable, Sendable, Equatable {
         let ids = Set(sessions.map(\.id))
         let valid = actions.filter { action in
             switch action.kind {
-            case .showTask?, .openTask?, .openURL?, .send?, .allow?, .ask?: ids.contains(action.session_id)
+            case .showTask?, .openTask?, .openWindow?, .openURL?, .send?, .allow?, .ask?: ids.contains(action.session_id)
             case .reviewTask?, .approveTask?, .redoTask?: ids.contains(action.session_id) || agents.contains(action.session_id)
             case .showStage?: action.session_id.isEmpty || ids.contains(action.session_id) || agents.contains(action.session_id)
             case nil: false
             default: true
             }
         }
-        let hasTask = valid.contains { $0.kind == .showTask || $0.kind == .openTask }
+        let hasTask = valid.contains { $0.kind == .showTask || $0.kind == .openTask || $0.kind == .openWindow }
         return Plan(say: say, actions: Array(valid.filter { !hasTask || $0.kind != .showPending }.prefix(3)))
     }
 
@@ -84,9 +84,13 @@ enum Orchestrator {
     about one project means show_task, never show_pending.
     - show_pending: show the queue only for a general request across projects ("kya pending hai", \
     "kis kis ko meri zaroorat hai", "what needs me").
-    - open_task(session_id): take them to the task: brings forward the window it runs in, their \
-    editor (Devin, VS Code, Cursor), the Claude app or a terminal ("le chalo", "open X", "X ki window", \
-    "X ka Devin/editor khol"). If that window isn't open, the task's page on the dashboard.
+    - open_task(session_id): take them there: Vesper's own dashboard (Vesper Core) opens on that \
+    agent's work tree, what it changed, the APIs and the step it is stuck on, so they never need its \
+    editor ("le chalo", "wahan le chal", "take me there", "dikha kahan", "open X"). After explaining \
+    something, "le chal" means the session just discussed.
+    - open_window(session_id): only when they name the window itself: the session's own editor \
+    (Devin, VS Code, Cursor), the Claude app or a terminal comes forward ("X ki window", \
+    "X ka Devin/editor khol", "Devin mein khol").
     - open_url(session_id, text): open an agent's preview, deployment or PR. Copy the exact URL from \
     this session's DETAILS links only. For "kaam ho gaya? dikha" do show_task then open_url and say \
     "ये रहा, देख लो। Approve करूँ?" If no link is available show the task and say so.
@@ -159,7 +163,7 @@ enum Orchestrator {
     "say":{"type":"string","description":"Spoken Hinglish, Hindi words in Devanagari and English words in English letters: acknowledgement or answer."},\
     "actions":{"type":"array","items":{"type":"object","additionalProperties":false,\
     "required":["type","session_id","text"],"properties":{\
-    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage","allow","ask","show_work","close_work"]},\
+    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_window","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage","allow","ask","show_work","close_work"]},\
     "session_id":{"type":"string"},"text":{"type":"string"}}}}}}
     """
 

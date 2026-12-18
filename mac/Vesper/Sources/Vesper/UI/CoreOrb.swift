@@ -186,7 +186,8 @@ private struct OrbFrame {
     var pixel: Float
     var trail: Float
     var glow: Float
-    var pad: Float = 0
+    /// How dark the lens behind the points is (0 hidden … 1).
+    var well: Float
     var glowColor: SIMD4<Float>
 }
 
@@ -197,7 +198,7 @@ private enum CoreOrbShader {
 
     struct Particle { float3 position; float3 velocity; float4 color; float size; float pad0; float2 pad1; };
     struct Frame { float4 c0; float4 c1; float4 c2; float2 viewport; float radius; float distance;
-                   float pixel; float trail; float glow; float pad; float4 glowColor; };
+                   float pixel; float trail; float glow; float well; float4 glowColor; };
     struct Out { float4 position [[position]]; float2 local; float length; float4 color; };
 
     static float3 turn(constant Frame& f, float3 p) { return f.c0.xyz * p.x + f.c1.xyz * p.y + f.c2.xyz * p.z; }
@@ -247,6 +248,18 @@ private enum CoreOrbShader {
         return out;
     }
 
+    // The obsidian lens the points live in: it darkens whatever is behind the panel, so the light
+    // reads on a white page as well as on a dark desktop. A hairline rim marks its edge.
+    fragment float4 orb_well_fragment(HaloOut in [[stage_in]], constant Frame& f [[buffer(1)]]) {
+        float2 pixel = in.uv * f.viewport * 0.5;
+        float r = length(pixel) / max(f.radius, 1.0);
+        float body = 1.0 - smoothstep(1.32, 1.78, r);
+        float a = f.well * 0.9 * body;
+        float3 ground = float3(0.020, 0.027, 0.043);
+        float rim = exp(-pow((r - 1.5) / 0.022, 2.0)) * 0.22 * f.well;
+        return float4(ground * a + f.glowColor.rgb * rim, a + rim * 0.5);
+    }
+
     fragment float4 orb_halo_fragment(HaloOut in [[stage_in]], constant Frame& f [[buffer(1)]]) {
         float2 pixel = in.uv * f.viewport * 0.5;
         float r = length(pixel) / max(f.radius, 1.0);
@@ -266,6 +279,7 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
     private let queue: MTLCommandQueue
     private let particlePipeline: MTLRenderPipelineState
     private let haloPipeline: MTLRenderPipelineState
+    private let wellPipeline: MTLRenderPipelineState
     private var buffers: [MTLBuffer]
     private var slot = 0
     private let inFlight = DispatchSemaphore(value: 3)
@@ -308,7 +322,7 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
               let particleFragment = library.makeFunction(name: "orb_particle_fragment"),
               let haloVertex = library.makeFunction(name: "orb_halo"),
               let haloFragment = library.makeFunction(name: "orb_halo_fragment") else { return nil }
-        func pipeline(_ vertex: MTLFunction, _ fragment: MTLFunction) -> MTLRenderPipelineState? {
+        func pipeline(_ vertex: MTLFunction, _ fragment: MTLFunction, additive: Bool = true) -> MTLRenderPipelineState? {
             let descriptor = MTLRenderPipelineDescriptor()
             descriptor.vertexFunction = vertex
             descriptor.fragmentFunction = fragment
@@ -317,14 +331,16 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
             attachment.isBlendingEnabled = true
             attachment.rgbBlendOperation = .add
             attachment.alphaBlendOperation = .add
-            // Light adds up; coverage never passes one.
+            // Light adds up; coverage never passes one. The lens is laid over, premultiplied.
             attachment.sourceRGBBlendFactor = .one
-            attachment.destinationRGBBlendFactor = .one
+            attachment.destinationRGBBlendFactor = additive ? .one : .oneMinusSourceAlpha
             attachment.sourceAlphaBlendFactor = .one
             attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
             return try? device.makeRenderPipelineState(descriptor: descriptor)
         }
-        guard let particlePipeline = pipeline(particleVertex, particleFragment),
+        guard let wellFragment = library.makeFunction(name: "orb_well_fragment"),
+              let wellPipeline = pipeline(haloVertex, wellFragment, additive: false),
+              let particlePipeline = pipeline(particleVertex, particleFragment),
               let haloPipeline = pipeline(haloVertex, haloFragment) else { return nil }
         let length = MemoryLayout<OrbParticle>.stride * OrbForms.count
         let buffers = (0..<3).compactMap { _ in device.makeBuffer(length: length, options: .storageModeShared) }
@@ -333,6 +349,7 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
         self.queue = queue
         self.particlePipeline = particlePipeline
         self.haloPipeline = haloPipeline
+        self.wellPipeline = wellPipeline
         self.buffers = buffers
 
         var random = OrbRandom(1)
@@ -341,7 +358,7 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
         velocity = Array(repeating: .zero, count: OrbForms.count)
         color = Array(repeating: SIMD4(0.18, 0.83, 0.75, 0), count: OrbForms.count)
         targetColor = color
-        size = (0..<OrbForms.count).map { _ in random.range(0.75, 1.35) }
+        size = (0..<OrbForms.count).map { _ in random.range(0.5, 0.95) }
         stiffness = (0..<OrbForms.count).map { _ in random.range(0.8, 1.2) }
         seed = (0..<OrbForms.count).map { _ in random.next() }
         release = Array(repeating: 0, count: OrbForms.count)
@@ -361,17 +378,18 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
         let dt = Float(min(max(now - last, 0), 1.0 / 30))
         last = now
         advance(dt)
-        guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return }
-        let scale = Float(view.window?.backingScaleFactor ?? 2)
-        guard let buffer = encode(pass, size: view.drawableSize, scale: scale) else { return }
-        buffer.present(drawable)
-        buffer.commit()
         if !state.visible && appear < 0.015 && abs(appearVelocity) < 0.05 {
             appear = 0
             appearVelocity = 0
             launched = false
             onHidden()
+            return
         }
+        guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else { return }
+        let scale = Float(view.window?.backingScaleFactor ?? 2)
+        guard let buffer = encode(pass, size: view.drawableSize, scale: scale) else { return }
+        buffer.present(drawable)
+        buffer.commit()
     }
 
     // MARK: Drawing
@@ -381,7 +399,7 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
         inFlight.wait()
         guard let commands = queue.makeCommandBuffer() else { inFlight.signal(); return nil }
         let semaphore = inFlight
-        commands.addCompletedHandler { _ in semaphore.signal() }
+        commands.addCompletedHandler { @Sendable _ in semaphore.signal() }
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return commands }
@@ -392,9 +410,12 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
         for i in 0..<n {
             var c = color[i]
             c.w *= fade
-            particles[i] = OrbParticle(position: position[i], velocity: velocity[i], color: c, size: size[i])
+            particles[i] = OrbParticle(position: position[i], velocity: velocity[i], color: c, size: self.size[i])
         }
         var frame = frameUniforms(size: size, scale: scale)
+        encoder.setRenderPipelineState(wellPipeline)
+        encoder.setFragmentBytes(&frame, length: MemoryLayout<OrbFrame>.stride, index: 1)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.setRenderPipelineState(haloPipeline)
         encoder.setFragmentBytes(&frame, length: MemoryLayout<OrbFrame>.stride, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -417,7 +438,7 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
         return OrbFrame(c0: c0, c1: c1, c2: c2,
                         viewport: SIMD2(Float(size.width), Float(size.height)),
                         radius: points * scale, distance: 3.4, pixel: scale, trail: 0.028,
-                        glow: breath * min(1, appear), glowColor: glow)
+                        glow: breath * min(1, appear), well: min(1, max(0, appear)), glowColor: glow)
     }
 
     // MARK: Physics
@@ -524,7 +545,7 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
             case .check: c = s < 0.3 ? cream : tealSoft
             }
             let dust = shape == .lattice && i >= n * 70 / 100
-            c.w = (dust ? 0.32 : 0.92) * bright
+            c.w = (dust ? 0.26 : 0.78) * bright
             targetColor[i] = c
         }
         glow = shape == .hand ? amber : shape == .caret ? cream : teal
@@ -564,7 +585,7 @@ final class CoreOrbRenderer: NSObject, MTKViewDelegate {
     private func integrate(_ h: Float) {
         let scale = max(0, appear)
         let shrink: Float = state.visible || forced != nil ? 1 : max(0.05, scale)
-        let flatTwist = shape.flat ? 0.6 : 1
+        let flatTwist: Float = shape.flat ? 0.6 : 1
         for i in 0..<n {
             let goal = (time >= release[i] ? target(of: i, shape: shape, base: base) : previous[i]) * shrink
             var p = position[i]
@@ -623,29 +644,36 @@ private struct StillOrb: View {
     }
 }
 
-/// A small dotted globe for the menu bar (a template image) and the notice card.
+/// A small dotted globe for the menu bar (a template image) and the notice card, drawn once
+/// into a bitmap so no lazy drawing handler ever runs off the main thread.
 @MainActor
 enum OrbGlyph {
     static func image(side: CGFloat, color: NSColor? = nil, template: Bool = false) -> NSImage {
-        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            let points = OrbForms.globe(template ? 70 : 140)
-            let yaw: Float = 0.7, tilt: Float = 0.38
-            let radius = Float(rect.width) * 0.4
-            for p in points {
-                let x1 = p.x * cos(yaw) + p.z * sin(yaw)
-                let z1 = -p.x * sin(yaw) + p.z * cos(yaw)
-                let y2 = p.y * cos(tilt) - z1 * sin(tilt)
-                let z2 = p.y * sin(tilt) + z1 * cos(tilt)
-                let depth = CGFloat((z2 + 1) / 2)
-                let dot = (template ? 0.9 : 0.6) + 0.9 * depth * rect.width / 40
-                let fill = (color ?? .black).withAlphaComponent(0.25 + 0.75 * depth)
-                context.setFillColor(fill.cgColor)
-                let cx = rect.midX + CGFloat(x1 * radius), cy = rect.midY + CGFloat(y2 * radius)
-                context.fillEllipse(in: CGRect(x: cx - dot / 2, y: cy - dot / 2, width: dot, height: dot))
-            }
-            return true
+        let scale: CGFloat = 2
+        let pixels = Int(side * scale)
+        let size = NSSize(width: side, height: side)
+        guard let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: pixels * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return NSImage(size: size) }
+        context.scaleBy(x: scale, y: scale)
+        let points = OrbForms.globe(template ? 64 : 140)
+        let yaw: Float = 0.7, tilt: Float = 0.38
+        let radius = Float(side) * 0.4
+        let ink = (color ?? .black).usingColorSpace(.deviceRGB) ?? .black
+        for p in points {
+            let x1 = p.x * cos(yaw) + p.z * sin(yaw)
+            let z1 = -p.x * sin(yaw) + p.z * cos(yaw)
+            let y2 = p.y * cos(tilt) - z1 * sin(tilt)
+            let z2 = p.y * sin(tilt) + z1 * cos(tilt)
+            let depth = CGFloat((z2 + 1) / 2)
+            let dot = (template ? 1.0 : 0.7) + 0.9 * depth * side / 40
+            context.setFillColor(red: ink.redComponent, green: ink.greenComponent, blue: ink.blueComponent,
+                                 alpha: 0.25 + 0.75 * depth)
+            let cx = side / 2 + CGFloat(x1 * radius), cy = side / 2 + CGFloat(y2 * radius)
+            context.fillEllipse(in: CGRect(x: cx - dot / 2, y: cy - dot / 2, width: dot, height: dot))
         }
+        guard let cg = context.makeImage() else { return NSImage(size: size) }
+        let image = NSImage(cgImage: cg, size: size)
         image.isTemplate = template
         return image
     }

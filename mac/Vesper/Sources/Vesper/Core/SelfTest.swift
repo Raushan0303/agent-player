@@ -32,7 +32,7 @@ enum SelfTest {
         check(["Hey, VESPER!", "Whisper?", "Vesbar", "okay wesper", "Vespered Le Challo."].allSatisfy(WakeWord.matches), "wake variants")
         check(WakeWord.removingInvocation("Vespered Le Challo.") == "Le Challo.", "accented wake word stripped")
         check(["whispering", "vespers", "developer", ""].allSatisfy { !WakeWord.matches($0) }, "wake word boundaries")
-        check(["net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.telegram.desktop", "ORG.TELEGRAM.DESKTOP"].allSatisfy(Safety.blocked) &&
+        check(["net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.telegram.desktop", "ORG.TELEGRAM.DESKTOP"].allSatisfy(Safety.blocked(bundleID:)) &&
               !Safety.blocked(bundleID: "com.apple.Terminal"), "bundle blocklist")
         testSafety(check)
         testStartup(check)
@@ -167,6 +167,7 @@ enum SelfTest {
         testHands(check)
         testStage(check)
         testWork(check)
+        testDictation(check)
         print("\(failed == 0 ? "PASS" : "FAIL")  \(total - failed)/\(total) checks")
         return failed == 0
     }
@@ -178,7 +179,7 @@ enum SelfTest {
         check(read("bhai doubt platform ka mere ko dikha kya ho raha hai") == .init(action: .task("doubt-platform"), pure: false),
               "hybrid: a project question shows the card now and still asks Claude")
         check(read("doubt wala khol") == .init(action: .task("doubt-platform"), pure: true)
-              && read("doubt platform pe le chal") == .init(action: .open("doubt-platform"), pure: true),
+              && read("doubt platform pe le chal") == .init(action: .go("doubt-platform"), pure: true),
               "hybrid: bare project commands skip Claude")
         check(read("agent player ki window khol")?.action == .open("agent-player")
               && read("मुझे agent player का Devin window खोलना है")?.action == .open("agent-player")
@@ -1263,6 +1264,66 @@ enum SelfTest {
         let quiet = WorkMotion.fall.sample(0.07, from: chip, to: panel, reduced: true)
         check(quiet.y == 0 && quiet.flare == 0 && quiet.sweep == nil && quiet.detail > 0 && quiet.detail < 1,
               "Reduce Motion replaces the fall and sweep with a short cross-fade")
+    }
+
+    @MainActor private static func testDictation(_ check: (Bool, String) -> Void) {
+        check(Dictation.editable(role: "AXTextField", subrole: nil, valueSettable: true, hasSelection: true)
+              && Dictation.editable(role: "AXTextArea", subrole: nil, valueSettable: false, hasSelection: false)
+              && Dictation.editable(role: "AXComboBox", subrole: nil, valueSettable: false, hasSelection: false)
+              && Dictation.editable(role: "AXTextField", subrole: "AXSearchField", valueSettable: false, hasSelection: false),
+              "dictation: text fields, text areas, combo boxes and search fields take the words")
+        check(!Dictation.editable(role: "AXTextField", subrole: "AXSecureTextField", valueSettable: true, hasSelection: true)
+              && !Dictation.editable(role: "AXButton", subrole: nil, valueSettable: false, hasSelection: false)
+              && !Dictation.editable(role: "AXSlider", subrole: nil, valueSettable: true, hasSelection: false),
+              "dictation: never a password field, a button or a slider")
+        check(Dictation.editable(role: "AXGroup", subrole: nil, valueSettable: true, hasSelection: true)
+              && !Dictation.editable(role: "AXGroup", subrole: nil, valueSettable: true, hasSelection: false),
+              "dictation: an editable web area counts only with a settable value and a caret")
+        let code = Dictation.Focus(role: "AXTextArea", bundle: "com.microsoft.VSCode", appName: "Code")
+        var whatsapp = code; whatsapp.bundle = "net.whatsapp.WhatsApp"; whatsapp.appName = "WhatsApp"
+        var telegram = code; telegram.bundle = "ru.keepcoder.Telegram"; telegram.appName = "Telegram"
+        var renamed = code; renamed.bundle = "com.example.wrapper"; renamed.appName = "WhatsApp Desktop"
+        var web = code; web.bundle = "com.google.Chrome"; web.webHosts = ["web.whatsapp.com"]
+        var telegramWeb = code; telegramWeb.webHosts = ["k.example.net", "web.telegram.org"]
+        var page = code; page.webHosts = ["github.com"]
+        var secure = code; secure.secureInput = true
+        var own = code; own.ownApp = true
+        var desk = code; desk.role = "AXOutline"
+        check(Dictation.allows(code) && Dictation.allows(page) && !Dictation.allows(desk),
+              "dictation: Fn over a field in VS Code or a web page types; over a list it stays a command")
+        check(![whatsapp, telegram, renamed, web, telegramWeb].contains(where: Dictation.allows),
+              "dictation: never into WhatsApp or Telegram, their apps or their web versions")
+        check(!Dictation.allows(secure) && !Dictation.allows(own),
+              "dictation: never while secure input is on, never into Vesper itself")
+        check(Safety.blocked(host: "web.whatsapp.com") && Safety.blocked(host: "WEB.Telegram.org.")
+              && !Safety.blocked(host: "evilwhatsapp.com") && !Safety.blocked(host: "github.com"),
+              "blocked hosts: WhatsApp and Telegram subdomains, not look-alikes")
+        check(Dictation.worthAskingForTree(role: nil) && Dictation.worthAskingForTree(role: "AXWebArea")
+              && Dictation.worthAskingForTree(role: "AXGroup") && !Dictation.worthAskingForTree(role: "AXTextArea")
+              && !Dictation.worthAskingForTree(role: "AXOutline"),
+              "dictation: an app is asked for its accessibility tree only when the focus reads as a bare container")
+        check(Dictation.route("fix the login bug and run the tests") == .type("fix the login bug and run the tests")
+              && Dictation.route("the Vesper app crashed again") == .type("the Vesper app crashed again")
+              && Dictation.route("Vesper, user-apis ka status bata") == .command("user-apis ka status bata")
+              && Dictation.route("विस्पर क्या चल रहा है") == .command("क्या चल रहा है"),
+              "dictation: the name as the first word makes it a command; anywhere else it's text")
+        check(Dictation.spaced("hello", after: "a") == " hello" && Dictation.spaced("hello", after: " ") == "hello"
+              && Dictation.spaced("hello", after: "\n") == "hello" && Dictation.spaced("hello", after: nil) == "hello"
+              && Dictation.spaced(", then", after: "a") == ", then" && Dictation.spaced("hello", after: "(") == "hello",
+              "dictation: one space after a word, none at a line start, after a space or bracket, or before punctuation")
+        check(Dictation.outcome("next step", before: "d", targetPID: 42, frontPID: 42) == .paste(" next step")
+              && Dictation.outcome("next step", before: "d", targetPID: 42, frontPID: 7) == .copy("next step")
+              && Dictation.outcome("next step", before: nil, targetPID: 42, frontPID: nil) == .copy("next step"),
+              "dictation: pasted only into the app it was pressed over; otherwise left on the clipboard")
+        let orb = OrbState()
+        orb.phase = .listening
+        orb.typingInto = "Code"
+        let typing = orb.status
+        orb.phase = .thinking
+        let finishing = orb.status
+        orb.typingInto = nil
+        check(typing == "Typing into Code" && finishing == "Typing into Code" && orb.status == "Thinking",
+              "dictation: the pill says where the words will go while Fn is held")
     }
 
     private static func testAudio() -> Bool {

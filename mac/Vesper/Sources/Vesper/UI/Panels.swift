@@ -53,7 +53,7 @@ final class Overlay: NSObject {
     private let state: OrbState
     private let orb: FloatingPanel
     private let caption: FloatingPanel
-    private let renderer: LiquidOrbRenderer?
+    private let renderer: CoreOrbRenderer?
     private let metal: MTKView?
     private var anchor = Anchor(rawValue: UserDefaults.standard.string(forKey: "anchor") ?? "") ?? .center
     private var screen: NSScreen?
@@ -82,7 +82,7 @@ final class Overlay: NSObject {
     init(state: OrbState, work: BackgroundWork = BackgroundWork()) {
         self.work = work
         self.state = state
-        let made = LiquidOrb.make(state: state)
+        let made = CoreOrb.make(state: state)
         renderer = made.renderer
         metal = made.metal
         orb = FloatingPanel(content: made.view)
@@ -174,7 +174,7 @@ final class Overlay: NSObject {
     }
 
     private func contains(_ point: CGPoint, in frame: CGRect) -> Bool {
-        let radius = min(28, frame.height / 2)
+        let radius = min(WorkPose.cornerRadius, frame.height / 2)
         return CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil).contains(point)
     }
 

@@ -21,10 +21,11 @@ final class CardRelay {
     var paused = false
 }
 
+/// The fills and edges inside a card: obsidian's own.
 enum Ink {
-    static let inverse = Color(nsColor: .textBackgroundColor)
-    static let fill = Color.primary.opacity(0.055)
-    static let border = Color.primary.opacity(0.10)
+    static let inverse = Theme.bg
+    static let fill = Theme.fill
+    static let border = Theme.line
 }
 
 /// Words cut down for a glance: the first clause, never the explanation after it.
@@ -109,22 +110,12 @@ struct CardView: View {
     }
 
     private func surface(@ViewBuilder _ content: () -> some View) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 27, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: WorkPose.cornerRadius, style: .continuous)
         return VStack(alignment: .leading, spacing: 14, content: content)
             .padding(.horizontal, 19).padding(.vertical, 17)
             .frame(width: Self.width, alignment: .leading)
-            .background {
-                Group {
-                    if previewTime != nil {
-                        shape.fill(.linearGradient(colors: [.white.opacity(0.88), .white.opacity(0.68)],
-                                                   startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .overlay(shape.strokeBorder(.white.opacity(0.85), lineWidth: 0.85))
-                    } else {
-                        GlassEffectContainer { Color.clear.glassEffect(.regular, in: shape) }
-                    }
-                }
-                .shadow(color: .black.opacity(0.12), radius: 9, y: 5)
-            }
+            .obsidian(shape, tint: Theme.amber, ticks: true, offline: previewTime != nil)
+            .environment(\.colorScheme, .dark)
     }
 
     nonisolated static func chip(_ option: String) -> String { Glance.button(option) }
@@ -137,21 +128,21 @@ struct CardQueue: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Text(card.title).font(.system(size: 15, weight: .semibold))
+                Text(card.title).font(.jost(16, .regular)).foregroundStyle(Theme.text)
                 Spacer()
                 CardClose { relay.handle(.close) }
             }
             ForEach(Array(card.needs.enumerated()), id: \.element.id) { index, need in
-                if index > 0 { Divider() }
+                if index > 0 { Hairline() }
                 HStack(spacing: 10) {
                     ProjectMark(need: need)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(need.project).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        Text(need.project).font(.jost(14.5, .regular)).foregroundStyle(Theme.text).lineLimit(1)
                         Text(Glance.clause(need.cardLine, words: 8))
-                            .font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
+                            .font(.jost(13, .light)).foregroundStyle(Theme.muted).lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    Text(need.age).font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(need.age).font(.mono(10.5)).foregroundStyle(Theme.dim)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { relay.handle(.focus(need)) }
@@ -168,20 +159,18 @@ struct CardFooter: View {
         if let sending = card.sending {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Sending to \(sending.need.project)…")
-                        .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text("Sending to \(sending.need.project)").coreLabel(10.5, color: Theme.teal).lineLimit(1)
                     Spacer(minLength: 0)
                     Button("Cancel") { relay.handle(.cancel) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 13, weight: .semibold))
+                        .buttonStyle(CoreButtonStyle(primary: false, compact: true))
                 }
                 Countdown(sending: sending)
             }
         } else if let sent = card.sent {
-            Label(sent, systemImage: "checkmark.circle.fill")
-                .font(.system(size: 13, weight: .medium))
+            Label(sent, systemImage: "checkmark.circle")
+                .font(.jost(14, .regular)).foregroundStyle(Theme.tealSoft)
         } else if let hint = card.hint {
-            Text(hint).font(.system(size: 13, weight: .medium))
+            Text(hint).font(.jost(13.5, .regular)).foregroundStyle(Theme.body)
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -199,9 +188,10 @@ struct CardClose: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(.secondary).frame(width: 22, height: 22)
-                .background(Ink.fill, in: Circle())
+            Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                .foregroundStyle(Theme.muted).frame(width: 22, height: 22)
+                .overlay(Circle().strokeBorder(Theme.lineStrong, lineWidth: 0.8))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain).help("Close").accessibilityLabel("Close")
     }
@@ -210,12 +200,12 @@ struct CardClose: View {
 private struct ProjectMark: View {
     let need: NeedCard
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        Text(need.initials)
-            .font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
-            .frame(width: 26, height: 26)
-            .background(Theme.avatar(need.project).gradient, in: shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.75))
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Text(ProjectCode.of(need.project))
+            .font(.mono(10, .medium)).foregroundStyle(Theme.body)
+            .frame(width: 28, height: 26)
+            .background(Theme.raised, in: shape)
+            .overlay(shape.strokeBorder(Theme.lineStrong, lineWidth: 0.8))
             .accessibilityHidden(true)
     }
 }
@@ -237,7 +227,7 @@ struct NeedNotification: View {
         VStack(alignment: .leading, spacing: 13) {
             header
             Text(panel ? need.cardLine : Glance.clause(need.cardLine, words: 10))
-                .font(.system(size: 20, weight: .semibold))
+                .font(.jost(21, .light)).foregroundStyle(Theme.text)
                 .lineLimit(panel ? nil : 1).minimumScaleFactor(0.83)
                 .help(need.cardLine).accessibilityLabel(need.cardLine)
                 .contentShape(Rectangle())
@@ -249,8 +239,8 @@ struct NeedNotification: View {
                 stepList(steps)
             }
             if let secret = reading?.secret, primary && card.stored == secret.name {
-                Label("Saved \(secret.name) in \(secret.file)", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 13, weight: .medium)).lineLimit(1)
+                Label("Saved \(secret.name) in \(secret.file)", systemImage: "checkmark.circle")
+                    .font(.jost(13.5, .regular)).foregroundStyle(Theme.tealSoft).lineLimit(1)
             } else if card.sending == nil || !primary {
                 actions.disabled(card.sending != nil)
             }
@@ -266,25 +256,24 @@ struct NeedNotification: View {
             HStack(spacing: 9) {
                 ProjectMark(need: need)
                 Text(need.project)
-                    .font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                HStack(spacing: 5) {
-                    Circle().fill(need.signal == .needsYou ? Theme.needsDot : .secondary)
-                        .frame(width: 6, height: 6)
-                    Text(need.signal.rawValue.lowercased()).foregroundStyle(.secondary)
+                    .font(.jost(14.5, .medium)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 7) {
+                    StateGlyph(kind: need.signal == .needsYou ? .needs : .quiet, size: 6)
+                    Text(need.signal.rawValue).coreLabel(9.5, color: need.signal == .needsYou ? Theme.amber : Theme.muted)
                 }
                 .fixedSize()
                 Spacer(minLength: 0)
-                Text(need.age).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                Text(need.age).font(.mono(10.5)).monospacedDigit().foregroundStyle(Theme.dim).fixedSize()
             }
-            .font(.system(size: 12, weight: .medium))
             .contentShape(Rectangle()).onTapGesture {
                 if panel { open() } else { relay.open("need:" + need.id) }
             }
             .help(panel ? "Open task" : "Look inside")
             if overflow > 0 {
                 Button("+\(overflow)") { relay.handle(.more) }
-                    .font(.system(size: 12, weight: .semibold)).buttonStyle(.plain)
-                    .padding(.horizontal, 7).frame(height: 22).background(Ink.fill, in: Capsule())
+                    .font(.mono(10.5, .medium)).foregroundStyle(Theme.text).buttonStyle(.plain)
+                    .padding(.horizontal, 7).frame(height: 22)
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.lineStrong, lineWidth: 0.8))
                     .help("Show all pending tasks")
             }
             CardClose {
@@ -304,17 +293,18 @@ struct NeedNotification: View {
         VStack(alignment: .leading, spacing: 9) {
             ForEach(steps.indices, id: \.self) { index in
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    Text("\(index + 1)").font(.system(size: 11, weight: .semibold))
+                    Text("\(index + 1)").font(.mono(10, .medium)).foregroundStyle(Theme.amber)
                         .monospacedDigit().frame(width: 19, height: 19)
-                        .background(Ink.border, in: Circle())
-                    Text(steps[index]).font(.system(size: 13))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.amber.opacity(0.45), lineWidth: 0.8))
+                    Text(steps[index]).font(.jost(14, .light)).foregroundStyle(Theme.body)
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                         .help(steps[index])
                 }
             }
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Ink.fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Theme.amber.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.amber.opacity(0.28), lineWidth: 0.8))
     }
 
     @ViewBuilder
@@ -372,11 +362,11 @@ private struct KeyEntry<Secondary: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             Text("\(secret.name) → \(secret.file)")
-                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
+                .font(.mono(10.5)).foregroundStyle(Theme.muted)
                 .lineLimit(1).truncationMode(.middle)
             Group {
                 if preview {
-                    Text("Paste the key").foregroundStyle(.secondary)
+                    Text("Paste the key").foregroundStyle(Theme.dim)
                 } else {
                     SecureField("Paste the key", text: $key)
                         .textFieldStyle(.plain).onSubmit(save)
@@ -386,9 +376,11 @@ private struct KeyEntry<Secondary: View>: View {
                         .onDisappear { relay.hitRegion("field:" + need.id, nil) }
                 }
             }
-            .font(.system(size: 13))
-            .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 33, alignment: .leading)
-            .background(Ink.fill, in: Capsule())
+            .font(.mono(12.5))
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .background(Theme.fill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.lineStrong, lineWidth: 0.8))
             HStack(spacing: 9) {
                 action(key.isEmpty ? "Paste & save" : "Save", icon: "lock.fill", perform: save)
                     .help("Saves it in the project's \(secret.file). Only the name goes to the agent.")
@@ -409,15 +401,12 @@ func action(_ title: String, icon: String? = nil, primary: Bool = true,
                     perform: @escaping () -> Void) -> some View {
     Button(action: perform) {
         HStack(spacing: 6) {
-            if let icon { Image(systemName: icon).font(.system(size: 11, weight: .semibold)) }
-            Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.9)
+            if let icon { Image(systemName: icon).font(.system(size: 10.5, weight: .semibold)) }
+            Text(title).lineLimit(1).minimumScaleFactor(0.9)
         }
-        .foregroundStyle(primary ? Ink.inverse : .primary)
-        .frame(maxWidth: .infinity, minHeight: 35)
-        .background(primary ? Color.primary : Ink.fill, in: Capsule())
-        .contentShape(Capsule())
+        .frame(maxWidth: .infinity)
     }
-    .buttonStyle(.plain)
+    .buttonStyle(CoreButtonStyle(primary: primary))
 }
 
 /// The few seconds before an answer goes to an agent, drawn as a draining bar.
@@ -429,12 +418,13 @@ private struct Countdown: View {
             let remaining = max(0, min(1, 1 - context.date.timeIntervalSince(sending.began) / sending.seconds))
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Ink.fill)
-                    Capsule().fill(Theme.needsDot).frame(width: proxy.size.width * remaining)
+                    Rectangle().fill(Theme.line)
+                    Rectangle().fill(Theme.teal).frame(width: proxy.size.width * remaining)
+                        .shadow(color: Theme.teal.opacity(0.7), radius: 3)
                 }
             }
         }
-        .frame(height: 4)
+        .frame(height: 2)
     }
 }
 

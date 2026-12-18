@@ -1,8 +1,9 @@
 import AppKit
 import WebKit
 
-/// Vesper's own dashboard window. Voice drives it: "le chalo" moves it to a task in
-/// place, and what you say and what Vesper is doing show live beside the orb.
+/// Vesper's own dashboard window: Vesper Core (web/core), the particle view of every agent.
+/// Voice drives it: "le chalo" moves it to a task or a project in place, and what you say and
+/// what Vesper is doing show live on its status line.
 @MainActor
 final class Dashboard: NSObject, WKNavigationDelegate {
     private var window: NSWindow?
@@ -31,6 +32,12 @@ final class Dashboard: NSObject, WKNavigationDelegate {
         open("#/")
     }
 
+    /// A project's wheel: its agents and what links it to the others.
+    func show(project: String) {
+        guard let route = DashboardRoute.project(project) else { return }
+        open(route)
+    }
+
     /// The route the page is on, e.g. "#/s/<id>", or nil when the window is closed.
     func route() async -> String? {
         guard isOpen, loaded, let web else { return nil }
@@ -56,9 +63,12 @@ final class Dashboard: NSObject, WKNavigationDelegate {
         if window == nil {
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
+            Self.allowFullFrameRate(config.preferences)
             let page = WKWebView(frame: .zero, configuration: config)
             page.navigationDelegate = self
-            page.underPageBackgroundColor = NSColor(red: 0.19, green: 0.125, blue: 0.24, alpha: 1)
+            // Obsidian from the first frame: no white flash before the page paints.
+            page.setValue(false, forKey: "drawsBackground")
+            page.underPageBackgroundColor = Self.obsidian
             let panel = NSWindow(contentRect: rect,
                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                  backing: .buffered, defer: false)
@@ -66,7 +76,7 @@ final class Dashboard: NSObject, WKNavigationDelegate {
             panel.title = "Vesper"
             panel.titleVisibility = .hidden
             panel.titlebarAppearsTransparent = true
-            panel.backgroundColor = NSColor(red: 0.19, green: 0.125, blue: 0.24, alpha: 1)
+            panel.backgroundColor = Self.obsidian
             panel.appearance = NSAppearance(named: .darkAqua)
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             panel.contentView = page
@@ -87,6 +97,26 @@ final class Dashboard: NSObject, WKNavigationDelegate {
         }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private static let obsidian = NSColor(red: 0.02, green: 0.027, blue: 0.043, alpha: 1)
+
+    /// WebKit holds page animation near 60 fps by default. On a 120 Hz display the Core's particles
+    /// can use every frame: turn that preference off when this WebKit exposes it, else change nothing.
+    private static func allowFullFrameRate(_ preferences: WKPreferences) {
+        let list = NSSelectorFromString("_features")
+        let set = NSSelectorFromString("_setEnabled:forFeature:")
+        let key = NSSelectorFromString("key")
+        let type: AnyObject = WKPreferences.self
+        guard type.responds(to: list), preferences.responds(to: set),
+              let features = type.perform(list)?.takeUnretainedValue() as? [NSObject] else { return }
+        for feature in features where feature.responds(to: key) {
+            guard (feature.value(forKey: "key") as? String) == "PreferPageRenderingUpdatesNear60FPSEnabled" else { continue }
+            typealias Setter = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
+            let setter = unsafeBitCast(preferences.method(for: set), to: Setter.self)
+            setter(preferences, set, false, feature)
+            Log.note("dashboard: page animation follows the display's refresh rate")
+        }
     }
 
     func back() async throws {

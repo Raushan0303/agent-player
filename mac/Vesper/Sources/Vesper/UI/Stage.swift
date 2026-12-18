@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// Vesper's stage: every agent (Claude Code and Codex) as Liquid Glass drops. Focusing one
-/// flows it into a big panel with Vesper's verdict, a diagram of the change and the diff,
+/// Vesper's stage: every agent (Claude Code and Codex) as obsidian tiles, the Core's look. Focusing
+/// one flows it into a big panel with Vesper's verdict, a diagram of the change and the diff,
 /// and Approve / Send back. Voice drives it the same way ("isko check karo", "haan sahi hai").
 @MainActor @Observable
 final class StageModel {
@@ -283,18 +283,21 @@ struct StageView: View {
     @Namespace private var drops
 
     var body: some View {
-        GlassEffectContainer(spacing: 22) {
-            VStack(alignment: .leading, spacing: 18) {
-                header
-                if model.focusedID == nil { overview } else { focusLayout }
-            }
-            .padding(24)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        VStack(alignment: .leading, spacing: 18) {
+            header
+            if model.focusedID == nil { overview } else { focusLayout }
         }
+        .padding(26)
         .background {
-            RoundedRectangle(cornerRadius: 38, style: .continuous).fill(.black.opacity(0.34))
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 38, style: .continuous))
+            ZStack {
+                Theme.bg.opacity(0.97)
+                StageGrid().opacity(0.55)
+            }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 38, style: .continuous))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Theme.line, lineWidth: 0.8))
+        .overlay(CornerTicks(color: Theme.teal, length: 10, inset: 8))
         .padding(10)
         .scaleEffect(model.visible ? 1 : 0.9, anchor: .center)
         .opacity(model.visible ? 1 : 0)
@@ -303,45 +306,47 @@ struct StageView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Circle()
-                .fill(.angularGradient(colors: Theme.rim, center: .center, startAngle: .zero, endAngle: .degrees(360)))
-                .frame(width: 26, height: 26)
-                .overlay(Circle().fill(.white.opacity(0.22)).frame(width: 10, height: 10).offset(x: -4, y: -4))
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Vesper").font(.system(size: 19, weight: .semibold))
+        HStack(spacing: 14) {
+            Image(nsImage: Self.mark).frame(width: 30, height: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Vesper").font(.jost(24, .light)).foregroundStyle(Theme.text)
                 Text(model.offline ? "Agent Player isn’t answering on port 7777" : "Every agent, Claude Code and Codex")
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    .coreLabel(9.5)
             }
             if model.focusedID != nil {
                 Button { controller.focus(nil) } label: {
-                    Label("All agents", systemImage: "square.grid.2x2").font(.system(size: 12, weight: .medium))
+                    Label("All agents", systemImage: "square.grid.2x2")
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(CoreButtonStyle(primary: false, compact: true))
                 .padding(.leading, 10)
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
             Spacer()
-            counter("Needs you", model.count(["needs", "stuck"]), .orange)
-            counter("Working", model.count(["working", "waiting"]), Theme.ice)
-            counter("To review", model.count(["done"]), Theme.mint)
+            counter("Needs you", model.count(["needs", "stuck"]), .needs)
+            counter("Working", model.count(["working", "waiting"]), .working)
+            counter("To review", model.count(["done"]), .review)
             Button { controller.onAction(.close) } label: {
-                Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).frame(width: 30, height: 30)
+                Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.muted)
+                    .frame(width: 30, height: 30)
+                    .overlay(Circle().strokeBorder(Theme.lineStrong, lineWidth: 0.8))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Circle())
             .help("Close (Esc)")
         }
     }
 
-    private func counter(_ label: String, _ value: Int, _ tint: Color) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(tint).frame(width: 7, height: 7)
-            Text("\(value)").font(.system(size: 13, weight: .semibold)).monospacedDigit().contentTransition(.numericText())
-            Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
+    private static let mark = OrbGlyph.image(side: 30, color: NSColor(red: 0.18, green: 0.83, blue: 0.75, alpha: 1))
+
+    private func counter(_ label: String, _ value: Int, _ glyph: StateGlyph.Kind) -> some View {
+        HStack(spacing: 8) {
+            StateGlyph(kind: glyph, size: 6)
+            Text("\(value)").font(.mono(13, .medium)).foregroundStyle(Theme.text)
+                .monospacedDigit().contentTransition(.numericText())
+            Text(label).font(.jost(13, .light)).foregroundStyle(Theme.muted)
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .glassEffect(.regular, in: Capsule())
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line, lineWidth: 0.8))
         .animation(.smooth, value: value)
     }
 
@@ -353,17 +358,17 @@ struct StageView: View {
                     let members = groups.filter { section.holds($0.tile.state) }
                     if !members.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            HStack(spacing: 8) {
-                                Circle().fill(Self.tint(section)).frame(width: 7, height: 7)
-                                Text(section.rawValue).font(.system(size: 13, weight: .semibold))
-                                Text("\(members.count)").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                            HStack(spacing: 9) {
+                                StateGlyph(kind: Self.glyph(section), size: 6)
+                                Text(section.rawValue).coreLabel(10.5, color: Theme.text)
+                                Text("\(members.count)").font(.mono(10.5)).foregroundStyle(Theme.dim)
                             }
                             .padding(.leading, 6)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 440), spacing: 14, alignment: .top)], spacing: 14) {
                                 ForEach(members) { group in
                                     StageTileView(tile: group.tile, compact: false, selected: false,
                                                   thinking: model.thinking.contains(group.id), count: group.count)
-                                        .glassEffectID(group.id, in: drops)
+                                        .matchedGeometryEffect(id: group.id, in: drops)
                                         .onTapGesture { controller.focus(group.id) }
                                 }
                             }
@@ -374,7 +379,7 @@ struct StageView: View {
             .padding(4)
             if model.tiles.isEmpty {
                 Text(model.offline ? "Start Agent Player to see your agents." : "No agents in the last day and a half.")
-                    .font(.system(size: 14)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 80)
+                    .font(.jost(15, .light)).foregroundStyle(Theme.muted).frame(maxWidth: .infinity).padding(.top, 80)
             }
         }
         .scrollIndicators(.never)
@@ -383,10 +388,19 @@ struct StageView: View {
 
     static func tint(_ section: StageModel.Section) -> Color {
         switch section {
-        case .needs: .orange
-        case .working: Theme.ice
-        case .review: Theme.mint
-        case .quiet: .gray
+        case .needs: Theme.amber
+        case .working: Theme.teal
+        case .review: Theme.text
+        case .quiet: Theme.dim
+        }
+    }
+
+    static func glyph(_ section: StageModel.Section) -> StateGlyph.Kind {
+        switch section {
+        case .needs: .needs
+        case .working: .working
+        case .review: .review
+        case .quiet: .quiet
         }
     }
 
@@ -397,7 +411,7 @@ struct StageView: View {
                     ForEach(model.groups) { group in
                         StageTileView(tile: group.tile, compact: true, selected: group.id == model.focusedID,
                                       thinking: model.thinking.contains(group.id), count: group.count)
-                            .glassEffectID(group.id, in: drops)
+                            .matchedGeometryEffect(id: group.id, in: drops)
                             .onTapGesture { controller.focus(group.id) }
                     }
                 }
@@ -407,11 +421,33 @@ struct StageView: View {
             .frame(width: 310)
             if let tile = model.focused {
                 StageDetailView(model: model, tile: tile, controller: controller)
-                    .glassEffectID("detail", in: drops)
                     .transition(.asymmetric(insertion: .scale(scale: 0.86, anchor: .leading).combined(with: .opacity),
                                             removal: .opacity))
             }
         }
+    }
+}
+
+/// The dashboard's faint plus marks, every 48 points.
+struct StageGrid: View {
+    var body: some View {
+        Canvas { context, size in
+            var path = Path()
+            let step: CGFloat = 48, arm: CGFloat = 3
+            var y: CGFloat = step / 2
+            while y < size.height {
+                var x: CGFloat = step / 2
+                while x < size.width {
+                    path.move(to: CGPoint(x: x - arm, y: y)); path.addLine(to: CGPoint(x: x + arm, y: y))
+                    path.move(to: CGPoint(x: x, y: y - arm)); path.addLine(to: CGPoint(x: x, y: y + arm))
+                    x += step
+                }
+                y += step
+            }
+            context.stroke(path, with: .color(Theme.muted.opacity(0.14)), lineWidth: 0.8)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -427,19 +463,20 @@ struct StageTileView: View {
             StageAvatar(tile: tile, size: compact ? 34 : 40)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(tile.project).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(tile.project).coreLabel(9.5).lineLimit(1)
                     if count > 1 {
-                        Text("\(count)").font(.system(size: 10.5, weight: .bold)).monospacedDigit()
-                            .padding(.horizontal, 6).padding(.vertical, 1.5)
-                            .background(.white.opacity(0.14), in: Capsule())
+                        Text("×\(count)").font(.mono(10, .medium)).foregroundStyle(Theme.text).monospacedDigit()
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.lineStrong, lineWidth: 0.8))
                             .help("\(count) runs of the same job")
                     }
                     Spacer(minLength: 4)
                     StageStateChip(tile: tile)
                 }
-                Text(tile.title).font(.system(size: compact ? 13.5 : 14.5, weight: .semibold)).lineLimit(compact ? 1 : 2)
+                Text(tile.title).font(.jost(compact ? 14.5 : 16, .regular)).foregroundStyle(Theme.text)
+                    .lineLimit(compact ? 1 : 2)
                 if let line = tile.line, !compact || selected {
-                    Text(line).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(line).font(.jost(13, .light)).foregroundStyle(Theme.muted).lineLimit(1)
                 }
                 if thinking {
                     StageThinking(text: "Vesper is reviewing…").padding(.top, 2)
@@ -451,8 +488,11 @@ struct StageTileView: View {
         .padding(compact ? 12 : 16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        .glassEffect(selected ? .regular.tint(Theme.iris.opacity(0.32)).interactive() : .regular.interactive(),
-                     in: RoundedRectangle(cornerRadius: compact ? 20 : 24, style: .continuous))
+        .background(selected ? Theme.teal.opacity(0.05) : Theme.raised.opacity(0.7),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(selected ? Theme.teal.opacity(0.6) : Theme.line, lineWidth: 0.8))
+        .overlay { if selected { CornerTicks(color: Theme.teal, length: 6, inset: 4) } }
     }
 }
 
@@ -461,17 +501,18 @@ struct StageAvatar: View {
     let size: CGFloat
 
     var body: some View {
-        let initials = tile.project.split { $0 == "-" || $0 == "_" || $0 == " " }.prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
-        Text(initials.isEmpty ? "?" : initials)
-            .font(.system(size: size * 0.36, weight: .semibold)).foregroundStyle(.white)
+        Text(ProjectCode.of(tile.project))
+            .font(.mono(size * 0.27, .medium)).foregroundStyle(Theme.body)
             .frame(width: size, height: size)
-            .background(Theme.avatar(tile.project).gradient, in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
+            .background(Theme.raised, in: RoundedRectangle(cornerRadius: size * 0.18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: size * 0.18, style: .continuous).strokeBorder(Theme.lineStrong, lineWidth: 0.8))
             .overlay(alignment: .bottomTrailing) {
                 Image(systemName: tile.isCodex ? "chevron.left.forwardslash.chevron.right" : "sparkle")
-                    .font(.system(size: size * 0.22, weight: .bold)).foregroundStyle(.white)
+                    .font(.system(size: size * 0.2, weight: .bold))
+                    .foregroundStyle(tile.isCodex ? Theme.text : Color(red: 0.85, green: 0.47, blue: 0.34))
                     .frame(width: size * 0.42, height: size * 0.42)
-                    .background(tile.isCodex ? Color(white: 0.12) : Color(red: 0.85, green: 0.47, blue: 0.34), in: Circle())
-                    .overlay(Circle().stroke(.white.opacity(0.5), lineWidth: 0.8))
+                    .background(Theme.bg, in: Circle())
+                    .overlay(Circle().strokeBorder(Theme.lineStrong, lineWidth: 0.8))
                     .offset(x: 4, y: 4)
             }
     }
@@ -483,19 +524,29 @@ struct StageStateChip: View {
 
     private var tint: Color {
         switch tile.state {
-        case "needs", "stuck": .orange
-        case "working", "waiting": Theme.ice
-        case "done": Theme.mint
+        case "needs", "stuck": Theme.amber
+        case "working", "waiting": Theme.teal
+        case "done": Theme.text
         case "quiet": Theme.rose
-        default: .gray
+        default: Theme.dim
+        }
+    }
+
+    private var glyph: StateGlyph.Kind {
+        switch tile.state {
+        case "needs", "stuck": .needs
+        case "working", "waiting": .working
+        case "done": .review
+        case "quiet": .failed
+        default: .quiet
         }
     }
 
     var body: some View {
-        HStack(spacing: 5) {
-            Circle().fill(tint).frame(width: 6, height: 6)
-                .scaleEffect(pulse ? 1.6 : 1).opacity(pulse ? 0.45 : 1)
-            Text(tile.stateLabel).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(tint)
+        HStack(spacing: 6) {
+            StateGlyph(kind: glyph, size: 5.5)
+                .scaleEffect(pulse ? 1.35 : 1).opacity(pulse ? 0.55 : 1)
+            Text(tile.stateLabel).coreLabel(9, color: tint)
         }
         .onAppear {
             guard tile.state == "working" else { return }
@@ -510,11 +561,11 @@ struct StageVerdictBadge: View {
 
     var tint: Color {
         switch verdict {
-        case "good": Theme.mint
-        case "needs_work": .orange
-        case "wrong": Color(red: 1, green: 0.45, blue: 0.45)
-        case "risky": Color(red: 1, green: 0.6, blue: 0.3)
-        default: .gray
+        case "good": Theme.tealSoft
+        case "needs_work": Theme.amber
+        case "wrong": Theme.rose
+        case "risky": Theme.amberSoft
+        default: Theme.muted
         }
     }
 
@@ -540,10 +591,11 @@ struct StageVerdictBadge: View {
 
     var body: some View {
         Label(label, systemImage: icon)
-            .font(.system(size: small ? 11 : 14, weight: .semibold))
+            .font(.jost(small ? 12 : 15, .medium))
             .foregroundStyle(tint)
             .padding(.horizontal, small ? 8 : 12).padding(.vertical, small ? 3 : 6)
-            .glassEffect(.regular.tint(tint.opacity(0.22)), in: Capsule())
+            .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(tint.opacity(0.45), lineWidth: 0.8))
     }
 }
 
@@ -556,14 +608,14 @@ struct StageThinking: View {
         HStack(spacing: 8) {
             ZStack {
                 ForEach(0..<3) { i in
-                    Circle().fill(Theme.rim[i + 1]).frame(width: 7, height: 7)
+                    Circle().fill(i == 1 ? Theme.text : Theme.teal).frame(width: 5, height: 5)
                         .offset(x: phase ? CGFloat(i - 1) * 7 : 0)
                         .opacity(phase ? 1 : 0.35)
                         .animation(.spring(response: 0.6, dampingFraction: 0.55).repeatForever().delay(Double(i) * 0.12), value: phase)
                 }
             }
             .frame(width: 24)
-            Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+            Text(text).font(.jost(13, .light)).foregroundStyle(Theme.muted)
         }
         .onAppear { phase = true }
     }
@@ -604,22 +656,22 @@ struct StageDetailView: View {
             actionBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .obsidian(RoundedRectangle(cornerRadius: 12, style: .continuous), ticks: true, opacity: 0.9)
     }
 
     private var top: some View {
         HStack(alignment: .top, spacing: 14) {
             StageAvatar(tile: tile, size: 52)
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(tile.project).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                    Text("·").foregroundStyle(.tertiary)
-                    Text(host).font(.system(size: 12)).foregroundStyle(.secondary)
+                HStack(spacing: 9) {
+                    Text(tile.project).coreLabel(10, color: Theme.text)
+                    Text("·").foregroundStyle(Theme.dim)
+                    Text(host).coreLabel(10)
                     StageStateChip(tile: tile)
                 }
-                Text(tile.title).font(.system(size: 22, weight: .semibold)).lineLimit(2)
+                Text(tile.title).font(.jost(28, .light)).foregroundStyle(Theme.text).lineLimit(2)
                 if let line = tile.line {
-                    Text(line).font(.system(size: 13.5)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(line).font(.jost(14.5, .light)).foregroundStyle(Theme.muted).lineLimit(2)
                 }
             }
             Spacer()
@@ -643,7 +695,7 @@ struct StageDetailView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     StageThinking(text: "Reading the conversation, the diff and the code…")
                     Text("This takes a minute or two. I’ll say it out loud when it’s ready.")
-                        .font(.system(size: 12)).foregroundStyle(.tertiary)
+                        .font(.jost(13, .light)).foregroundStyle(Theme.dim)
                 }
                 .transition(.opacity)
             } else if let verdict = detail?.verdict {
@@ -651,14 +703,14 @@ struct StageDetailView: View {
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     if let error = detail?.verdictError {
-                        Text("The last review didn’t finish: \(error)").font(.system(size: 12)).foregroundStyle(.orange)
+                        Text("The last review didn’t finish: \(error)").font(.jost(13, .regular)).foregroundStyle(Theme.amber)
                     }
                     HStack(spacing: 12) {
                         Button { controller.onAction(.verdict(tile.id)) } label: {
-                            Label("Review this work", systemImage: "eye").font(.system(size: 13, weight: .semibold))
+                            Label("Review this work", systemImage: "eye")
                         }
-                        .buttonStyle(.glassProminent)
-                        Text("or say “isko check karo”").font(.system(size: 12)).foregroundStyle(.secondary)
+                        .buttonStyle(CoreButtonStyle())
+                        Text("or say “isko check karo”").font(.jost(13, .light)).foregroundStyle(Theme.muted)
                     }
                 }
             }
@@ -668,7 +720,8 @@ struct StageDetailView: View {
     private func verdictBody(_ verdict: Verdict) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             StageVerdictBadge(verdict: verdict.verdict)
-            Text(verdict.summary).font(.system(size: 14)).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+            Text(verdict.summary).font(.jost(15, .light)).foregroundStyle(Theme.body).lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -679,14 +732,15 @@ struct StageDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(verdict.issues.enumerated()), id: \.offset) { _, issue in
                         HStack(alignment: .top, spacing: 10) {
-                            Circle().fill(severity(issue.severity)).frame(width: 8, height: 8).padding(.top, 5)
+                            Rectangle().strokeBorder(severity(issue.severity), lineWidth: 1.2)
+                                .frame(width: 7, height: 7).rotationEffect(.degrees(45)).padding(.top, 6)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(issue.what).font(.system(size: 13.5, weight: .semibold)).lineLimit(2)
+                                Text(issue.what).font(.jost(14.5, .regular)).foregroundStyle(Theme.text).lineLimit(2)
                                     .fixedSize(horizontal: false, vertical: true)
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text(issue.fix).font(.system(size: 12.5)).foregroundStyle(.secondary).lineLimit(2)
+                                    Text(issue.fix).font(.jost(13.5, .light)).foregroundStyle(Theme.muted).lineLimit(2)
                                     if !issue.where.isEmpty {
-                                        Text(issue.where).font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(1)
+                                        Text(issue.where).font(.mono(10.5)).foregroundStyle(Theme.dim).lineLimit(1)
                                     }
                                 }
                             }
@@ -696,13 +750,13 @@ struct StageDetailView: View {
             }
             if !verdict.did.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("What changed").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+                    Text("What changed").coreLabel(9.5)
                     ForEach(Array(verdict.did.enumerated()), id: \.offset) { _, item in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("•").foregroundStyle(.tertiary)
-                            Text(item.what).font(.system(size: 12.5)).lineLimit(1)
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Text("—").foregroundStyle(Theme.dim)
+                            Text(item.what).font(.jost(13.5, .light)).foregroundStyle(Theme.body).lineLimit(1)
                             if !item.where.isEmpty {
-                                Text(item.where).font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary).lineLimit(1)
+                                Text(item.where).font(.mono(10.5)).foregroundStyle(Theme.dim).lineLimit(1)
                             }
                         }
                     }
@@ -716,9 +770,9 @@ struct StageDetailView: View {
 
     private func severity(_ level: String) -> Color {
         switch level {
-        case "high": Color(red: 1, green: 0.45, blue: 0.45)
-        case "medium": .orange
-        default: .yellow.opacity(0.8)
+        case "high": Theme.rose
+        case "medium": Theme.amber
+        default: Theme.amberSoft.opacity(0.8)
         }
     }
 
@@ -730,23 +784,26 @@ struct StageDetailView: View {
             if detail == nil {
                 StageThinking(text: "Loading…")
             } else if changes.isEmpty {
-                Text("No file changes found for this session.").font(.system(size: 12.5)).foregroundStyle(.secondary)
+                Text("No file changes found for this session.").font(.jost(13.5, .light)).foregroundStyle(Theme.muted)
             } else {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(changes.prefix(24)) { change in
                             Button { withAnimation(.smooth(duration: 0.3)) { model.selectedFile = change.path } } label: {
                                 HStack(spacing: 6) {
-                                    Text(change.name).font(.system(size: 12, weight: change.path == model.selectedFile ? .semibold : .regular))
+                                    Text(change.name).font(.mono(11, change.path == model.selectedFile ? .medium : .regular))
+                                        .foregroundStyle(change.path == model.selectedFile ? Theme.text : Theme.body)
                                         .lineLimit(1)
                                     Spacer(minLength: 4)
-                                    if change.added > 0 { Text("+\(change.added)").foregroundStyle(Theme.mint) }
-                                    if change.removed > 0 { Text("−\(change.removed)").foregroundStyle(Color(red: 1, green: 0.5, blue: 0.5)) }
+                                    if change.added > 0 { Text("+\(change.added)").foregroundStyle(Theme.tealSoft) }
+                                    if change.removed > 0 { Text("−\(change.removed)").foregroundStyle(Theme.rose) }
                                 }
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.mono(10.5))
                                 .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(change.path == model.selectedFile ? Color.white.opacity(0.1) : .clear,
-                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .background(change.path == model.selectedFile ? Theme.teal.opacity(0.07) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(change.path == model.selectedFile ? Theme.teal.opacity(0.4) : .clear, lineWidth: 0.8))
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -765,9 +822,9 @@ struct StageDetailView: View {
     private var actionBar: some View {
         if let decision = model.decision, decision.id == tile.id {
             HStack(spacing: 10) {
-                Image(systemName: decision.good ? "checkmark.circle.fill" : "arrow.uturn.backward.circle.fill")
-                    .foregroundStyle(decision.good ? Theme.mint : .orange)
-                Text(decision.text).font(.system(size: 13.5, weight: .medium))
+                Image(systemName: decision.good ? "checkmark.circle" : "arrow.uturn.backward.circle")
+                    .foregroundStyle(decision.good ? Theme.tealSoft : Theme.amber)
+                Text(decision.text).font(.jost(14.5, .regular)).foregroundStyle(Theme.text)
                 Spacer()
             }
             .padding(.horizontal, 22).padding(.vertical, 16)
@@ -775,20 +832,19 @@ struct StageDetailView: View {
         } else if detail?.verdict != nil, !thinking {
             HStack(spacing: 12) {
                 Button { controller.onAction(.approve(tile.id)) } label: {
-                    Label("Approve", systemImage: "checkmark").font(.system(size: 13.5, weight: .semibold)).padding(.horizontal, 6)
+                    Label("Approve", systemImage: "checkmark").padding(.horizontal, 6)
                 }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.mint.opacity(0.8))
+                .buttonStyle(CoreButtonStyle())
                 Button { controller.onAction(.redo(tile.id)) } label: {
-                    Label("Send back", systemImage: "arrow.uturn.backward").font(.system(size: 13.5, weight: .semibold))
+                    Label("Send back", systemImage: "arrow.uturn.backward")
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(CoreButtonStyle(primary: false))
                 Button { controller.onAction(.verdict(tile.id)) } label: {
-                    Label("Review again", systemImage: "arrow.clockwise").font(.system(size: 12.5))
+                    Label("Review again", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(CoreButtonStyle(primary: false, compact: true))
                 Spacer()
-                Text("Say “haan sahi hai” or “nahi, phir se karo”").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("Say “haan sahi hai” or “nahi, phir se karo”").font(.jost(13, .light)).foregroundStyle(Theme.muted)
             }
             .padding(.horizontal, 22).padding(.vertical, 14)
             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -797,13 +853,13 @@ struct StageDetailView: View {
 
     private func card<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: icon).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.secondary)
+            Label(title, systemImage: icon).coreLabel(10)
             content()
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(.white.opacity(0.08), lineWidth: 0.7))
+        .background(Theme.fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line, lineWidth: 0.8))
     }
 }
 
@@ -814,10 +870,11 @@ struct FlowChips: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 Label(item.0, systemImage: item.1 ? "checkmark.seal" : "questionmark.circle")
-                    .font(.system(size: 12)).lineLimit(1)
-                    .foregroundStyle(item.1 ? Theme.mint : .orange)
+                    .font(.jost(13, .regular)).lineLimit(1)
+                    .foregroundStyle(item.1 ? Theme.tealSoft : Theme.amber)
                     .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background((item.1 ? Theme.mint : Color.orange).opacity(0.1), in: Capsule())
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder((item.1 ? Theme.tealSoft : Theme.amber).opacity(0.4), lineWidth: 0.8))
             }
         }
     }
@@ -831,15 +888,15 @@ struct DiffView: View {
         ScrollView([.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0) {
                 Text("\(change.repo.map { $0 + "/" } ?? "")\(change.rel)  ·  \(change.state)")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
+                    .font(.mono(10.5, .medium)).foregroundStyle(Theme.muted)
                     .padding(.bottom, 6)
                 if lines.isEmpty || (lines.count == 1 && lines[0].isEmpty) {
                     Text(change.state == "committed" ? "Already committed." : "No diff to show.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .font(.jost(13, .light)).foregroundStyle(Theme.muted)
                 }
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                     Text(line.isEmpty ? " " : String(line))
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(.mono(11))
                         .foregroundStyle(color(line))
                         .padding(.horizontal, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -849,23 +906,24 @@ struct DiffView: View {
             .padding(10)
             .textSelection(.enabled)
         }
-        .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Theme.bg.opacity(0.8), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line, lineWidth: 0.8))
         .id(change.path)
         .transition(.opacity)
     }
 
     private func color(_ line: Substring) -> Color {
-        if line.hasPrefix("+++") || line.hasPrefix("---") { return .secondary }
-        if line.hasPrefix("+") { return Color(red: 0.6, green: 0.95, blue: 0.75) }
-        if line.hasPrefix("-") { return Color(red: 1, green: 0.62, blue: 0.62) }
-        if line.hasPrefix("@@") { return Theme.iris }
-        return .primary.opacity(0.78)
+        if line.hasPrefix("+++") || line.hasPrefix("---") { return Theme.muted }
+        if line.hasPrefix("+") { return Theme.tealSoft }
+        if line.hasPrefix("-") { return Theme.rose }
+        if line.hasPrefix("@@") { return Theme.dim }
+        return Theme.body.opacity(0.85)
     }
 
     private func background(_ line: Substring) -> Color {
         if line.hasPrefix("+++") || line.hasPrefix("---") { return .clear }
-        if line.hasPrefix("+") { return Color.green.opacity(0.1) }
-        if line.hasPrefix("-") { return Color.red.opacity(0.1) }
+        if line.hasPrefix("+") { return Theme.teal.opacity(0.07) }
+        if line.hasPrefix("-") { return Theme.rose.opacity(0.07) }
         return .clear
     }
 }

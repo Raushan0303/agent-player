@@ -7,6 +7,8 @@ struct VesperMain {
         // The computer agent's PreToolUse hook and its Mac tools run as this binary.
         if CommandLine.arguments.contains("--guard") { Guard.run() }
         if CommandLine.arguments.contains("--mac-tools") { MacServer.run() }
+        // Jost and JetBrains Mono, before any view is made.
+        Typeface.register()
         if CommandLine.arguments.contains("--selftest") {
             exit(SelfTest.run() ? EXIT_SUCCESS : EXIT_FAILURE)
         }
