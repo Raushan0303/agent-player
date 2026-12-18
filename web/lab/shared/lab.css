@@ -1,0 +1,35 @@
+/* Vesper Lab: shared tokens for every shape demo. Demos add their own CSS on top. */
+@font-face { font-family: 'Jost'; src: url('/static/core/fonts/jost.woff2') format('woff2'); font-weight: 200 700; font-display: swap; }
+@font-face { font-family: 'JetBrains Mono'; src: url('/static/core/fonts/jetbrains-mono.woff2') format('woff2'); font-weight: 300 600; font-display: swap; }
+
+:root {
+  --bg: #05070b;
+  --bg-2: #0a0f14;
+  --text: #f4f1ea;
+  --muted: #94a3b8;
+  --dim: #5b6779;
+  --line: rgba(148, 163, 184, 0.16);
+  --teal: #2dd4bf;
+  --teal-deep: #0f766e;
+  --amber: #f59e0b;
+  --rose: #fb7185;
+  --glass: rgba(10, 14, 20, 0.62);
+  --glass-line: rgba(244, 241, 234, 0.08);
+  --sans: 'Jost', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+}
+
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans);
+  -webkit-font-smoothing: antialiased; overflow: hidden; }
+
+/* The one state language, the same in every demo. */
+.glyph { display: inline-block; flex: none; width: 8px; height: 8px; vertical-align: middle; }
+.glyph-working { border-radius: 50%; background: var(--teal); box-shadow: 0 0 8px rgba(45, 212, 191, 0.7); }
+.glyph-needs { width: 7px; height: 7px; background: var(--amber); transform: rotate(45deg); box-shadow: 0 0 10px rgba(245, 158, 11, 0.75); }
+.glyph-review { border-radius: 50%; border: 1.5px solid rgba(244, 241, 234, 0.7); box-sizing: border-box; }
+.glyph-idle { border-radius: 50%; background: var(--dim); }
+
+/* Frame-rate readout: demos only, F toggles it. */
+.lab-fps { position: fixed; right: 14px; bottom: 12px; z-index: 50; pointer-events: none;
+  font: 500 11px/1 var(--mono); letter-spacing: 0.04em; color: var(--dim); }
+.lab-fps.off { display: none; }

@@ -1,0 +1,65 @@
+{
+  "machine": { "name": "Mac", "online": true },
+  "summary": { "needs": 2, "working": 2, "review": 4, "idle": 2 },
+  "legend": {
+    "working": "working",
+    "needs": "needs you",
+    "review": "done, to review",
+    "idle": "idle"
+  },
+  "projects": [
+    {
+      "id": "agent-player",
+      "name": "agent-player",
+      "state": "needs",
+      "sessions": [
+        { "id": "ap-1", "title": "Make Vesper Core smooth", "state": "working", "doing": "Measuring frame times",
+          "agents": [ { "id": "ap-1-a", "name": "renderer", "state": "working", "doing": "Moving the drawing to the GPU" } ] },
+        { "id": "ap-2", "title": "Activity view", "state": "needs",
+          "ask": { "kind": "reply", "text": "Add the five test contacts so testing can start" } },
+        { "id": "ap-3", "title": "Agents view", "state": "idle" }
+      ]
+    },
+    {
+      "id": "doubt-platform",
+      "name": "doubt-platform",
+      "state": "working",
+      "sessions": [
+        { "id": "dp-1", "title": "Studio login for testers", "state": "working", "doing": "Writing a reply",
+          "agents": [ { "id": "dp-1-a", "name": "explorer", "state": "working", "doing": "Reading the login flow" } ] },
+        { "id": "dp-2", "title": "Remote tool server", "state": "review",
+          "ask": { "kind": "review", "text": "Check the explanation of the new tool server" } }
+      ]
+    },
+    {
+      "id": "user-apis",
+      "name": "user-apis",
+      "state": "needs",
+      "sessions": [
+        { "id": "ua-1", "title": "Replies on the test server", "state": "needs",
+          "ask": { "kind": "reply", "text": "Test pull request #2 on the test server and reply" } }
+      ]
+    },
+    {
+      "id": "video-studio",
+      "name": "video-studio",
+      "state": "review",
+      "sessions": [
+        { "id": "vs-1", "title": "Cheaper rendering", "state": "review",
+          "ask": { "kind": "review", "text": "Read why rendering is expensive and how to make it cheaper" } },
+        { "id": "vs-2", "title": "Reel 61", "state": "review",
+          "ask": { "kind": "review", "text": "Reel 61 is live: check the PDF comment" } },
+        { "id": "vs-3", "title": "Explainer scenes", "state": "idle" }
+      ]
+    },
+    {
+      "id": "agent-mesh",
+      "name": "agent-mesh",
+      "state": "review",
+      "sessions": [
+        { "id": "am-1", "title": "Before and after review page", "state": "review",
+          "ask": { "kind": "review", "text": "Open the before and after review page" } }
+      ]
+    }
+  ]
+}
