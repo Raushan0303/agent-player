@@ -91,6 +91,7 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
 .panel { position: fixed; right: 0; top: 62px; bottom: 0; width: 376px; padding: 18px 28px 22px; border-left: 1px solid var(--line);
   background: linear-gradient(to right, rgba(5, 7, 11, 0.55), rgba(5, 7, 11, 0.92) 30%); display: flex; flex-direction: column; overflow-y: auto; scrollbar-width: none; z-index: 2;
   animation: panelIn 0.6s cubic-bezier(0.2, 0.8, 0.2, 1); user-select: text; }
+.panel[hidden] { display: none; }
 .panel::-webkit-scrollbar { display: none; }
 @keyframes panelIn { from { opacity: 0; transform: translateX(18px); } }
 .pn-head { display: flex; gap: 14px; font-size: 11px; color: var(--muted); }
@@ -176,7 +177,7 @@ body[data-voice='listening'] #status { color: var(--teal); }
 .lbl-link { display: flex; flex-direction: column; align-items: center; font: 400 13.5px var(--sans); color: var(--text); text-shadow: 0 0 8px #05070b; }
 .lbl-link small, .lbl-ref small { font: 10px var(--mono); color: var(--teal); letter-spacing: 0.06em; }
 .lbl-node { font: 11px var(--mono); color: var(--text); letter-spacing: 0.06em; }
-.lbl-leaf { white-space: normal; width: 150px; text-align: center; font: 400 13px/1.25 var(--sans); color: var(--text); text-shadow: 0 0 8px #05070b, 0 0 2px #05070b; }
+.lbl-leaf { white-space: normal; width: 128px; text-align: center; font: 400 13px/1.25 var(--sans); color: var(--text); text-shadow: 0 0 8px #05070b, 0 0 2px #05070b; }
 .lbl-leaf.is-needs { color: #fde3b0; }
 .lbl-leaf.is-working { color: #ccfbf1; }
 .lbl-ref { display: flex; flex-direction: column; align-items: center; font: 400 12.5px var(--sans); color: var(--text); }

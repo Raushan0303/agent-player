@@ -128,13 +128,16 @@ export class Engine {
       this.fading = this.fading.concat(previous.map((L) => ({ ...L, fadeFrom: t })));
     }
     this.mouse.moved = true;
-    this.flows = (scene.flows || []).map((F) => ({ ...F, ...prepPath(F.pts), start: t + (quiet ? 0 : lineDelay + 0.4) }));
+    // A live update keeps the flows' rhythm and the leaders already drawn.
+    this.flows = (scene.flows || []).map((F) => ({ ...F, ...prepPath(F.pts), start: quiet ? 0 : t + lineDelay + 0.4 }));
     this.hits = scene.hits || [];
+    const hovered = this.hover?.id;
     this.hover = null;
     this.hl.fill(0);
-    this._setLabels(scene.labels || [], quiet ? 0 : lineDelay + 0.2);
-    this._setCallouts(scene.callouts || [], quiet ? 0 : lineDelay + 0.5);
-    this.leaders = (scene.leaders || []).map((L, i) => ({ ...L, start: t + (quiet ? 0 : lineDelay + 0.35 + i * 0.05) }));
+    if (quiet && hovered) this.mouse.moved = true;
+    this._setLabels(scene.labels || [], quiet ? 0 : lineDelay + 0.2, quiet);
+    this._setCallouts(scene.callouts || [], quiet ? 0 : lineDelay + 0.5, quiet);
+    this.leaders = (scene.leaders || []).map((L, i) => ({ ...L, start: quiet ? t - 10 : t + lineDelay + 0.35 + i * 0.05 }));
 
     const N = this.N;
     const n = Math.min(scene.count, N);
@@ -175,17 +178,18 @@ export class Engine {
       this.at[i] = t + (quiet ? 0 : (launch ? 0.2 : 0.03) + (launch ? 1.05 : 0.5) * (0.55 * clamp(dist, 0, 1.4) + 0.45 * s));
       this.k[i] = quiet ? 16 + 10 * s2 : 6.5 + 9 * s2;
       if (launch) {
-        // Light rains in from a wide shell, already moving.
+        // Light bursts out across the whole view as streaks, then gathers into the shape.
         const th = Math.PI * 2 * fract(s * 5.3 + s2), ph = Math.acos(2 * fract(s2 * 7.7 + s * 0.3) - 1);
-        const r = 4.2 + 4 * fract(s * 11.3);
+        const r = 0.6 + 2.6 * Math.sqrt(fract(s * 11.3));
         this.px[i] = cx + r * Math.sin(ph) * Math.cos(th);
-        this.py[i] = cy + r * Math.cos(ph) * 0.7 + 1.2;
+        this.py[i] = cy + r * Math.cos(ph) * 0.8;
         this.pz[i] = cz + r * Math.sin(ph) * Math.sin(th);
-        const sp = 1.4 + 2.2 * s2;
-        this.vx[i] = -Math.sin(th) * sp;
-        this.vz[i] = Math.cos(th) * sp;
-        this.vy[i] = -1.2 * sp;
-        this.al[i] = 0;
+        const dth = Math.PI * 2 * fract(s2 * 19.7), dph = Math.acos(2 * fract(s * 23.1) - 1);
+        const sp = 2.6 + 3.4 * fract(s2 * 5.9);
+        this.vx[i] = Math.sin(dph) * Math.cos(dth) * sp;
+        this.vy[i] = Math.cos(dph) * sp;
+        this.vz[i] = Math.sin(dph) * Math.sin(dth) * sp;
+        this.al[i] = 0.35 + 0.4 * s2;
       }
     }
     if (!quiet && !reduced) {
@@ -206,8 +210,8 @@ export class Engine {
   }
 
   _prepLine(L, i, base, t) {
-    const { cum, total } = prepPath(L.pts);
-    const dur = L.dur ?? clamp(0.35 + total * 0.32, 0.35, 1.3);
+    const { cum, total } = L.segs ? { cum: null, total: L.pts.length / 6 } : prepPath(L.pts);
+    const dur = L.dur ?? (L.segs ? 0.7 : clamp(0.35 + total * 0.32, 0.35, 1.3));
     return { width: 1, alpha: 0.5, tint: TINT.SLATE, ...L, cum, total, dur, start: t + base + (L.delay ?? i * 0.004) };
   }
 
@@ -228,34 +232,57 @@ export class Engine {
   }
 
   // ---- labels -------------------------------------------------------------------
-  _setLabels(list, delay) {
+  /** Labels pinned in space. A live update reuses the ones that didn't change, so nothing flickers. */
+  _setLabels(list, delay, quiet = false) {
+    const spare = new Map();
     for (const old of this.labels) {
-      old.el.classList.remove('on');
-      old.el.classList.add('off');
-      setTimeout(() => old.el.remove(), 450);
+      const key = old.cls + '|' + old.html;
+      if (quiet && !spare.has(key)) spare.set(key, old);
+      else this._drop(old.el);
     }
     this.labels = list.map((L, i) => {
+      const key = (L.cls || '') + '|' + L.html;
+      const kept = spare.get(key);
+      if (kept) {
+        spare.delete(key);
+        return { ...L, cls: L.cls || '', el: kept.el, start: kept.start, shown: kept.shown, x0: kept.x0, y0: kept.y0, r0: kept.r0 };
+      }
       const el = document.createElement('div');
       el.className = 'lbl ' + (L.cls || '');
       el.innerHTML = L.html;
       if (L.id) el.dataset.id = L.id;
       this.layer.appendChild(el);
-      return { ...L, el, start: this.t + delay + (L.delay ?? i * 0.025), shown: false, x0: NaN, y0: NaN };
+      return { ...L, cls: L.cls || '', el, start: this.t + delay + (quiet ? 0 : L.delay ?? i * 0.025), shown: false, x0: NaN, y0: NaN };
     });
+    for (const old of spare.values()) this._drop(old.el);
   }
 
-  _setCallouts(list, delay) {
+  _drop(el) {
+    el.classList.remove('on');
+    el.classList.add('off');
+    setTimeout(() => el.remove(), 450);
+  }
+
+  _setCallouts(list, delay, quiet = false) {
+    const spare = new Map();
     for (const old of this.callouts) {
-      old.el.classList.remove('on');
-      setTimeout(() => old.el.remove(), 450);
+      const key = old.corner + '|' + old.big + '|' + old.small;
+      if (quiet && !spare.has(key)) spare.set(key, old);
+      else { old.el.classList.remove('on'); setTimeout(() => old.el.remove(), 450); }
     }
     this.callouts = list.map((C, i) => {
+      const kept = spare.get(C.corner + '|' + C.big + '|' + C.small);
+      if (kept) {
+        spare.delete(C.corner + '|' + C.big + '|' + C.small);
+        return { ...C, el: kept.el, start: kept.start, shown: kept.shown, rect: kept.rect, _w: kept._w, _h: kept._h };
+      }
       const el = document.createElement('div');
       el.className = `callout callout--${C.corner} ${C.cls || ''}`;
       el.innerHTML = `<b>${C.big}</b><span>${C.small}</span>`;
       this.layer.appendChild(el);
       return { ...C, el, start: this.t + delay + i * 0.18, shown: false, rect: null };
     });
+    for (const old of spare.values()) { old.el.classList.remove('on'); setTimeout(() => old.el.remove(), 450); }
   }
 
   // ---- input --------------------------------------------------------------------
@@ -435,7 +462,7 @@ export class Engine {
     const drift = this.drift ? Math.sin(this.t * 0.11) * this.drift : 0;
     const yaw = c.yaw + u.yaw + this.spin + drift + p.x * 0.045;
     const tilt = clamp(c.tilt + u.tilt + p.y * 0.03, -0.35, 1.5);
-    const scale = Math.min(this.W * 0.62, this.H) * 0.36;
+    const scale = Math.min(this.W * 0.62, this.H) * 0.31;
     this.B = {
       yaw, tilt, cy: Math.cos(yaw), sy: Math.sin(yaw), ct: Math.cos(tilt), st: Math.sin(tilt),
       dist: c.dist * u.zoom, lx: c.x, ly: c.y, lz: c.z, cx: this.W * c.shift, cyS: this.H * (0.5 + c.lift), scale,
@@ -494,7 +521,7 @@ export class Engine {
       let g = groups.get(key);
       if (!g) groups.set(key, (g = { tint: L.tint, aq: Math.round(a * AQ), width: L.width, glow: L.glow, dash: L.dash, list: [] }));
       g.list.push([L, r]);
-      if (r < 1 && !this.reduced) heads.push([L, r]);
+      if (r < 1 && !this.reduced && !L.segs) heads.push([L, r]);
     };
     for (const L of this.fading) {
       const fade = 1 - (t - L.fadeFrom) / 0.35;
@@ -527,9 +554,23 @@ export class Engine {
   /** Adds the stretch of a path between fractions a and b to the current canvas path. */
   _trace(L, a, b) {
     const ctx = this.ctx, pts = L.pts, cum = L.cum, total = L.total, n = pts.length / 3;
+    const p = this._tp || (this._tp = new Float32Array(4));
+    if (L.segs) {
+      // pairs of points: tick marks, dividers, hatching
+      const upto = Math.ceil(b * total - 1e-6);
+      for (let j = Math.floor(a * total); j < upto; j++) {
+        this.project(pts[6 * j], pts[6 * j + 1], pts[6 * j + 2], p);
+        if (p[2] <= 0.05) continue;
+        const x0 = p[0], y0 = p[1];
+        this.project(pts[6 * j + 3], pts[6 * j + 4], pts[6 * j + 5], p);
+        if (p[2] <= 0.05) continue;
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(p[0], p[1]);
+      }
+      return;
+    }
     const s0 = a * total, s1 = b * total;
     let started = false;
-    const p = this._tp || (this._tp = new Float32Array(4));
     for (let i = 0; i < n - 1; i++) {
       const c0 = cum[i], c1 = cum[i + 1];
       if (c1 < s0) continue;

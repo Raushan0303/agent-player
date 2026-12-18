@@ -141,13 +141,14 @@ export class Builder {
 
 export function fleet(model, { cap = 3600 } = {}) {
   const b = new Builder(cap);
-  const PLATE = 1.32, DIE = 0.54, BASE = 0.34, TOP = 0.44;
+  const PLATE = 1.32, DIE = 0.64, BASE = 0.34, TOP = 0.45;
   const blocks = model.blocks.slice(0, 16);
   const nb = Math.max(1, blocks.length);
   const cols = Math.ceil(Math.sqrt(nb)), rows = Math.ceil(nb / cols);
   const A = DIE - 0.06, gap = 0.032;
   const cw = (2 * A - gap * (cols - 1)) / cols, ch = (2 * A - gap * (rows - 1)) / rows;
   const geo = [];
+  let hands = 0;
 
   // plate
   const sq = (h, y) => [[-h, y, -h], [h, y, -h], [h, y, h], [-h, y, h], [-h, y, -h]];
@@ -202,7 +203,7 @@ export function fleet(model, { cap = 3600 } = {}) {
     b.hits.push({ id, kind: 'project', name: blk.name, poly: new Float32Array([x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1]), range: [start, b.n - start] });
     b.label(cxk, y + 0.012, czk, esc(blk.code), 'lbl-code ' + (live ? 'is-' + blk.state : 'is-dim'), { dy: 0 });
     if (blk.state === 'needs') {
-      const top = y + 0.62;
+      const top = y + 0.72 + (hands++ % 3) * 0.2;
       const beam = [[cxk, y, czk], [cxk, top, czk]];
       b.line(beam, { tint: TINT.AMBER, alpha: 0.55, glow: true, width: 1.1, key: 'beam-' + blk.name });
       b.flow(beam, { tint: TINT.AMBER, period: 1.5, dur: 1.1, len: 0.3, phase: k * 0.37 });
@@ -300,7 +301,7 @@ export function fleet(model, { cap = 3600 } = {}) {
 
   return b.scene({
     name: 'fleet', axis: 'y', radius: 1.6, drift: 0.2,
-    camera: { yaw: -0.62, tilt: 0.98, dist: 4.7, x: 0, y: 0.16, z: 0, shift: model.shift ?? 0.57, lift: 0.02 },
+    camera: { yaw: -0.62, tilt: 0.98, dist: 5.2, x: 0, y: 0.2, z: 0, shift: model.shift ?? 0.57, lift: 0.03 },
     dust: { r0: 2.3, r1: 5.6, y0: -1.3, y1: 2.6, alpha: 0.17 },
     geo, leadPaths: pairs,
   });
@@ -371,8 +372,10 @@ export function wheel(model, { cap = 3600 } = {}) {
   b.line(frame, { tint: TINT.WHITE, alpha: 0.75, width: 1.1, key: 'br-out' });
   b.line(arc(B0, -bA, bA, 40), { tint: TINT.WHITE, alpha: 0.5, key: 'br-in' });
   for (const s of [-1, 1]) {
+    // bracket ends: out along the radius, then a short hook back toward the middle
     const a = s * bA, c = Math.cos(a), si = Math.sin(a);
-    b.line([[c * (B0 - 0.03), si * (B0 - 0.03), 0], [c * (B1 + 0.05), si * (B1 + 0.05), 0], [c * (B1 + 0.05) - s * 0.0 + 0.05, si * (B1 + 0.05) + s * 0.05, 0]],
+    const ox = c * (B1 + 0.05), oy = si * (B1 + 0.05);
+    b.line([[c * (B0 - 0.03), si * (B0 - 0.03), 0], [ox, oy, 0], [ox + s * si * 0.06, oy - s * c * 0.06, 0]],
       { tint: TINT.WHITE, alpha: 0.8, key: 'br-cap' + s });
   }
   const rule = [];
@@ -412,7 +415,10 @@ export function wheel(model, { cap = 3600 } = {}) {
       const o = (s - (strands - 1) / 2) * 0.012;
       const p0 = [Math.cos(as + o * 0.6) * (R0 - 0.01), Math.sin(as + o * 0.6) * (R0 - 0.01), 0];
       const p3 = [Math.cos(ae + o) * (R0 - 0.01), Math.sin(ae + o) * (R0 - 0.01), 0];
-      const p1 = [p0[0] * 0.42 + o, p0[1] * 0.42 - o, 0], p2 = [p3[0] * 0.42 - o, p3[1] * 0.42 + o, 0];
+      // far projects: the bundle sweeps through the middle; near ones: a gentle arc inside the ring
+      const gapAng = Math.abs(Math.atan2(Math.sin(ae - as), Math.cos(ae - as)));
+      const pull = lerp(0.88, 0.36, clamp(gapAng / Math.PI, 0, 1));
+      const p1 = [p0[0] * pull + o, p0[1] * pull - o, 0], p2 = [p3[0] * pull - o, p3[1] * pull + o, 0];
       const pts = bez(p0, p1, p2, p3, 40);
       const center = s === Math.floor(strands / 2);
       b.line(pts, { tint: TINT.TEAL, alpha: center ? 0.7 : 0.26, glow: center, width: center ? 1.1 : 0.8, key: `bundle-${lk.name}-${s}`, delay: 0.1 + i * 0.06 });
@@ -421,14 +427,20 @@ export function wheel(model, { cap = 3600 } = {}) {
         b.dots(along(pts, 0.06), TINT.TEAL, 0.55);
       }
     }
-    const rl = 1.44;
-    b.line([[Math.cos(ae) * (R1 + 0.05), Math.sin(ae) * (R1 + 0.05), 0], [Math.cos(ae) * (rl - 0.06), Math.sin(ae) * (rl - 0.06), 0]], { tint: TINT.TEAL, alpha: 0.5, key: 'lk-' + lk.name });
-    b.label(Math.cos(ae) * rl, Math.sin(ae) * rl, 0, `${esc(lk.name)}<small>${esc(lk.code)}</small>`, 'lbl-link');
+    const wrapped = Math.atan2(Math.sin(ae), Math.cos(ae));
+    if (Math.abs(wrapped) < bA + 0.22) {
+      // behind the bracket: name it just inside the ring instead
+      b.label(Math.cos(ae) * 0.8, Math.sin(ae) * 0.8, 0, `${esc(lk.name)}<small>${esc(lk.code)}</small>`, 'lbl-link');
+    } else {
+      const rl = 1.4;
+      b.line([[Math.cos(ae) * (R1 + 0.05), Math.sin(ae) * (R1 + 0.05), 0], [Math.cos(ae) * (rl - 0.06), Math.sin(ae) * (rl - 0.06), 0]], { tint: TINT.TEAL, alpha: 0.5, key: 'lk-' + lk.name });
+      b.label(Math.cos(ae) * rl, Math.sin(ae) * rl, 0, `${esc(lk.name)}<small>${esc(lk.code)}</small>`, 'lbl-link');
+    }
   });
 
   return b.scene({
     name: 'wheel', axis: 'z', radius: 1.3,
-    camera: { yaw: 0, tilt: 0.12, dist: 3.9, x: 0.08, y: 0, z: 0, shift: model.shift ?? 0.43, lift: 0 },
+    camera: { yaw: 0, tilt: 0.12, dist: 4.6, x: 0.1, y: 0, z: 0, shift: model.shift ?? 0.485, lift: 0 },
     dust: { r0: 2.1, r1: 4.6, y0: -1.6, y1: 1.6, alpha: 0.14 },
   });
 }
@@ -464,7 +476,7 @@ export function tree(model, { cap = 3600 } = {}) {
   const leaves = model.leaves.slice(0, 8);
   const n = leaves.length;
   leaves.forEach((leaf, i) => {
-    const x = n === 1 ? 0 : lerp(-0.8, 0.8, i / (n - 1));
+    const x = n === 1 ? 0 : lerp(-0.86, 0.86, i / (n - 1));
     const y = i % 2 === 0 ? -0.4 : -0.66;
     const tint = STATE_TINT[leaf.state] ?? TINT.WHITE;
     const pts = bez([node[0], node[1] - 0.035, 0], [0, -0.12, 0], [x * 0.78, y + 0.32, 0], [x, y + 0.03, 0], 30);
@@ -520,7 +532,7 @@ export function tree(model, { cap = 3600 } = {}) {
     }
     if (live) b.flow(strand, { tint, period: 3 + j * 0.4, dur: 1.6, len: 0.25, phase: i * 0.3 });
     b.hits.push({ id: 'a:' + o.sid, kind: 'agent', sid: o.sid, x: nx, y: ny, z: 0, r: 0.045, range: [start, b.n - start] });
-    b.label(nx, ny + 0.045, 0, esc(o.code), 'lbl-other ' + (live ? 'is-' + o.state : ''), { ay: '-100%' });
+    if (live) b.label(nx, ny + 0.03 + (j % 2) * 0.05, 0, esc(o.code), 'lbl-other is-' + o.state, { ay: '-100%' });
   });
 
   return b.scene({

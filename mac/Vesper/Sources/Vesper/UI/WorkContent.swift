@@ -11,17 +11,15 @@ extension WorkItem {
         }
     }
 
+    /// The Core's signals: amber when it waits on the user, rose when it failed, teal for work.
     var tint: Color {
-        if kind == .answer { return .indigo }
-        if phase == .needsYou { return Theme.needsDot }
-        if phase == .failed { return .red }
-        if phase == .done { return .green }
+        if phase == .needsYou { return Theme.amber }
+        if phase == .failed { return Theme.rose }
+        if phase == .done { return Theme.tealSoft }
         switch kind {
-        case .ask: return .teal
-        case .review: return .purple
-        case .computer: return .blue
-        case .need: return Theme.needsDot
-        case .answer: return .indigo
+        case .ask, .computer, .answer: return Theme.teal
+        case .review: return Theme.text
+        case .need: return Theme.amber
         }
     }
 
@@ -36,14 +34,21 @@ extension WorkItem {
     }
 }
 
+/// A hairline rule, the Core's divider.
+struct Hairline: View {
+    var body: some View { Rectangle().fill(Theme.line).frame(height: 0.8).accessibilityHidden(true) }
+}
+
 struct WorkMark: View {
     let item: WorkItem
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         Image(systemName: item.icon)
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: 12, weight: .medium))
             .foregroundStyle(item.tint)
             .frame(width: 26, height: 26)
-            .background(item.tint.opacity(0.13), in: Circle())
+            .background(item.tint.opacity(0.09), in: shape)
+            .overlay(shape.strokeBorder(item.tint.opacity(0.32), lineWidth: 0.8))
             .accessibilityHidden(true)
     }
 }
@@ -57,38 +62,39 @@ struct WorkLabel: View {
 
     var body: some View {
         Button { relay.open(item.id) } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 9) {
                 WorkMark(item: item)
-                Text(item.project).font(.system(size: 13, weight: .semibold)).truncationMode(.middle)
+                Text(item.project).font(.jost(14, .regular)).foregroundStyle(Theme.text).truncationMode(.middle)
                 Spacer(minLength: 0)
                 if item.terminal {
                     Image(systemName: item.phase == .done ? "checkmark" : "exclamationmark.circle")
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(item.tint)
+                        .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(item.tint)
                 }
                 Text(item.status)
-                    .font(.system(size: 12, weight: .medium)).monospacedDigit()
-                    .foregroundStyle(item.phase == .needsYou ? .primary : .secondary)
+                    .font(.mono(10.5)).kerning(0.5).textCase(.uppercase).monospacedDigit()
+                    .foregroundStyle(item.phase == .needsYou ? Theme.amber : Theme.muted)
                     .layoutPriority(1)
                     .opacity(showsHide ? 0 : 1)
             }
             .lineLimit(1)
-            .padding(.leading, 8).padding(.trailing, 16)
+            .padding(.leading, 7).padding(.trailing, 14)
             .frame(width: WorkPose.chipSize.width, height: WorkPose.chipSize.height)
-            .background(item.phase == .needsYou ? Theme.needsDot.opacity(0.14) : Color.clear, in: Capsule())
-            .contentShape(Capsule())
+            .background(item.phase == .needsYou ? Theme.amber.opacity(0.06) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: WorkPose.cornerRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: WorkPose.cornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .overlay(alignment: .trailing) {
             if showsHide {
                 Button { relay.dismiss(item.id) } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10.5, weight: .bold)).foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Ink.fill, in: Circle())
+                        .font(.system(size: 9.5, weight: .bold)).foregroundStyle(Theme.muted)
+                        .frame(width: 22, height: 22)
+                        .overlay(Circle().strokeBorder(Theme.lineStrong, lineWidth: 0.8))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .padding(.trailing, 8)
+                .padding(.trailing, 9)
                 .help("Hide until it needs you again")
                 .transition(.opacity)
             }
@@ -131,7 +137,7 @@ struct WorkDetail: View {
                 case .ask: question
                 case .review: review
                 case .computer: computer
-                case .need, .answer: Text(item.title)
+                case .need, .answer: Text(item.title).font(.jost(15)).foregroundStyle(Theme.text)
                 }
             }
         }
@@ -141,21 +147,23 @@ struct WorkDetail: View {
     }
 
     private var header: some View {
-        HStack(spacing: 9) {
-            HStack(spacing: 9) {
+        HStack(spacing: 10) {
+            HStack(spacing: 10) {
                 WorkMark(item: item)
-                Text(item.project).font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                Text(item.role).foregroundStyle(.secondary)
+                Text(item.project).font(.jost(14.5, .medium)).foregroundStyle(Theme.text)
+                    .lineLimit(1).truncationMode(.middle)
+                Text(item.role).coreLabel(10)
                 Spacer(minLength: 0)
-                if item.phase == .cooking && !relay.paused && !preview {
-                    Text(item.startedAt, style: .timer).monospacedDigit().foregroundStyle(.secondary).fixedSize()
-                } else {
-                    let elapsed = max(0, Int((item.finishedAt ?? .now).timeIntervalSince(item.startedAt)))
-                    Text(String(format: "%d:%02d", elapsed / 60, elapsed % 60))
-                        .monospacedDigit().foregroundStyle(.secondary)
+                Group {
+                    if item.phase == .cooking && !relay.paused && !preview {
+                        Text(item.startedAt, style: .timer)
+                    } else {
+                        let elapsed = max(0, Int((item.finishedAt ?? .now).timeIntervalSince(item.startedAt)))
+                        Text(String(format: "%d:%02d", elapsed / 60, elapsed % 60))
+                    }
                 }
+                .font(.mono(11)).monospacedDigit().foregroundStyle(Theme.muted).fixedSize()
             }
-            .font(.system(size: 12, weight: .medium))
             .contentShape(Rectangle())
             .onTapGesture { if !panel { relay.open(item.id) } }
             CardClose { if panel { relay.close() } else { relay.fold(item.id) } }
@@ -163,28 +171,28 @@ struct WorkDetail: View {
     }
 
     private func headline(_ text: String) -> some View {
-        Text(text).font(.system(size: panel ? 21 : 19, weight: .semibold))
-            .lineSpacing(1).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(.jost(panel ? 23 : 20, .light)).foregroundStyle(Theme.text)
+            .lineSpacing(1.5).fixedSize(horizontal: false, vertical: true)
     }
 
     private func caption(_ text: String) -> some View {
-        Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+        Text(text).font(.jost(13, .regular)).foregroundStyle(Theme.muted)
     }
 
     private var question: some View {
         Group {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 9) {
                 headline(item.title)
                 Label(item.inPlace ? "Asked the session itself" : "Asked a read-only copy while the session was busy",
                       systemImage: item.inPlace ? "bubble.left" : "doc.on.doc")
-                    .font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    .font(.jost(13, .regular)).foregroundStyle(Theme.muted)
             }
-            Divider()
+            Hairline()
             if let answer = item.result {
-                VStack(alignment: .leading, spacing: 7) {
-                    Label("Answer", systemImage: "arrow.turn.down.right")
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                    Text(answer).font(.system(size: 14)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Answer").coreLabel(10, color: Theme.teal)
+                    Text(answer).font(.jost(15.5, .light)).foregroundStyle(Theme.body)
+                        .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 caption(item.phase == .failed ? "The session didn’t return an answer." : "Waiting for an answer…")
@@ -195,37 +203,28 @@ struct WorkDetail: View {
     @ViewBuilder
     private var review: some View {
         if let verdict = item.verdict, item.phase == .needsYou {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 10) {
-                    let badge = StageVerdictBadge(verdict: verdict, small: true)
-                    if preview {
-                        Label(badge.label, systemImage: badge.icon)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .padding(.horizontal, 9).padding(.vertical, 4)
-                            .background(badge.tint.opacity(0.16), in: Capsule())
-                    } else {
-                        badge
-                    }
+                    StageVerdictBadge(verdict: verdict, small: true)
                     caption(item.title).lineLimit(2)
                 }
                 headline(item.result ?? item.title)
             }
             if panel && !item.issues.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 13) {
-                    caption(item.issues.count == 1 ? "1 issue" : "\(item.issues.count) issues")
+                Hairline()
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(item.issues.count == 1 ? "1 issue" : "\(item.issues.count) issues").coreLabel(10)
                     ForEach(Array(item.issues.enumerated()), id: \.offset) { _, issue in
-                        HStack(alignment: .top, spacing: 10) {
-                            Circle().fill(issue.severity == "high" ? Color.red : Theme.needsDot)
-                                .frame(width: 7, height: 7).padding(.top, 5)
+                        HStack(alignment: .top, spacing: 11) {
+                            Rectangle().strokeBorder(issue.severity == "high" ? Theme.rose : Theme.amber, lineWidth: 1.2)
+                                .frame(width: 7, height: 7).rotationEffect(.degrees(45)).padding(.top, 6)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(issue.what).font(.system(size: 13.5, weight: .semibold))
+                                Text(issue.what).font(.jost(14.5, .regular)).foregroundStyle(Theme.text)
                                 if !issue.fix.isEmpty {
-                                    Text(issue.fix).font(.system(size: 13)).foregroundStyle(.secondary)
+                                    Text(issue.fix).font(.jost(13.5, .light)).foregroundStyle(Theme.muted)
                                 }
                                 if !issue.where.isEmpty {
-                                    Text(issue.where).font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(.secondary)
+                                    Text(issue.where).font(.mono(10.5)).foregroundStyle(Theme.dim)
                                 }
                             }
                             .fixedSize(horizontal: false, vertical: true)
@@ -245,11 +244,11 @@ struct WorkDetail: View {
 
     private var computer: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            HStack(alignment: .firstTextBaseline) {
                 headline(item.app ?? item.title)
                 Spacer()
                 if !item.steps.isEmpty {
-                    caption("Step \(item.steps.count)" + (item.totalSteps.map { " of \($0)" } ?? ""))
+                    Text("Step \(item.steps.count)" + (item.totalSteps.map { " of \($0)" } ?? "")).coreLabel(10)
                 }
             }
             VStack(alignment: .leading, spacing: 0) {
@@ -259,23 +258,28 @@ struct WorkDetail: View {
                     HStack(spacing: 13) {
                         ZStack {
                             if !last {
-                                Rectangle().fill(Ink.border).frame(width: 1.5, height: 22).offset(y: 20)
+                                Rectangle().fill(Theme.line).frame(width: 1, height: 22).offset(y: 20)
                             }
-                            Circle().fill(active ? Color.blue.opacity(0.12) : Ink.fill).frame(width: 23, height: 23)
-                            Image(systemName: active ? "circle.fill" : last && item.phase == .failed ? "xmark" : "checkmark")
-                                .font(.system(size: active ? 9 : 10, weight: .bold))
-                                .foregroundStyle(active ? Color.blue : .secondary)
+                            if active {
+                                StateGlyph(kind: .working, size: 7)
+                            } else {
+                                Image(systemName: last && item.phase == .failed ? "xmark" : "checkmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(last && item.phase == .failed ? Theme.rose : Theme.muted)
+                            }
                         }
-                        Text(item.steps[i]).font(.system(size: 14, weight: active ? .semibold : .regular))
-                            .foregroundStyle(active ? .primary : .secondary).lineLimit(1)
+                        .frame(width: 22, height: 22)
+                        Text(item.steps[i]).font(.jost(14.5, active ? .regular : .light))
+                            .foregroundStyle(active ? Theme.text : Theme.muted).lineLimit(1)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 10).frame(height: 42)
                     .background {
                         if active {
-                            Capsule().fill(Color.blue.opacity(0.06))
+                            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.teal.opacity(0.06))
                             if !reduced && !relay.paused {
-                                WorkLight(phase: preview ? 0.40 : nil, tint: .cyan).clipShape(Capsule())
+                                WorkLight(phase: preview ? 0.40 : nil, tint: Theme.teal)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             }
                         }
                     }

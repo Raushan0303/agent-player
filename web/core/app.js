@@ -152,7 +152,7 @@ function wheelModel(p) {
   const max = Math.max(1, ...all.values());
   const links = [...all].filter(([n]) => index.has(n)).sort((a, b) => b[1] - a[1]).slice(0, 8)
     .map(([name, w]) => ({ name, code: state.codes.get(name) || '', index: index.get(name), w: w / max }));
-  return { ring: ring.map((q) => ({ name: q.name, code: q.code, state: q.state, activity: q.activity })), cells, links, shift: 0.43 };
+  return { ring: ring.map((q) => ({ name: q.name, code: q.code, state: q.state, activity: q.activity })), cells, links, shift: 0.485 };
 }
 
 function treeModel(s, d) {
@@ -162,10 +162,10 @@ function treeModel(s, d) {
   const leaves = [];
   const add = (leaf) => { if (leaves.length < 8 && leaf.text) leaves.push({ key: `${leaf.kind}-${leaves.length}`, ...leaf }); };
   const waiting = a?.waiting;
-  if (waiting?.on === 'you') add({ kind: 'need', text: clip(waiting.text, 64), state: agentState(a) === 'needs' ? 'needs' : 'review', glyph: 'diamond' });
-  else if (brief.needs_you?.ask) add({ kind: 'need', text: clip(brief.needs_you.ask, 64), state: 'needs', glyph: 'diamond' });
+  if (waiting?.on === 'you') add({ kind: 'need', text: clip(waiting.text, 50), state: agentState(a) === 'needs' ? 'needs' : 'review', glyph: 'diamond' });
+  else if (brief.needs_you?.ask) add({ kind: 'need', text: clip(brief.needs_you.ask, 50), state: 'needs', glyph: 'diamond' });
   if (a?.doing) add({ kind: 'doing', text: clip(a.doing, 56), state: 'working', glyph: 'dot' });
-  else if (brief.headline) add({ kind: 'now', text: clip(brief.headline, 64), state: sessionState(s) === 'working' ? 'working' : 'idle', glyph: 'dot' });
+  else if (brief.headline) add({ kind: 'now', text: clip(brief.headline, 50), state: sessionState(s) === 'working' ? 'working' : 'idle', glyph: 'dot' });
   for (const dep of (a?.deps || brief.dependencies || []).slice(0, 3)) {
     add({ kind: 'dep', text: clip(dep.what, 52), state: dep.on === 'you' ? 'needs' : dep.state === 'blocked' ? 'failing' : 'idle', glyph: dep.on === 'you' ? 'diamond' : 'dot' });
   }
@@ -181,7 +181,7 @@ function treeModel(s, d) {
     add({ kind: 'xrepo', text: `Reads ${x.name}`, state: 'idle', glyph: 'dot', ref: { name: x.name, code: state.codes.get(x.name) } });
   }
   const others = state.agents.filter((o) => o.sid !== s.id).map((o) => ({ sid: o.sid, code: state.codes.get(o.project) || initials(o.project), state: agentState(o) }));
-  return { agent: { sid: s.id, code: p.code, name: a?.name || brief.task || s.title, state: sessionState(s) }, leaves, others, shift: 0.42 };
+  return { agent: { sid: s.id, code: p.code, name: a?.name || brief.task || s.title, state: sessionState(s) }, leaves, others, shift: 0.47 };
 }
 
 // ---- views ------------------------------------------------------------------------
@@ -296,9 +296,11 @@ function tabs() {
   }
 }
 
-function panel(html) {
+function panel(html, force = false) {
   const el = $('#panel');
   if (!html) { el.hidden = true; el.innerHTML = ''; return; }
+  // Never pull the box out from under someone typing in it.
+  if (!force && el.contains(document.activeElement) && document.activeElement.matches('textarea, input')) return;
   const scroll = el.scrollTop;
   el.innerHTML = html;
   el.hidden = false;
@@ -374,7 +376,7 @@ function queueSend(sid, text) {
   const tick = () => {
     if (!state.pending.has(sid)) return;
     if (job.left <= 0) { state.pending.delete(sid); send(sid, text); return; }
-    refreshPanel();
+    refreshPanel(true);
     job.left -= 1;
     job.timer = setTimeout(tick, 1000);
   };
@@ -399,15 +401,15 @@ async function send(sid, text) {
     toast('I couldn’t send that. Your words are still in the box.');
     state.drafts.set(sid, text);
   }
-  refreshPanel();
+  refreshPanel(true);
 }
 
-function refreshPanel() {
+function refreshPanel(force = false) {
   if (state.view === 'tree' && state.sid) {
     const s = state.sessions.get(state.sid);
     const box = $('#panel textarea');
     if (box) state.drafts.set(state.sid, box.value);
-    if (s) panel(agentPanel(s, state.details.get(state.sid)?.data));
+    if (s) panel(agentPanel(s, state.details.get(state.sid)?.data), force);
   }
 }
 
@@ -418,7 +420,7 @@ $('#panel').addEventListener('click', async (e) => {
   if (t.dataset.say != null && sid) queueSend(sid, t.dataset.say);
   else if (t.hasAttribute('data-cancel') && sid) {
     const job = state.pending.get(sid);
-    if (job) { clearTimeout(job.timer); state.pending.delete(sid); state.drafts.set(sid, job.text); toast('Cancelled. Nothing was sent.'); refreshPanel(); }
+    if (job) { clearTimeout(job.timer); state.pending.delete(sid); state.drafts.set(sid, job.text); toast('Cancelled. Nothing was sent.'); refreshPanel(true); }
   } else if (t.hasAttribute('data-reviewed') && sid) {
     try { await post(`/api/sessions/${encodeURIComponent(sid)}/reviewed`); toast('Marked as reviewed.'); await loadAgents(true); buildModel(); refreshPanel(); } catch { toast('I couldn’t mark that as reviewed.'); }
   } else if (t.hasAttribute('data-focus') && sid) {
