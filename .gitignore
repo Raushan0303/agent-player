@@ -32,3 +32,10 @@ mac/Vesper/build/
 *.m4a
 *.caf
 *.aiff
+
+# Design references from other products (internal only, never commit)
+web/lab/refs/
+
+# Lab: review screenshots and headless-browser preview profiles
+web/lab/shots/
+web/lab/**/.preview/
