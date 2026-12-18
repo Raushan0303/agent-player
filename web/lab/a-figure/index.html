@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vesper Core</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/lab/shared/lab.css">
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">{ "imports": { "three": "/static/lab/vendor/three/three.module.js", "three/addons/": "/static/lab/vendor/three/addons/", "gsap": "/static/lab/vendor/gsap/esm/index.js", "gsap/": "/static/lab/vendor/gsap/esm/" } }</script>
+</head>
+<body>
+  <main id="stage" aria-label="Vesper Core"></main>
+  <div id="session-keys" aria-label="Sessions"></div>
+  <header id="summary" class="chrome"></header>
+  <div id="legend" class="chrome"></div>
+  <div id="label" class="anchor">
+    <div class="name"><i></i><span></span></div>
+  </div>
+  <div id="attention" class="anchor">
+    <button id="ask" tabindex="-1">
+      <strong></strong>
+      <span></span>
+    </button>
+  </div>
+  <div class="panel-wrap">
+    <aside id="detail" aria-hidden="true" aria-labelledby="title" inert>
+      <div class="topline">
+        <span id="project"></span>
+        <button id="close" aria-label="Close session">
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M3 13 13 3"/></svg>
+        </button>
+      </div>
+      <h1 id="title"></h1>
+      <div class="status"><i></i><span></span></div>
+      <p id="description"></p>
+      <div id="agents"></div>
+      <button id="action" aria-disabled="true"></button>
+    </aside>
+  </div>
+  <div class="lab-fps"></div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
