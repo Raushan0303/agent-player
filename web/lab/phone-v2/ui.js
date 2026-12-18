@@ -1,18 +1,16 @@
-// Small DOM helpers, the icon set and the gel press used by every control.
-import { gsap } from 'gsap';
-import { dur, lively } from './harness.js';
+// Small DOM helpers, the icon set, and the motion helpers.
+// All motion goes through the Web Animations API and touches only transform and opacity, so
+// WebKit can hand it to the compositor and it stays smooth even while the main thread is busy.
+import { lively, previewScale } from './harness.js';
 
-// Line icons drawn on a 24 px grid in the spirit of SF Symbols: round caps, even weight.
+// Line icons on a 24 px grid in the spirit of SF Symbols: round caps, even weight.
 const paths = {
   reply: '<path d="M9.5 6.5 4.5 11.5l5 5"/><path d="M4.5 11.5h9.2a6 6 0 0 1 6 6v1"/>',
-  bubble: '<path d="M12 4.6c4.4 0 8 3 8 6.8s-3.6 6.8-8 6.8c-1.05 0-2.05-.16-2.97-.47L5 19.4l1.2-3.36C4.83 14.83 4 13.2 4 11.4 4 7.6 7.6 4.6 12 4.6Z"/>',
   mic: '<rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>',
   up: '<path d="M12 19.5V5.5M6.5 11 12 5.5l5.5 5.5"/>',
   close: '<path d="M7 7l10 10M17 7 7 17"/>',
   check: '<path d="m5.5 12.5 4.2 4.2L18.5 7.5"/>',
   mac: '<rect x="4" y="5" width="16" height="11" rx="1.8"/><path d="M2.5 19h19"/>',
-  edit: '<path d="M13.5 3.5H7.2a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9.6a2 2 0 0 0 2-2V8.8z"/><path d="M13.5 3.5v5.3h5.3"/><path d="m9.6 16.6.5-2.3 3.9-3.9 1.8 1.8-3.9 3.9z"/>',
-  database: '<ellipse cx="12" cy="6" rx="7" ry="2.8"/><path d="M5 6v12c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8V6"/><path d="M5 12c0 1.55 3.13 2.8 7 2.8s7-1.25 7-2.8"/>',
   lock: '<rect x="5.5" y="10.5" width="13" height="9.5" rx="2.3"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>',
   chevron: '<path d="m9.5 5.5 6.5 6.5-6.5 6.5"/>',
   now: '<circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="5.6"/><path d="M5.6 5.6a9.05 9.05 0 0 0 0 12.8M18.4 5.6a9.05 9.05 0 0 1 0 12.8"/>',
@@ -64,51 +62,81 @@ export function state(name) {
   return mark;
 }
 
-// Gel: a pressed control squishes like a drop of liquid (a little wider, a little shorter), blooms
-// where the finger lands, then springs back past its rest size and settles.
-const held = new Set();
-function press(target, event) {
-  if (target.disabled || target.getAttribute('aria-disabled') === 'true') return;
-  const box = target.getBoundingClientRect();
-  target.style.setProperty('--px', ((event.clientX - box.left) / box.width * 100).toFixed(1) + '%');
-  target.style.setProperty('--py', ((event.clientY - box.top) / box.height * 100).toFixed(1) + '%');
-  if (!target.querySelector(':scope > .shine')) target.append(el('i', 'shine'));
-  target.classList.add('pressed');
-  held.add(target);
-  const round = target.classList.contains('round');
-  const wide = box.width > 200;
-  gsap.to(target, {
-    scaleX: round ? .9 : wide ? 1.015 : 1.035,
-    scaleY: round ? .9 : wide ? .965 : .92,
-    duration: dur(.16), ease: 'power2.out', overwrite: 'auto',
-  });
-}
-function release() {
-  for (const target of held) {
-    target.classList.remove('pressed');
-    gsap.to(target, {
-      scaleX: 1, scaleY: 1,
-      duration: lively() ? .9 : dur(.2),
-      ease: 'elastic.out(1.15, .36)', overwrite: 'auto',
-    });
-  }
-  held.clear();
-}
-export function installGel(scope) {
-  scope.addEventListener('pointerdown', event => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    const target = event.target.closest('.gel');
-    if (target && scope.contains(target)) press(target, event);
-  });
-  addEventListener('pointerup', release);
-  addEventListener('pointercancel', release);
-  scope.addEventListener('scroll', release, { capture: true, passive: true });
+/** What an agent is doing right now: teal text with a soft light passing over it (see .glint). */
+export function doing(text, className = '') {
+  const line = el('span', ('doing ' + className).trim(), text);
+  const glint = el('span', 'glint');
+  glint.setAttribute('aria-hidden', 'true');
+  glint.append(el('span', '', text));
+  line.append(glint);
+  return line;
 }
 
-/** A brief gel wobble for a capsule whose content just changed. */
-export function wobble(target, amount = 1) {
-  if (!lively()) return;
-  gsap.fromTo(target, { scaleX: 1 + .03 * amount, scaleY: 1 - .05 * amount }, {
-    scaleX: 1, scaleY: 1, duration: .85, ease: 'elastic.out(1.1, .35)', overwrite: 'auto',
+/** iOS applies :active styles only when the page listens for touches. */
+export function installPress() {
+  document.addEventListener('touchstart', () => {}, { passive: true });
+}
+
+// ---------- Motion ----------
+export const EASE = 'cubic-bezier(.2, .8, .2, 1)';
+export const EASE_IN = 'cubic-bezier(.4, 0, 1, 1)';
+export const GLIDE = 'cubic-bezier(.32, .72, 0, 1)';
+
+/** Run a Web Animation when motion is allowed; returns the animation or null. */
+export function play(node, keyframes, options = {}) {
+  if (!lively() || !node?.animate) return null;
+  return node.animate(keyframes, { duration: 240, easing: EASE, ...options });
+}
+
+/** Resolves true when the animation ran to the end (or there was none), false if it was cancelled. */
+export const settled = animation => (animation ? animation.finished.then(() => true, () => false) : Promise.resolve(true));
+
+export function fadeIn(node, { y = 8, duration = 280, delay = 0 } = {}) {
+  return play(node, [
+    { opacity: 0, transform: `translate3d(0, ${y}px, 0)` },
+    { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+  ], { duration, delay, fill: 'backwards' });
+}
+
+export function fadeOut(node, { duration = 160, scale = 1, y = 0 } = {}) {
+  return play(node, [
+    { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+    { opacity: 0, transform: `translate3d(0, ${y}px, 0) scale(${scale})` },
+  ], { duration, easing: EASE_IN, fill: 'forwards' });
+}
+
+// FLIP: make a layout change at once, then slide everything that moved from where it was to where
+// it is now. Only transforms animate; nothing animates height.
+const shifting = new WeakMap();
+function after(node) {
+  const out = [];
+  for (let at = node; at?.parentElement && !at.classList.contains('page'); at = at.parentElement) {
+    for (let next = at.nextElementSibling; next; next = next.nextElementSibling) out.push(next);
+  }
+  return out;
+}
+
+export function reflow(anchor, change, { duration = 320 } = {}) {
+  if (!lively()) {
+    change();
+    return Promise.resolve();
+  }
+  const nodes = after(anchor);
+  const before = nodes.map(node => node.getBoundingClientRect());
+  for (const node of nodes) shifting.get(node)?.cancel();
+  change();
+  const runs = [];
+  nodes.forEach((node, index) => {
+    const was = before[index];
+    if (!node.isConnected || node.hidden || !(was.width || was.height)) return;
+    const dy = (was.top - node.getBoundingClientRect().top) / previewScale;
+    if (Math.abs(dy) < .5) return;
+    const run = node.animate([
+      { transform: `translate3d(0, ${dy}px, 0)` },
+      { transform: 'translate3d(0, 0, 0)' },
+    ], { duration, easing: EASE });
+    shifting.set(node, run);
+    runs.push(settled(run));
   });
+  return Promise.all(runs);
 }

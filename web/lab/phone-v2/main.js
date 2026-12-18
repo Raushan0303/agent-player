@@ -1,12 +1,10 @@
-// Vesper remote, v2: boot, state and the Now screen.
-import { gsap } from 'gsap';
-import { canRefract, lens, lensCount } from './glass.js';
-import { dur, installLab, lively, params, still } from './harness.js';
-import { el, hydrateIcons, icon, installGel, state, button } from './ui.js';
+// Vesper remote: boot, state and the Now screen.
+import { installLab, lively, params } from './harness.js';
+import { button, doing, el, fadeIn, fadeOut, hydrateIcons, icon, installPress, reflow, settled, state } from './ui.js';
 import { drawEmblem } from './emblem.js';
-import { initDock, isCollapsed, isPending, notify, queue, retint, selectTab, setCollapsed } from './dock.js';
+import { initDock, isPending, queue, selectTab } from './dock.js';
 import { closeSheet, openSheet, sheetOpen } from './sheet.js';
-import { dismiss, permissionCard, projectRow, replyCard, reviewRow, workingRow } from './cards.js';
+import { dismiss, permissionCard, projectRow, replyCard, reviewRow, who, workingRow } from './cards.js';
 
 const screen = document.getElementById('screen');
 const scroller = document.getElementById('scroller');
@@ -76,18 +74,19 @@ function needsWords(count) {
   return count === 1 ? 'needs you' : 'need you';
 }
 
+// The headline counts waiting sessions plus waiting permissions.
 function renderHeadline(animate) {
   const waitingPermissions = sections.permissions.querySelectorAll('.card').length;
   const count = (fleet.summary.needs ?? 0) + waitingPermissions;
   const clear = count === 0;
+  const changed = headline.dataset.count !== String(count);
+  headline.dataset.count = String(count);
   screen.classList.toggle('clear', clear);
   headline.classList.toggle('clear', clear);
-  const number = el('span', 'n', clear ? '✓' : String(count));
+  const number = el('span', 'n', String(count));
   const words = el('span', 'w', clear ? 'Nothing needs you' : needsWords(count));
   headline.replaceChildren(...(clear ? [words] : [number, words]));
-  if (animate && lively()) {
-    gsap.from(clear ? words : number, { yPercent: 55, opacity: 0, duration: .7, ease: 'back.out(1.7)', clearProps: 'all' });
-  }
+  if (animate && changed) fadeIn(clear ? words : number, { y: 10, duration: 320 });
   pillText.replaceChildren();
   if (clear) {
     pillText.append(state('idle'), 'Nothing needs you');
@@ -102,7 +101,7 @@ function renderTally() {
   if (working) chips.push(['working', working, 'working']);
   if (review) chips.push(['review', review, 'to review']);
   tally.replaceChildren(...chips.map(([name, count, words]) => {
-    const chip = el('button', 'chip gel');
+    const chip = el('button', 'chip');
     chip.type = 'button';
     const copy = el('span');
     copy.append(el('b', '', String(count)), ' ' + words);
@@ -119,33 +118,37 @@ function renderProjects() {
   document.getElementById('projects-sub').textContent = n + (n === 1 ? ' project' : ' projects') + ' on your ' + fleet.machine.name;
 }
 
+// Scroll so the section starts just under the compact title.
 function jump(target) {
-  const top = target.offsetTop - parseFloat(getComputedStyle(scroller).paddingTop) - 8;
-  gsap.to(scroller, { scrollTop: Math.max(0, top), duration: dur(.7), ease: 'expo.inOut', overwrite: 'auto' });
+  const top = target.offsetTop - parseFloat(getComputedStyle(scroller).paddingTop) - 48;
+  scroller.scrollTo({ top: Math.max(0, top), behavior: lively() ? 'smooth' : 'auto' });
 }
 
 // ---------- Actions ----------
 function markReviewed(entry, slot = entry.slot) {
   if (isPending() || !slot?.isConnected) return;
-  const height = slot.offsetHeight;
   setState(entry, 'idle');
-  const fold = () => { slot.hidden = true; slot.reset(); gsap.set(slot, { clearProps: 'height,opacity' }); };
-  if (lively()) {
-    gsap.timeline({ onComplete: fold })
-      .to(slot, { opacity: 0, duration: .22, ease: 'power2.in' })
-      .to(slot, { height: 0, duration: .4, ease: 'expo.inOut' }, .1);
-  } else {
-    fold();
-  }
+  const fade = fadeOut(slot, { duration: 160 });
+  settled(fade).then(finished => {
+    if (!finished) return;
+    reflow(slot, () => {
+      slot.hidden = true;
+      slot.reset();
+    });
+    fade?.cancel();
+  });
   queue({
     title: 'Marking reviewed…',
     sub: entry.session.ask.text,
     done: 'Marked reviewed',
     complete() { slot.remove(); entry.slot = null; },
     undo() {
-      slot.hidden = false;
-      setState(entry, 'review');
-      if (lively()) gsap.fromTo(slot, { height: 0, opacity: 0 }, { height, opacity: 1, duration: .5, ease: 'expo.out', clearProps: 'height,opacity' });
+      for (const run of slot.getAnimations()) run.cancel();
+      reflow(slot, () => {
+        slot.hidden = false;
+        setState(entry, 'review');
+      });
+      fadeIn(slot, { y: 0, duration: 220 });
     },
   });
 }
@@ -154,12 +157,10 @@ function details(entry, source) {
   const { project, session } = entry;
   openSheet(body => {
     const kicker = el('div', 'sheet-kicker');
-    const box = el('span', 'tile tile-neutral');
+    const box = el('span', 'tile');
     box.append(icon('folder'));
-    const who = el('div', 'who');
-    const others = project.sessions.filter(item => item !== session);
-    who.append(el('b', '', project.name), el('span', '', project.sessions.length + (project.sessions.length === 1 ? ' session' : ' sessions') + ' on your ' + fleet.machine.name));
-    kicker.append(box, who);
+    const count = project.sessions.length;
+    kicker.append(box, who(project.name, count + (count === 1 ? ' session' : ' sessions')));
     const title = el('h2', 'sheet-title', session.title);
     title.id = 'sheet-title';
     body.append(kicker, title);
@@ -167,7 +168,7 @@ function details(entry, source) {
     const status = el('div', 'sheet-status');
     if (session.state === 'working') {
       status.append(state('working'), 'Working now');
-      body.append(status, el('p', 'sheet-doing shimmer', session.doing ?? 'Working'));
+      body.append(status, doing(session.doing ?? 'Working', 'sheet-doing'));
       if (session.agents?.length) {
         body.append(el('h3', 'sheet-section', 'Helpers'));
         const list = el('div', 'sheet-list');
@@ -185,6 +186,7 @@ function details(entry, source) {
       body.append(status, el('p', 'sheet-copy', session.ask?.text ?? ''));
     }
 
+    const others = project.sessions.filter(item => item !== session);
     if (others.length) {
       body.append(el('h3', 'sheet-section', 'Also in ' + project.name));
       const list = el('div', 'sheet-list');
@@ -199,13 +201,13 @@ function details(entry, source) {
     }
 
     const actions = el('div', 'actions stacked');
-    const open = button('Open on Mac', 'mac', 'btn btn-quiet gel', () => {
+    const open = button('Open on Mac', 'mac', 'btn btn-quiet', () => {
       closeSheet();
       queue({ title: 'Opening on your Mac…', sub: project.name + ' · ' + session.title, done: 'Opened on your Mac' });
     });
     open.dataset.commit = '';
     if (session.state === 'review') {
-      const mark = button('Mark reviewed', 'check', 'btn btn-fill gel', () => {
+      const mark = button('Mark reviewed', 'check', 'btn btn-primary', () => {
         closeSheet();
         markReviewed(entry);
       });
@@ -221,8 +223,7 @@ function details(entry, source) {
 function populate() {
   const { machine, projects } = fleet;
   const status = document.getElementById('machine');
-  const dot = el('i', machine.online ? 'live' : 'live off');
-  status.append(dot, machine.name + ' · ' + (machine.online ? 'online' : 'offline'));
+  status.append(el('i', machine.online ? 'live' : 'live off'), machine.name + ' · ' + (machine.online ? 'online' : 'offline'));
 
   for (const project of projects) {
     for (const session of project.sessions) {
@@ -256,7 +257,7 @@ function populate() {
   refresh();
 }
 
-// ---------- Compact title when the big one scrolls away ----------
+// ---------- Compact title once the big one scrolls away ----------
 let pillOn = false, pillLine = 0;
 function measurePill() {
   pillLine = headline.offsetTop + headline.offsetHeight * .6 - parseFloat(getComputedStyle(scroller).paddingTop);
@@ -267,45 +268,31 @@ function followPill() {
   pillOn = on;
   pill.classList.toggle('on', on);
   pill.tabIndex = on ? 0 : -1;
-  gsap.killTweensOf(pill);
-  if (on) {
-    gsap.fromTo(pill, { opacity: 0, y: -10, scale: .82 }, { opacity: 1, y: 0, scale: 1, duration: dur(.55), ease: 'back.out(1.9)' });
-  } else {
-    gsap.to(pill, { opacity: 0, y: -8, scale: .9, duration: dur(.22), ease: 'power2.in' });
-  }
 }
-pill.addEventListener('click', () => gsap.to(scroller, { scrollTop: 0, duration: dur(.7), ease: 'expo.inOut' }));
+pill.addEventListener('click', () => scroller.scrollTo({ top: 0, behavior: lively() ? 'smooth' : 'auto' }));
 
 // ---------- Tabs ----------
 function showTab(name) {
   for (const [key, page] of Object.entries(pages)) page.hidden = key !== name;
   scroller.scrollTop = 0;
-  setCollapsed(false);
+  screen.classList.remove('scrolled');
   followPill();
-  retint();
-  if (lively()) {
-    gsap.from(pages[name].querySelectorAll('.masthead, .card, .block-title, .group, .group-foot'), {
-      opacity: 0, y: 18, duration: .6, stagger: .05, ease: 'expo.out', clearProps: 'opacity,transform',
-    });
-  }
+  fadeIn(pages[name], { y: 6, duration: 260 });
 }
 
-// ---------- Intro ----------
-let intro;
+// ---------- Intro: a short, soft fade up ----------
 function replayIntro() {
-  intro?.progress(1).kill();
   if (!lively()) return;
   scroller.scrollTop = 0;
-  intro = gsap.timeline({ defaults: { ease: 'expo.out' } })
-    .from('.backdrop', { opacity: 0, duration: 1.6, ease: 'power2.out' }, 0)
-    .from('.emblem', { scale: .4, rotate: -120, opacity: 0, duration: 1.3 }, .05)
-    .from('.identity-text', { opacity: 0, x: -10, duration: .9 }, .15)
-    .from('.headline > *', { opacity: 0, yPercent: 40, duration: 1, stagger: .07 }, .2)
-    .from('.tally > *', { opacity: 0, y: 10, duration: .8, stagger: .06 }, .32)
-    .from('#page-now .card, #page-now .block-title, #page-now .group, #page-now .group-foot', {
-      opacity: 0, y: 28, duration: 1, stagger: .065, clearProps: 'opacity,transform',
-    }, .38)
-    .from('#dock', { y: 150, duration: 1.15, ease: 'back.out(1.15)', clearProps: 'transform' }, .45);
+  const parts = [...document.querySelectorAll('#page-now .identity, #page-now .headline, #page-now .tally, #page-now .card, #page-now .block-title, #page-now .group, #page-now .group-foot')]
+    .filter(node => !node.closest('[hidden]'));
+  parts.forEach((node, index) => {
+    for (const run of node.getAnimations()) run.cancel();
+    fadeIn(node, { y: 10, duration: 420, delay: Math.min(index, 10) * 35 });
+  });
+  const dock = document.getElementById('dock');
+  for (const run of dock.getAnimations()) run.cancel();
+  fadeIn(dock, { y: 12, duration: 460, delay: 120 });
 }
 
 // ---------- Harness ----------
@@ -330,6 +317,13 @@ function open(id) {
 function close() {
   if (sheetOpen()) return closeSheet();
   for (const card of document.querySelectorAll('.ask-card')) card.closeReply?.();
+}
+function frosted() {
+  return [...screen.querySelectorAll('*')].filter(node => {
+    if (!node.getClientRects().length) return false;
+    const style = getComputedStyle(node);
+    return (style.backdropFilter || style.webkitBackdropFilter || 'none') !== 'none';
+  }).length;
 }
 
 installLab({
@@ -359,23 +353,18 @@ installLab({
     return true;
   },
   scroll(y) { scroller.scrollTop = y; return scroller.scrollTop; },
-  collapse(on = true) { setCollapsed(!!on, true); return isCollapsed(); },
   tab(name) { selectTab(name); return name; },
-  swipe(id, amount = 104) {
+  swipe(id, amount = 96) {
     const entry = id ? findEntry(id) : entries.find(item => item.slot?.isConnected && item.session.state === 'review');
-    const row = entry?.slot?.querySelector('.row');
-    const action = entry?.slot?.querySelector('.swipe-action');
-    if (!row) return false;
-    gsap.set(row, { x: -amount });
-    action.style.width = amount + 'px';
+    if (!entry?.slot?.reveal) return false;
+    entry.slot.reveal(amount);
     return true;
   },
   stats: () => ({
-    refraction: canRefract,
-    lenses: lensCount(),
-    glassVisible: [...screen.querySelectorAll('.glass')].filter(node => node.offsetParent && getComputedStyle(node).visibility !== 'hidden').length,
-    collapsed: isCollapsed(),
+    frosted: frosted(),
+    running: document.getAnimations().filter(run => run.playState === 'running').length,
     pending: isPending(),
+    sheet: sheetOpen(),
   }),
 });
 
@@ -390,12 +379,10 @@ async function start() {
     error.querySelector('button').addEventListener('click', () => location.reload());
     return;
   }
-  await Promise.allSettled([document.fonts.load('500 21px Jost'), document.fonts.ready]);
+  await Promise.allSettled([document.fonts.load('300 40px Jost'), document.fonts.load('500 18px Jost'), document.fonts.ready]);
   populate();
-  installGel(screen);
+  installPress();
   initDock({ onTab: showTab });
-  gsap.set(pill, { xPercent: -50, x: 0 });
-  lens(pill, { bezel: .9, strength: 1.3, depth: 1.5, ior: 1.75, dispersion: .1, frost: 5 });
   measurePill();
   addEventListener('resize', measurePill);
   scroller.addEventListener('scroll', () => {
@@ -412,4 +399,3 @@ async function start() {
 }
 
 start();
-export { notify, still };

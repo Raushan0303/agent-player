@@ -1,97 +1,14 @@
-/* Liquid Glass material.
-   .glass       floating controls: samples and bends what is behind it (backdrop-filter).
-   .glass-lite  controls that sit on glass or on a card: same rims, no backdrop sampling.
-   Chromium adds real refraction: glass.js gives each .glass element its own SVG displacement
-   filter and sets --lg-url; the @supports block below appends it to the backdrop filter. */
+/* Frost: the page's only translucent material, kept light on purpose.
+   Used on one small floating control, the Tell Vesper capsule. A soft blur sits under a mostly
+   opaque tint, with a hairline and a faint lift. There are no SVG filters, refraction, specular rims,
+   sheen or saturation boost, and nothing here animates. Cards, rows, the tab bar and the sheet are
+   solid surfaces in app.css. */
 
-.glass {
-  --lg-blur: 10px;
-  --lg-sat: 190%;
-  --lg-bright: 1.06;
-  --lg-tint: rgba(20, 26, 35, .34);
-  --lg-edge: rgba(255, 255, 255, .62);
-  --lg-glint: rgba(255, 255, 255, .34);
-  --lg-drop: 0 14px 34px -12px rgba(0, 0, 0, .7), 0 3px 10px -4px rgba(0, 0, 0, .55);
-  position: relative;
-  isolation: isolate;
-  background-color: var(--lg-tint);
-  -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
-  backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright));
+.frost {
+  background-color: rgba(18, 23, 30, .8);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   box-shadow:
-    var(--lg-drop),
-    inset 0 1px 1px -.5px rgba(255, 255, 255, .46),
-    inset 1.5px 1.5px 1.5px -1.5px rgba(255, 255, 255, .34),
-    inset -1px -1px 1.5px -1px rgba(255, 255, 255, .16),
-    inset 0 0 0 .5px rgba(255, 255, 255, .07),
-    inset 0 0 20px -6px rgba(255, 255, 255, .10);
-  transition: background-color .7s ease;
+    inset 0 0 0 1px rgba(255, 255, 255, .075),
+    0 8px 22px -10px rgba(0, 0, 0, .7);
 }
-
-/* The specular rim: a hairline that is brightest where the light enters (top left) and
-   glints again where it leaves (bottom right), drawn as a masked gradient border. */
-.glass::before,
-.glass-lite::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  padding: 1.15px;
-  pointer-events: none;
-  background:
-    radial-gradient(110px 46px at 0% 0%, var(--lg-edge), transparent 72%),
-    radial-gradient(90px 36px at 100% 100%, var(--lg-glint), transparent 72%),
-    linear-gradient(180deg, rgba(255, 255, 255, .30), rgba(255, 255, 255, .05) 46%, rgba(255, 255, 255, .03) 64%, rgba(255, 255, 255, .13));
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-}
-
-/* Light caught inside the body of the glass: a soft sheen across the top half. */
-.glass::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  pointer-events: none;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, .085), rgba(255, 255, 255, 0) 48%),
-    radial-gradient(70% 90% at 50% 125%, rgba(255, 255, 255, .05), transparent 70%);
-}
-
-.glass-lite {
-  --lg-edge: rgba(255, 255, 255, .42);
-  --lg-glint: rgba(255, 255, 255, .18);
-  position: relative;
-  isolation: isolate;
-  background: linear-gradient(180deg, rgba(255, 255, 255, .11), rgba(255, 255, 255, .055));
-  box-shadow:
-    inset 0 1px 1px -.5px rgba(255, 255, 255, .26),
-    inset 0 -1px 1px -.5px rgba(255, 255, 255, .06),
-    inset 0 0 0 .5px rgba(255, 255, 255, .06);
-}
-
-/* Real refraction where the browser can run an SVG filter inside backdrop-filter (Chromium).
-   The JS check (html.refract) keeps Safari and Firefox on the blur path even if they parse url(). */
-@supports (backdrop-filter: url(#lg)) {
-  .refract .glass.lens {
-    backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) brightness(var(--lg-bright)) var(--lg-url);
-  }
-  /* Frost inside the filter: clear, bent rim; softened middle. */
-  .refract .glass.lens-frost {
-    backdrop-filter: saturate(var(--lg-sat)) brightness(var(--lg-bright)) var(--lg-url);
-  }
-}
-
-/* Gel feedback: a light bloom where the finger lands. */
-.shine {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  opacity: 0;
-  background: radial-gradient(circle at var(--px, 50%) var(--py, 50%), rgba(255, 255, 255, .30), rgba(255, 255, 255, .06) 38%, transparent 62%);
-  transition: opacity .45s ease;
-}
-.pressed > .shine { opacity: 1; transition-duration: .06s; }

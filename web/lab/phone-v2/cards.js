@@ -1,33 +1,21 @@
 // Content: the ask cards (reply and permission), the working rows and the swipeable review rows.
-// Cards are calm, solid surfaces; only the reply composer that grows out of a card is glass.
-import { gsap } from 'gsap';
-import { dur, lively, previewScale } from './harness.js';
+// Everything is a solid surface. Motion is fades plus FLIP slides, so only transform and opacity move.
+import { lively, previewScale } from './harness.js';
 import { queue, isPending } from './dock.js';
-import { button, el, icon, setIcon, state } from './ui.js';
+import { EASE, button, doing, el, fadeIn, fadeOut, icon, play, reflow, setIcon, settled, state } from './ui.js';
 
-function tile(iconName, tone = 'amber') {
-  const box = el('span', 'tile tile-' + tone);
-  box.append(icon(iconName));
-  return box;
+/** One quiet line: the project in ink, then what it is about in slate. */
+export function who(name, detail) {
+  const line = el('span', 'who');
+  line.append(el('b', '', name), ' · ' + detail);
+  return line;
 }
 
-function who(name, detail) {
-  const box = el('div', 'who');
-  box.append(el('b', '', name), el('span', '', detail));
-  return box;
-}
-
-/** Collapse a card or row out of its list, then remove it. */
-export function dismiss(node, done) {
-  if (!lively()) {
-    node.remove();
-    done?.();
-    return;
-  }
-  const gap = parseFloat(getComputedStyle(node.parentElement).rowGap) || 0;
-  gsap.timeline({ onComplete() { node.remove(); done?.(); } })
-    .to(node, { opacity: 0, scale: .96, duration: .28, ease: 'power2.in' })
-    .to(node, { height: 0, marginTop: -gap, paddingTop: 0, paddingBottom: 0, duration: .42, ease: 'expo.inOut' }, .12);
+/** Fade a card or row out, close the gap behind it, then remove it. */
+export async function dismiss(node, done) {
+  await settled(fadeOut(node, { duration: 180, scale: .98 }));
+  reflow(node, () => node.remove());
+  done?.();
 }
 
 // ---------- Reply ----------
@@ -38,20 +26,20 @@ export function replyCard({ project, session }, { sent }) {
   card.dataset.session = session.id;
 
   const head = el('header', 'card-head');
-  const close = button('', 'close', 'round card-close gel');
+  const close = button('', 'close', 'round card-close');
   close.setAttribute('aria-label', 'Close reply');
   close.hidden = true;
-  head.append(tile('bubble'), who(project.name, session.title), close);
+  head.append(state('needs'), who(project.name, session.title), close);
 
   const ask = el('p', 'ask', session.ask.text);
   const actions = el('div', 'actions');
-  const reply = button('Reply', 'reply', 'btn btn-amber gel');
+  const reply = button('Reply', 'reply', 'btn btn-quiet');
   reply.setAttribute('aria-expanded', 'false');
   actions.append(reply);
 
   const wrap = el('div', 'composer-wrap');
   wrap.hidden = true;
-  const form = el('form', 'composer glass');
+  const form = el('form', 'composer');
   form.autocomplete = 'off';
   const field = el('textarea');
   field.rows = 2;
@@ -59,11 +47,11 @@ export function replyCard({ project, session }, { sent }) {
   field.setAttribute('aria-label', 'Reply to ' + project.name);
   field.setAttribute('enterkeyhint', 'send');
   const bar = el('div', 'composer-bar');
-  const mic = button('', 'mic', 'round glass-lite mic gel');
+  const mic = button('', 'mic', 'round mic');
   mic.setAttribute('aria-label', 'Dictate a reply');
   mic.setAttribute('aria-pressed', 'false');
-  const hint = el('span', 'hint');
-  const send = button('Send', 'up', 'btn btn-fill send-btn gel');
+  const hint = el('span', 'hint', 'You can undo for 4 s');
+  const send = button('Send', 'up', 'btn btn-primary send-btn');
   send.type = 'submit';
   send.dataset.commit = '';
   bar.append(mic, hint, send);
@@ -71,9 +59,9 @@ export function replyCard({ project, session }, { sent }) {
   wrap.append(form);
   card.append(head, ask, actions, wrap);
 
-  const reply_id = 'reply-' + session.id;
-  wrap.id = reply_id;
-  reply.setAttribute('aria-controls', reply_id);
+  const replyId = 'reply-' + session.id;
+  wrap.id = replyId;
+  reply.setAttribute('aria-controls', replyId);
 
   function sync() {
     send.disabled = !field.value.trim() || isPending();
@@ -86,6 +74,7 @@ export function replyCard({ project, session }, { sent }) {
     setIcon(mic, 'mic');
     field.placeholder = 'Reply to ' + project.name + '…';
   }
+  // A local preview of dictation: no microphone is touched; a sample sentence appears to edit.
   mic.addEventListener('click', () => {
     if (mic.getAttribute('aria-pressed') === 'true') return stopListening();
     mic.setAttribute('aria-pressed', 'true');
@@ -103,57 +92,49 @@ export function replyCard({ project, session }, { sent }) {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) form.requestSubmit();
   });
 
-  // The amber Reply capsule grows into the glass composer, and shrinks back into it on close.
-  function expand(open) {
-    if (open === !wrap.hidden) return;
+  // Reply opens the composer in place: the layout changes at once, the content below slides down
+  // into place (FLIP) and the composer fades in. Closing runs the same in reverse.
+  let open = false;
+  function expand(next) {
+    if (next === open) return;
+    open = next;
     stopListening();
-    const start = card.offsetHeight;
-    const from = reply.getBoundingClientRect();
-    reply.setAttribute('aria-expanded', String(open));
-    close.hidden = !open;
-    if (open) {
-      actions.hidden = true;
-      wrap.hidden = false;
+    reply.setAttribute('aria-expanded', String(next));
+    for (const run of wrap.getAnimations()) run.cancel();
+    if (next) {
       document.documentElement.classList.add('typing');
-      const end = card.offsetHeight;
-      if (lively()) {
-        const box = form.getBoundingClientRect();
-        const s = 1 / previewScale;
-        const top = (from.top - box.top) * s, left = (from.left - box.left) * s;
-        const right = (box.right - from.right) * s, bottom = (box.bottom - from.bottom) * s;
-        gsap.fromTo(card, { height: start }, { height: end, duration: .62, ease: 'expo.out', clearProps: 'height' });
-        gsap.fromTo(form,
-          { clipPath: `inset(${top}px ${right}px ${bottom}px ${left}px round 22px)` },
-          { clipPath: 'inset(0px 0px 0px 0px round 24px)', duration: .66, ease: 'expo.out', clearProps: 'clipPath' });
-        gsap.from([field, bar], { opacity: 0, y: 8, duration: .5, delay: .12, stagger: .05, ease: 'power3.out', clearProps: 'opacity,transform' });
-        gsap.from(close, { opacity: 0, scale: .6, duration: .5, ease: 'back.out(2)', clearProps: 'opacity,transform' });
+      if (wrap.hidden) {
+        reflow(card, () => {
+          actions.hidden = true;
+          wrap.hidden = false;
+          close.hidden = false;
+        });
+        fadeIn(wrap, { y: 6, duration: 260 });
+        fadeIn(close, { y: 0, duration: 200 });
       }
       sync();
       field.focus({ preventScroll: true });
-      if (lively()) setTimeout(() => card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 260);
-    } else {
-      document.documentElement.classList.remove('typing');
-      const finish = () => {
+      if (lively()) setTimeout(() => { if (open) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, 320);
+      return;
+    }
+    document.documentElement.classList.remove('typing');
+    const fold = () => {
+      if (open) return;
+      reflow(card, () => {
         wrap.hidden = true;
         actions.hidden = false;
-        gsap.set([card, form], { clearProps: 'height,clipPath' });
-        reply.focus({ preventScroll: true });
-      };
-      if (!lively()) return finish();
-      // Measure the closed card, then shrink the composer back into the shape of the Reply capsule.
-      wrap.hidden = true;
-      actions.hidden = false;
-      const end = card.offsetHeight;
-      const target = reply.getBoundingClientRect();
-      wrap.hidden = false;
-      actions.hidden = true;
-      const box = form.getBoundingClientRect();
-      const s = 1 / previewScale;
-      const inset = `inset(${(target.top - box.top) * s}px ${(box.right - target.right) * s}px ${(box.bottom - target.bottom) * s}px ${(target.left - box.left) * s}px round 22px)`;
-      gsap.timeline({ onComplete: finish })
-        .to(form, { clipPath: inset, duration: .4, ease: 'expo.inOut' }, 0)
-        .to(card, { height: end, duration: .44, ease: 'expo.inOut' }, 0);
-    }
+        close.hidden = true;
+      });
+      fadeIn(actions, { y: 4, duration: 220 });
+      reply.focus({ preventScroll: true });
+    };
+    const fade = fadeOut(wrap, { duration: 120 });
+    if (!fade) return fold();
+    settled(fade).then(finished => {
+      if (!finished) return;
+      fade.cancel();
+      fold();
+    });
   }
   reply.addEventListener('click', () => expand(true));
   close.addEventListener('click', () => expand(false));
@@ -199,7 +180,7 @@ export function replyCard({ project, session }, { sent }) {
 export function permissionCard({ project, risky, action, target }, { resolved }) {
   const card = el('article', 'card needs permission');
   const head = el('header', 'card-head');
-  head.append(tile(risky ? 'database' : 'edit'), who(project.name, risky ? 'Risky permission' : 'Permission'));
+  head.append(state('needs'), who(project.name, risky ? 'Risky permission' : 'Permission'));
   const ask = el('p', 'ask');
   if (target) ask.append(action + ' ', el('code', '', target));
   else ask.textContent = action;
@@ -208,10 +189,11 @@ export function permissionCard({ project, risky, action, target }, { resolved })
 
   const actions = el('div', 'actions');
   if (risky) {
+    // Risky permissions never get an allow button on the phone.
     const note = el('p', 'note');
     note.append(icon('lock'), 'Risky permissions are only approved on the Mac.');
     card.append(note);
-    const open = button('Open on your Mac', 'mac', 'btn btn-quiet wide gel', () => {
+    const open = button('Open on your Mac', 'mac', 'btn btn-quiet wide', () => {
       queue({
         title: 'Opening on your Mac…',
         sub: summary,
@@ -228,7 +210,7 @@ export function permissionCard({ project, risky, action, target }, { resolved })
   } else {
     actions.classList.add('split');
     const decide = (label, style, title, done) => {
-      const control = button(label, null, 'btn ' + style + ' gel', () => {
+      const control = button(label, null, 'btn ' + style, () => {
         queue({ title, sub: summary, done, complete: () => dismiss(card, resolved) });
       });
       control.dataset.commit = '';
@@ -236,7 +218,7 @@ export function permissionCard({ project, risky, action, target }, { resolved })
     };
     actions.append(
       decide('Deny', 'btn-quiet', 'Denying…', 'Denied'),
-      decide('Allow once', 'btn-teal', 'Allowing once…', 'Allowed once'),
+      decide('Allow once', 'btn-primary', 'Allowing once…', 'Allowed once'),
     );
   }
   card.append(actions);
@@ -255,7 +237,7 @@ export function workingRow(entry, { details }) {
   const helpers = session.agents?.length ? ' · with ' + session.agents.map(agent => agent.name).join(', ') : '';
   main.append(
     el('span', 'row-title', session.title),
-    el('span', 'row-doing shimmer', session.doing ?? 'Working'),
+    doing(session.doing ?? 'Working', 'row-doing'),
     el('span', 'row-meta', project.name + helpers),
   );
   row.append(state('working'), main, icon('chevron', 'chev'));
@@ -270,6 +252,8 @@ document.addEventListener('pointerdown', event => {
   if (revealed && !revealed.slot.contains(event.target)) revealed.close();
 }, true);
 
+const offsetX = node => new DOMMatrixReadOnly(getComputedStyle(node).transform).m41;
+
 export function reviewRow(entry, { details, review }) {
   const { project, session } = entry;
   const slot = el('div', 'slot');
@@ -281,6 +265,7 @@ export function reviewRow(entry, { details, review }) {
   main.append(el('span', 'row-ask', session.ask.text), el('span', 'row-meta', project.name + ' · ' + session.title));
   row.append(state('review'), main, icon('chevron', 'chev'));
 
+  // The action waits under the opaque row; sliding the row reveals it. Nothing is resized.
   const action = el('button', 'swipe-action');
   action.type = 'button';
   action.tabIndex = -1;
@@ -291,27 +276,33 @@ export function reviewRow(entry, { details, review }) {
   action.append(label);
   slot.append(action, row);
 
-  const WIDTH = 104;
-  const setX = gsap.quickSetter(row, 'x', 'px');
+  const WIDTH = 96;
   let x = 0, drag = null, suppress = false;
   const control = { slot, close: () => snap(0) };
 
   function paint(value) {
     x = value;
-    setX(value);
-    action.style.width = Math.max(0, -value) + 'px';
+    row.style.transform = value ? `translate3d(${value}px, 0, 0)` : '';
   }
   function snap(target) {
     revealed = target ? control : (revealed === control ? null : revealed);
     action.tabIndex = target ? 0 : -1;
-    const motion = { x };
-    gsap.to(motion, {
-      x: target, duration: dur(.5), ease: target ? 'back.out(1.4)' : 'expo.out', overwrite: true,
-      onUpdate: () => paint(motion.x),
-    });
+    const from = row.getAnimations().length ? offsetX(row) : x;
+    for (const run of row.getAnimations()) run.cancel();
+    paint(target);
+    if (Math.abs(from - target) < .5) {
+      row.style.willChange = '';
+      return;
+    }
+    const run = play(row, [
+      { transform: `translate3d(${from}px, 0, 0)` },
+      { transform: `translate3d(${target}px, 0, 0)` },
+    ], { duration: 300, easing: EASE });
+    settled(run).then(finished => { if (finished && !drag) row.style.willChange = ''; });
   }
 
   row.addEventListener('pointerdown', event => {
+    suppress = false;
     if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0) || isPending()) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, base: x, active: false };
   });
@@ -324,7 +315,11 @@ export function reviewRow(entry, { details, review }) {
       drag.active = true;
       suppress = true;
       row.setPointerCapture(event.pointerId);
-      gsap.killTweensOf(row);
+      if (row.getAnimations().length) {
+        drag.base = offsetX(row) - dx;
+        for (const run of row.getAnimations()) run.cancel();
+      }
+      row.style.willChange = 'transform';
     }
     let next = drag.base + dx;
     if (next > 0) next = 0;
@@ -353,7 +348,17 @@ export function reviewRow(entry, { details, review }) {
     review(entry, slot);
   }
   action.addEventListener('click', commit);
-  slot.reset = () => paint(0);
+  slot.reveal = amount => {
+    revealed = amount ? control : (revealed === control ? null : revealed);
+    paint(-amount);
+    action.tabIndex = amount ? 0 : -1;
+  };
+  slot.reset = () => {
+    for (const run of row.getAnimations()) run.cancel();
+    paint(0);
+    row.style.willChange = '';
+    action.tabIndex = -1;
+  };
   return slot;
 }
 
