@@ -23,8 +23,8 @@
 
 import {
   WebGLRenderer, Scene, OrthographicCamera, Mesh, InstancedBufferGeometry, BufferAttribute, InstancedBufferAttribute,
-  InstancedInterleavedBuffer, InterleavedBufferAttribute, RawShaderMaterial, Vector4, GLSL3, DoubleSide, CustomBlending,
-  AddEquation, OneFactor, OneMinusSrcAlphaFactor, LessDepth, StaticDrawUsage, DynamicDrawUsage,
+  InstancedInterleavedBuffer, InterleavedBufferAttribute, RawShaderMaterial, Vector4, GLSL3, DoubleSide, BackSide, CustomBlending,
+  AddEquation, OneFactor, OneMinusSrcAlphaFactor, LessDepth, StaticDrawUsage, DynamicDrawUsage, BufferGeometry,
 } from './vendor/three/three.module.js';
 
 // Per-segment flags (also read by the shaders).
@@ -247,6 +247,32 @@ void main() {
 }
 `];
 
+// Solid faces (Builder.fill): convex polygons in world space, opaque, each at the depth layer just
+// under its object's lines. They are drawn first; every line farther back (a lower layer) is then
+// hidden where a face covers it, and the faces turned away from the camera are culled. (The screen
+// projection mirrors the world, so a face wound counter-clockwise from outside is culled as 'back'.)
+const FILL_VS = /* glsl */ `
+precision highp float;
+${PROJECT}
+in vec3 position; // world point
+in vec4 aColor;   // rgb, alpha
+in vec2 aFill;    // layer depth, start (s)
+out vec4 vCol;
+void main() {
+  vec3 p = project(position);
+  float a = aColor.a * (uTime.y > 0.5 ? 1.0 : clamp((uTime.x - aFill.y) / 0.35, 0.0, 1.0));
+  if (p.z <= 0.05 || a <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vCol = vec4(0.0); return; }
+  vCol = vec4(aColor.rgb * a, a);
+  gl_Position = clipOf(p.xy * uPx.xy, aFill.x);
+}
+`;
+const FILL_FS = /* glsl */ `
+precision highp float;
+in vec4 vCol;
+out vec4 outColor;
+void main() { outColor = vCol; }
+`;
+
 function material(uniforms, vertexShader, fragmentShader, { add = false, depth = true } = {}) {
   const dst = add ? OneFactor : OneMinusSrcAlphaFactor; // 'lighter' or source-over, premultiplied
   return new RawShaderMaterial({
@@ -371,12 +397,14 @@ export class GLView {
     const flat = material(U, CAPSULE_VS, CAPSULE_FS, { depth: false });
     // Draw order is Canvas 2D's: lines (the last scene's fading first), heads of lines still drawing,
     // particles, flows and pulses, then leaders.
+    this._fillMesh(U);
     this.fadeLines = new Batch(over, StaticDrawUsage, 8192);
     this.lines = new Batch(over, StaticDrawUsage, 8192);
     this.heads = new Batch(flat, DynamicDrawUsage, 512);
     this.flows = new Batch(add, DynamicDrawUsage, 2048);
     this.leaders = new Batch(over, DynamicDrawUsage, 256);
     this._particles(count, U, rgb);
+    scene.add(this.fMesh);
     for (const b of [this.fadeLines, this.lines, this.heads]) scene.add(b.mesh);
     scene.add(this.pMesh);
     for (const b of [this.flows, this.leaders]) scene.add(b.mesh);
@@ -385,6 +413,7 @@ export class GLView {
     this.fadeEnd = -Infinity;
     this.drawEnd = -Infinity;
     this.layer = DYN;
+    this.ordSig = '';
     this._pt = new Float64Array(3);
     this._flow = this._flow.bind(this);
     this._poly = this._poly.bind(this);
@@ -393,6 +422,9 @@ export class GLView {
     this.pMesh.visible = true;
     r.render(scene, camera);
     this.pMesh.visible = false;
+    this.fMesh.visible = true;
+    r.render(scene, camera);
+    this.fMesh.visible = false;
     for (const b of [this.fadeLines, this.lines, this.heads, this.flows, this.leaders]) {
       b.mesh.visible = true;
       r.render(scene, camera);
@@ -420,6 +452,87 @@ export class GLView {
     m.frustumCulled = false;
     m.matrixAutoUpdate = false;
     m.visible = false;
+  }
+
+  _fillMesh(U) {
+    const m = (this.fMesh = new Mesh(this._fillGeometry(1536), new RawShaderMaterial({
+      glslVersion: GLSL3, vertexShader: FILL_VS, fragmentShader: FILL_FS, uniforms: U,
+      transparent: true, side: BackSide, forceSinglePass: true, depthTest: true, depthWrite: true, depthFunc: LessDepth,
+      blending: CustomBlending, blendEquation: AddEquation, blendEquationAlpha: AddEquation,
+      blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor, blendSrcAlpha: OneFactor, blendDstAlpha: OneMinusSrcAlphaFactor,
+    })));
+    m.frustumCulled = false;
+    m.matrixAutoUpdate = false;
+    m.visible = false;
+  }
+
+  _fillGeometry(cap) {
+    this.fCap = cap;
+    this.fPos = new Float32Array(cap * 3);
+    this.fCol = new Float32Array(cap * 4);
+    this.fAt = new Float32Array(cap * 2);
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(this.fPos, 3));
+    g.setAttribute('aColor', new BufferAttribute(this.fCol, 4));
+    g.setAttribute('aFill', new BufferAttribute(this.fAt, 2));
+    g.setDrawRange(0, 0);
+    return g;
+  }
+
+  /** The scene's solid faces, each fan-triangulated, at the depth layer of its object. */
+  _buildFills(e, layerOf) {
+    const list = e.fills || [];
+    let n = 0;
+    for (const F of list) n += 3 * Math.max(0, F.pts.length / 3 - 2);
+    if (n > this.fCap) {
+      let cap = this.fCap;
+      while (cap < n) cap *= 2;
+      const old = this.fMesh.geometry;
+      this.fMesh.geometry = this._fillGeometry(cap);
+      old.dispose();
+    }
+    const P = this.fPos, C = this.fCol, A = this.fAt;
+    let v = 0;
+    for (const F of list) {
+      const pts = F.pts, k = pts.length / 3, z = zOf(layerOf(F.obj)), start = (F.start ?? 0) - this.base;
+      const c = F.rgb || [12, 16, 22], a = F.alpha ?? 1;
+      for (let j = 1; j < k - 1; j++) {
+        for (const i of [0, j, j + 1]) {
+          P[3 * v] = pts[3 * i]; P[3 * v + 1] = pts[3 * i + 1]; P[3 * v + 2] = pts[3 * i + 2];
+          C[4 * v] = c[0] / 255; C[4 * v + 1] = c[1] / 255; C[4 * v + 2] = c[2] / 255; C[4 * v + 3] = a;
+          A[2 * v] = z; A[2 * v + 1] = start;
+          v++;
+        }
+      }
+    }
+    const g = this.fMesh.geometry;
+    g.setDrawRange(0, v);
+    for (const name of ['position', 'aColor', 'aFill']) {
+      const at = g.getAttribute(name);
+      at.clearUpdateRanges();
+      at.addUpdateRange(0, v * at.itemSize);
+      at.needsUpdate = true;
+    }
+    this.fMesh.visible = v > 0;
+  }
+
+  /** Objects (a block and everything on it) are drawn back to front from where the camera is now. */
+  _orders(e) {
+    const objs = e.objects, ids = objs ? Object.keys(objs) : [];
+    const map = new Map(), vis = new Map();
+    const p = this._op || (this._op = new Float32Array(4));
+    // Which side faces look at the camera, at a point: +x 1, -x 2, +z 4, -z 8. An edge drawn with
+    // `faces` shows only while one of the faces it bounds does, so a solid box hides its back edges.
+    const sides = (x, y, z) => {
+      const d0 = e.project(x, y, z, p)[2], dx = e.project(x + 0.01, y, z, p)[2] - d0, dz = e.project(x, y, z + 0.01, p)[2] - d0;
+      return (dx < 0 ? 1 : 2) | (dz < 0 ? 4 : 8);
+    };
+    vis.set(null, sides(0, 0, 0));
+    if (!ids.length) return { map, vis, sig: String(vis.get(null)) };
+    const depth = ids.map((id) => { const o = objs[id]; vis.set(id, sides(o[0], o[1], o[2])); e.project(o[0], o[1], o[2], p); return [id, p[2]]; });
+    depth.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+    depth.forEach(([id], i) => map.set(id, i + 1));
+    return { map, vis, sig: depth.map((d) => d[0] + vis.get(d[0])).join('|') + vis.get(null) };
   }
 
   /** Engine._drawParticles' streaks, bucket by bucket: a bucket's cores, then its fringes. */
@@ -470,8 +583,16 @@ export class GLView {
     this.base = t;
     e.fading = e.fading.filter((L) => t - L.fadeFrom < 0.35);
     const hover = e.hover?.id, selected = e.selected;
-    let layer = this._fill(this.fadeLines, e.fading, true, 0, hover, selected);
-    layer = this._fill(this.lines, e.lines, false, layer, hover, selected);
+    const { map, vis, sig } = this._orders(e);
+    this.ordSig = sig;
+    const ordOf = (obj) => (obj != null && map.has(obj) ? map.get(obj) : 0);
+    this._vis = vis;
+    let layer = this._fill(this.fadeLines, e.fading, true, 0, hover, selected, null);
+    const fillLayer = new Map();
+    // Every order that has faces gets a layer for them, just under its own lines.
+    const orders = new Set([0, ...(e.fills || []).map((F) => ordOf(F.obj))]);
+    layer = this._fill(this.lines, e.lines, false, layer, hover, selected, ordOf, orders, fillLayer);
+    this._buildFills(e, (obj) => fillLayer.get(ordOf(obj)) ?? 0);
     let fadeEnd = -Infinity, drawEnd = -Infinity;
     for (const L of e.fading) {
       fadeEnd = Math.max(fadeEnd, L.fadeFrom + 0.35);
@@ -482,29 +603,51 @@ export class GLView {
     this.drawEnd = drawEnd;
   }
 
-  _fill(batch, list, fading, layer, hover, selected) {
-    // Group as Engine._drawLines does: tint, alpha step, width, glow and dash, in first-seen order.
+  _fill(batch, list, fading, layer, hover, selected, ordOf, orders, fillLayer) {
+    // Group as Engine._drawLines does: tint, alpha step, width, glow and dash, in first-seen order;
+    // and by object, drawn back to front, each object's faces on the layer before its lines.
     const groups = new Map();
     let total = 0;
+    const vis = this._vis;
     for (const L of list) {
+      // an edge of a face turned away from the camera is behind its own solid
+      if (L.faces && !fading && vis && !(L.faces & (vis.get(L.obj ?? null) ?? vis.get(null)))) continue;
       const on = L.hit && (L.hit === hover || selected.has(L.hit));
       const mul = L.alpha * (on ? 1.9 : 1), add = on ? 0.12 : 0;
       const a = clamp(mul + add, 0, 1);
       if (a < 0.01) continue;
-      const key = `${L.tint}|${Math.round(a * 12)}|${L.width}|${L.glow ? 1 : 0}|${L.dash ? 1 : 0}|${fading ? L.fadeFrom : ''}`;
+      const ord = ordOf ? ordOf(L.obj) : 0;
+      const key = `${ord}|${L.tint}|${Math.round(a * 12)}|${L.width}|${L.glow ? 1 : 0}|${L.dash ? 1 : 0}|${fading ? L.fadeFrom : ''}`;
       let g = groups.get(key);
-      if (!g) groups.set(key, (g = { glow: !!L.glow, list: [] }));
+      if (!g) groups.set(key, (g = { ord, glow: !!L.glow, list: [] }));
       g.list.push({ L, mul, add });
       total += segCount(L) * 2 * (L.glow ? 2 : 1);
     }
     batch.n = 0;
     batch.dashed.length = 0;
     batch.reserve(total);
-    for (const g of groups.values()) {
-      for (let pass = g.glow ? 0 : 1; pass < 2; pass++) {
-        const glow = pass === 0, z = zOf(Math.min(layer++, PBASE - 1));
-        for (const core of PASSES) for (const item of g.list) this._putLine(batch, item, glow, core, z, fading);
+    const sorted = [...groups.values()];
+    if (ordOf) {
+      sorted.sort((p, q) => p.ord - q.ord);
+      for (const g of sorted) orders?.add(g.ord);
+    }
+    const ords = orders ? [...orders].sort((p, q) => p - q) : [];
+    let gi = 0;
+    if (fillLayer) this.underLayer = null;
+    for (let oi = 0; oi <= ords.length; oi++) {
+      const ord = oi < ords.length ? ords[oi] : Infinity;
+      // the groups of lower orders first, then this order's faces
+      while (gi < sorted.length && (!ordOf || sorted[gi].ord < ord)) {
+        const g = sorted[gi++];
+        for (let pass = g.glow ? 0 : 1; pass < 2; pass++) {
+          const glow = pass === 0, z = zOf(Math.min(layer++, PBASE - 1));
+          for (const core of PASSES) for (const item of g.list) this._putLine(batch, item, glow, core, z, fading);
+        }
       }
+      // Light on the floor runs just above the floor's own lines and under every solid: a box in
+      // front of a trace hides the light on it too.
+      if (fillLayer && ord > 0 && ord !== Infinity && this.underLayer == null) { this.underLayer = Math.min(layer, PBASE - 2); layer += 2; }
+      if (oi < ords.length && fillLayer) fillLayer.set(ord, Math.min(layer++, PBASE - 1));
     }
     batch.commit();
     return layer;
@@ -550,6 +693,7 @@ export class GLView {
     U.uRot.value.set(B.cy, B.sy, B.ct, B.st);
     U.uLook.value.set(B.lx, B.ly, B.lz, B.dist);
     U.uView.value.set(B.cx, B.cyS, B.scale, 0);
+    if (!this._dirty && e.objects && (this._ordAt = (this._ordAt || 0) + 1) % 4 === 0 && this._orders(e).sig !== this.ordSig) this._dirty = true;
     if (this._dirty || e._hlDirty) {
       this._dirty = e._hlDirty = false;
       this.buildLines(e);
@@ -656,12 +800,14 @@ export class GLView {
     const a = clamp(u - len, 0, 1), b = clamp(u, 0, 1);
     if (b <= a) return;
     const c = this.rgb[F.tint] || this.rgb[0], alpha = Math.round(12 * (F.alpha ?? 0.85)) / 12, width = F.width ?? 1.6;
-    const z = zOf(this.layer++);
+    // a flow on the floor (no object of its own) goes under the solids; the rest stay on top
+    const under = F.obj == null && this.underLayer != null;
+    const z = zOf(under ? this.underLayer : this.layer++);
     this._trace(F, a, b, c, alpha, width, z, CORE);
     this._trace(F, a, b, c, alpha, width, z, 0);
     if (u <= 1) {
       const p = this._at(F, b);
-      this._put(this.flows, p[0], p[1], p[2], p[0], p[1], p[2], this.white, 1, 2.6, SQUARE, zOf(this.layer++), 0);
+      this._put(this.flows, p[0], p[1], p[2], p[0], p[1], p[2], this.white, 1, 2.6, SQUARE, zOf(under ? this.underLayer + 1 : this.layer++), 0);
     }
   }
 

@@ -284,7 +284,9 @@ def changes(kind: str, sid: str) -> list[dict]:
         s = _ctx["store"].get(sid)
         if not s:
             return []
-        paths = [p for p, f in s.files.items() if f.get("e")]
+        # Newest edits first: a long session's first 40 files are rarely what it is working on now.
+        edited = sorted(((p, f) for p, f in s.files.items() if f.get("e")), key=lambda pf: -(pf[1].get("t") or 0))
+        paths = [p for p, _ in edited]
         for r in s.cross_repo():
             paths += [f["path"] for f in r["files"] if f.get("e") and f["path"] not in paths]
     out = [c for c in (_file_change(p) for p in paths[:40]) if c]

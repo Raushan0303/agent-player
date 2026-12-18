@@ -570,6 +570,32 @@ from . import stage  # noqa: E402
 
 stage.attach(store, briefs, runner, broker, DATA, missions)
 app.include_router(stage.router)
+
+# The machine: which agent uses how much of this Mac and of the Claude and Codex quotas, and which
+# sessions the chip draws (On) or leaves to Vesper (Off). See machine.py.
+from . import machine as machine_mod  # noqa: E402
+
+machine = machine_mod.Machine(machine_mod.Shown(DATA / "shown.json"))
+
+
+@app.get("/api/machine")
+def get_machine():
+    return machine.snapshot(store, stage.codex, stage.tiles())
+
+
+class ShownReq(BaseModel):
+    on: bool | None = None  # null: back to the rule (recent, latest in its project, or waiting on you)
+
+
+@app.post("/api/sessions/{sid}/shown")
+def set_shown(sid: str, body: ShownReq):
+    if not store.get(sid) and not stage.codex.get(sid):
+        raise HTTPException(404, "unknown session")
+    key = sid if store.get(sid) else f"codex:{sid.removeprefix('codex:')}"
+    machine.shown.set(key, body.on)
+    machine.forget()
+    broker.publish(dict(type="shown", sessionId=key, on=body.on))
+    return dict(id=key, on=body.on)
 missions.notify = lambda title, text, url, project: notify_raw(title, text, url, project, "mission")
 
 

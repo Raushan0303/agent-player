@@ -19,7 +19,9 @@ const AQ = 12; // alpha steps; particles are drawn in batches per colour and ste
 const STYLES = RGB.map(([r, g, b]) => Array.from({ length: AQ + 1 }, (_, i) => `rgba(${r},${g},${b},${(i / AQ).toFixed(3)})`));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const fract = (v) => v - Math.floor(v);
-const CAM_KEYS = ['yaw', 'tilt', 'dist', 'x', 'y', 'z', 'shift', 'lift'];
+const CAM_KEYS = ['yaw', 'tilt', 'dist', 'x', 'y', 'z', 'shift', 'lift', 'fit'];
+// The camera's height over the scene, in radians above the horizon: never below the floor.
+const TILT_MIN = 0.12, TILT_MAX = 1.5;
 // Callout leader styles: [tint, alpha, Canvas 2D style].
 const LEAD_AMBER = [TINT.AMBER, 0.75, 'rgba(245,158,11,0.75)'];
 const LEAD_WHITE = [TINT.WHITE, 0.62, 'rgba(244,241,234,0.62)'];
@@ -33,6 +35,26 @@ export function prepPath(pts) {
     cum[i] = cum[i - 1] + Math.hypot(pts[3 * i] - pts[3 * i - 3], pts[3 * i + 1] - pts[3 * i - 2], pts[3 * i + 2] - pts[3 * i - 1]);
   }
   return { cum, total: Math.max(1e-6, cum[n - 1] || 0) };
+}
+
+/** The convex hull of screen points, counter-clockwise (Andrew's monotone chain). */
+function hull2d(pts) {
+  if (pts.length < 3) return pts.slice();
+  const P = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const q of P) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (let i = P.length - 1; i >= 0; i--) { const q = P[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+  return lo.slice(0, -1).concat(up.slice(0, -1));
+}
+/** Whether (x, y) lies inside a convex hull from hull2d. */
+function inHull(h, x, y) {
+  if (h.length < 3) return false;
+  for (let i = 0; i < h.length; i++) {
+    const a = h[i], b = h[(i + 1) % h.length];
+    if ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) < 0) return false;
+  }
+  return true;
 }
 
 export class Engine {
@@ -60,7 +82,8 @@ export class Engine {
       this.pz[i] = this.tz[i] = r * Math.sin(ph) * Math.sin(th);
       this.tint[i] = TINT.DIM;
     }
-    this.cam = { yaw: -0.6, tilt: 0.95, dist: 4.6, x: 0, y: 0, z: 0, shift: 0.56, lift: 0 };
+    // fit: the scene's size on screen, below 1 while a panel takes part of the screen
+    this.cam = { yaw: -0.6, tilt: 0.95, dist: 4.6, x: 0, y: 0, z: 0, shift: 0.56, lift: 0, fit: 1 };
     this.camT = { ...this.cam };
     this.camV = Object.fromEntries(CAM_KEYS.map((key) => [key, 0]));
     this.camW = 3.2;
@@ -69,6 +92,7 @@ export class Engine {
     this.spin = 0;
     this.spinV = 0;
     this.drift = 0;
+    this.parallax = 1;
     this.lines = [];
     this.fading = [];
     this.flows = [];
@@ -240,6 +264,11 @@ export class Engine {
       this.lines = scene.lines.map((L, i) => this._prepLine(L, i, lineDelay, t));
       this.fading = this.fading.concat(previous.map((L) => ({ ...L, fadeFrom: t })));
     }
+    // Solid faces: one that already stood stays; a new one fades in with its object's lines.
+    const had = new Map((this.fills || []).filter((F) => F.key).map((F) => [F.key, F.start]));
+    this.fills = (scene.fills || []).map((F) => ({ ...F,
+      start: quiet && F.key && had.has(F.key) ? had.get(F.key) : t + (quiet ? 0.05 : lineDelay) + (F.delay ?? 0) }));
+    this.objects = scene.objects && Object.keys(scene.objects).length ? scene.objects : null;
     this.mouse.moved = true;
     // A live update keeps the flows' rhythm and the leaders already drawn.
     this.flows = (scene.flows || []).map((F) => ({ ...F, ...prepPath(F.pts), start: quiet ? 0 : t + lineDelay + 0.4 }));
@@ -315,9 +344,10 @@ export class Engine {
       this.wave(cx, cy, cz, { kick: launch ? 1.4 : 1.1, speed: 3.2, width: 0.35, delay: launch ? 0.9 : 0.05 });
       if (launch) this.wave(cx, cy, cz, { kick: 0.8, speed: 2.4, width: 0.5, delay: 1.6 });
     }
-    Object.assign(this.camT, { shift: 0.56, lift: 0, x: 0, y: 0, z: 0 }, scene.camera);
+    Object.assign(this.camT, { shift: 0.56, lift: 0, x: 0, y: 0, z: 0, fit: 1 }, scene.camera);
     this.camW = quiet ? 2.4 : 3.1;
     this.drift = scene.drift || 0;
+    this.parallax = scene.parallax ?? 1;
     this.user.vyaw = this.user.vtilt = 0;
     this._userReset = !quiet;
     // WebGL builds the scene's line buffers on the next frame, once, together with any change of
@@ -351,30 +381,48 @@ export class Engine {
   }
 
   // ---- labels -------------------------------------------------------------------
-  /** Labels pinned in space. A live update reuses the ones that didn't change, so nothing flickers. */
+  /** Labels pinned in space. A live update reuses the ones that didn't change, so nothing flickers;
+   *  a label with a slot (a block's name) keeps its element and its place while its words change. */
   _setLabels(list, delay, quiet = false) {
-    const spare = new Map();
+    const spare = new Map(), slots = new Map();
     for (const old of this.labels) {
+      if (quiet && old.slot && !slots.has(old.slot)) { slots.set(old.slot, old); continue; }
       const key = old.cls + '|' + old.html;
       if (quiet && !spare.has(key)) spare.set(key, old);
       else this._drop(old.el);
     }
     this.labels = list.map((L, i) => {
-      const key = (L.cls || '') + '|' + L.html;
-      const kept = spare.get(key);
+      const cls = L.cls || '', key = cls + '|' + L.html;
+      let kept = L.slot ? slots.get(L.slot) : null;
+      if (kept) slots.delete(L.slot);
+      else if ((kept = spare.get(key))) spare.delete(key);
       if (kept) {
-        spare.delete(key);
-        return { ...L, cls: L.cls || '', el: kept.el, start: kept.start, shown: kept.shown, x0: kept.x0, y0: kept.y0, r0: kept.r0,
-                 lift: kept.lift, s0: kept.s0, w: kept.w, h: kept.h };
+        const same = kept.html === L.html && kept.cls === cls;
+        if (!same) {
+          // New words in the same place: no fade, no hop. The size is measured again next frame.
+          if (kept.cls !== cls) {
+            kept.el.className = 'lbl ' + cls + (kept.shown ? ' on' : '') + (kept.mode === 1 ? ' is-cmp' : kept.mode === 2 ? ' is-dc' : '');
+          }
+          kept.el.innerHTML = L.html;
+        }
+        return { ...L, cls, el: kept.el, start: kept.start, shown: kept.shown, x0: kept.x0, y0: kept.y0, r0: kept.r0,
+                 lift: kept.lift, s0: kept.s0, w: same ? kept.w : 0, h: same ? kept.h : 0, cw: same ? kept.cw : 0, ch: same ? kept.ch : 0,
+                 mode: kept.mode, off: kept.off, ddy: kept.ddy };
       }
       const el = document.createElement('div');
-      el.className = 'lbl ' + (L.cls || '');
+      el.className = 'lbl ' + cls;
       el.innerHTML = L.html;
       if (L.id) el.dataset.id = L.id;
       this.layer.appendChild(el);
-      return { ...L, cls: L.cls || '', el, start: this.t + delay + (quiet ? 0 : L.delay ?? i * 0.025), shown: false, x0: NaN, y0: NaN };
+      return { ...L, cls, el, start: this.t + delay + (quiet ? 0 : L.delay ?? i * 0.025), shown: false, x0: NaN, y0: NaN };
     });
     for (const old of spare.values()) this._drop(old.el);
+    for (const old of slots.values()) this._drop(old.el);
+  }
+
+  /** Ease the camera to new settings (shift, fit, ...) without a new scene. */
+  aim(cam) {
+    Object.assign(this.camT, cam);
   }
 
   _drop(el) {
@@ -384,17 +432,25 @@ export class Engine {
   }
 
   _setCallouts(list, delay, quiet = false) {
+    // A callout with a slot (one agent's question) keeps its card while its words change.
+    const keyOf = (C) => C.slot || C.corner + '|' + C.big + '|' + C.small;
     const spare = new Map();
     for (const old of this.callouts) {
-      const key = old.corner + '|' + old.big + '|' + old.small;
+      const key = keyOf(old);
       if (quiet && !spare.has(key)) spare.set(key, old);
       else { old.el.classList.remove('on'); setTimeout(() => old.el.remove(), 450); }
     }
     this.callouts = list.map((C, i) => {
-      const kept = spare.get(C.corner + '|' + C.big + '|' + C.small);
+      const kept = spare.get(keyOf(C));
       if (kept) {
-        spare.delete(C.corner + '|' + C.big + '|' + C.small);
-        return { ...C, el: kept.el, start: kept.start, shown: kept.shown, rect: kept.rect, _w: kept._w, _h: kept._h };
+        spare.delete(keyOf(C));
+        const [big, small] = kept.el.children;
+        const moved = kept.corner !== C.corner || (kept.at || []).join() !== (C.at || []).join();
+        if (kept.big !== C.big && big) big.innerHTML = C.big;
+        if (kept.small !== C.small && small) small.innerHTML = C.small;
+        if (kept.cls !== C.cls) kept.el.className = `callout callout--${C.corner} ${C.cls || ''}${kept.shown ? ' on' : ''}`;
+        const fresh = moved || kept.big !== C.big || kept.small !== C.small;
+        return { ...C, el: kept.el, start: kept.start, shown: kept.shown, rect: fresh ? null : kept.rect, _w: kept._w, _h: kept._h };
       }
       const el = document.createElement('div');
       el.className = `callout callout--${C.corner} ${C.cls || ''}`;
@@ -431,7 +487,7 @@ export class Engine {
         if (Math.abs(dx) + Math.abs(dy) > 4) d.dragged = true;
         if (d.dragged) {
           this.user.yaw += (e.clientX - d.lx) * 0.0055;
-          this.user.tilt = clamp(this.user.tilt + (e.clientY - d.ly) * 0.0042, -0.7, 0.55);
+          this.user.tilt = this._tiltOff(this.user.tilt + (e.clientY - d.ly) * 0.0042);
           this.user.vyaw = (e.clientX - d.lx) * 0.33;
           this.user.vtilt = (e.clientY - d.ly) * 0.25;
           this._userReset = false;
@@ -455,6 +511,8 @@ export class Engine {
       this.mouse.down = null;
       if (d && !d.dragged) this.onPick(this.hover, e);
     });
+    // Label sizes measured before the fonts arrived are measured again.
+    document.fonts?.ready?.then(() => { for (const L of this.labels) L.w = 0; });
     c.addEventListener('dblclick', () => {
       this._userReset = true;
     });
@@ -462,6 +520,12 @@ export class Engine {
       e.preventDefault();
       this.user.zoom = clamp(this.user.zoom * Math.exp(e.deltaY * 0.0011), 0.55, 1.7);
     }, { passive: false });
+  }
+
+  /** The user's tilt on top of the scene's: from a low look across the board to straight down. */
+  _tiltOff(v) {
+    const base = this.camT.tilt ?? this.cam.tilt;
+    return clamp(v, TILT_MIN + 0.04 - base, TILT_MAX - base);
   }
 
   // ---- frame --------------------------------------------------------------------
@@ -625,11 +689,15 @@ export class Engine {
 
   _camera(dt) {
     const w = this.camW;
+    let moving = false;
     for (const key of CAM_KEYS) {
       const v = this.camV[key] + ((this.camT[key] - this.cam[key]) * w * w - 2 * w * this.camV[key]) * dt;
       this.camV[key] = v;
       this.cam[key] += v * dt;
+      if (Math.abs(v) > 1e-4) moving = true;
     }
+    // while the camera eases, what is under a still pointer changes: hover is checked every frame
+    this._camMoving = moving;
     // The shape turns into place as it forms.
     const sw = 2.1;
     this.spinV += (-this.spin * sw * sw - 2 * sw * this.spinV) * dt;
@@ -637,7 +705,7 @@ export class Engine {
     const u = this.user;
     if (!this.mouse.down) {
       u.yaw += u.vyaw * dt;
-      u.tilt = clamp(u.tilt + u.vtilt * dt, -0.7, 0.55);
+      u.tilt = this._tiltOff(u.tilt + u.vtilt * dt);
       u.vyaw *= Math.exp(-dt * 3.5);
       u.vtilt *= Math.exp(-dt * 3.5);
       if (this._userReset) {
@@ -722,14 +790,17 @@ export class Engine {
   _basis() {
     const c = this.cam, u = this.user, p = this.par;
     const drift = this.drift ? Math.sin(this.t * 0.11) * this.drift : 0;
-    const yaw = c.yaw + u.yaw + this.spin + drift + p.x * 0.045;
-    const tilt = clamp(c.tilt + u.tilt + p.y * 0.03, -0.35, 1.5);
-    const scale = Math.min(this.W * 0.62, this.H) * 0.31;
+    // The mouse tilts the scene a little; a scene of words (the machine) asks for less, so they stay put.
+    const par = this.parallax;
+    const yaw = c.yaw + u.yaw + this.spin + drift + p.x * 0.045 * par;
+    const tilt = clamp(c.tilt + u.tilt + p.y * 0.03 * par, TILT_MIN, TILT_MAX);
+    // The wheel zooms by scale, so perspective stays the scene's own.
+    const scale = ((Math.min(this.W * 0.62, this.H) * 0.31) / u.zoom) * c.fit;
     // one object, rewritten in place every frame (no garbage per frame)
     const B = this.B || (this.B = { yaw: 0, tilt: 0, cy: 1, sy: 0, ct: 1, st: 0, dist: 1, lx: 0, ly: 0, lz: 0, cx: 0, cyS: 0, scale: 1 });
     B.yaw = yaw; B.tilt = tilt;
     B.cy = Math.cos(yaw); B.sy = Math.sin(yaw); B.ct = Math.cos(tilt); B.st = Math.sin(tilt);
-    B.dist = c.dist * u.zoom; B.lx = c.x; B.ly = c.y; B.lz = c.z;
+    B.dist = c.dist; B.lx = c.x; B.ly = c.y; B.lz = c.z;
     B.cx = this.W * c.shift; B.cyS = this.H * (0.5 + c.lift); B.scale = scale;
   }
 
@@ -751,7 +822,7 @@ export class Engine {
   // ---- drawing ------------------------------------------------------------------
   _render() {
     this._basis();
-    if (this.mouse.moved) this._hitTest();
+    if (this.mouse.moved || this._camMoving) this._hitTest();
     if (this.gl) this.gl.frame(this);
     else this._render2d();
     this._placeLabels();
@@ -955,8 +1026,11 @@ export class Engine {
   _flows(draw) {
     const t = this.t;
     if (!this.reduced) {
+      const vis = this.gl?._vis;
       for (const F of this.flows) {
         if (t < F.start) continue;
+        // light on a face turned away from the camera is behind its solid (see GLView._orders)
+        if (F.faces && vis && !(F.faces & (vis.get(F.obj ?? null) ?? vis.get(null)))) continue;
         const period = F.period ?? 2.4, dur = F.dur ?? 1.4, phase = F.phase ?? 0, len = F.len ?? 0.2;
         const local = t - F.start - phase;
         if (local < 0) continue;
@@ -1008,6 +1082,9 @@ export class Engine {
       if (p[2] <= 0.05 || !C.rect) continue;
       const r = clamp((t - C.start) / 0.6, 0, 1);
       const left = C.corner.endsWith('l');
+      // Turned so far that its pin crossed to the other half of the screen: no leader, rather than a
+      // line across everything (the card still says whose question it is).
+      if (left ? p[0] > this.W * 0.55 : p[0] < this.W * 0.45) continue;
       const ax = left ? C.rect.right + 10 : C.rect.left - 10, ay = C.rect.top + 14;
       const ex = ax + (left ? 34 : -34);
       const st = C.tint === TINT.AMBER ? LEAD_AMBER : LEAD_WHITE;
@@ -1061,7 +1138,8 @@ export class Engine {
     if (C.rect && C._w === this.W && C._h === this.H) return;
     const W = this.W, H = this.H, el = C.el;
     const left = C.sceneLeft ?? 290, right = W - (C.sceneRight ?? 40);
-    const pos = {
+    // C.at: [x, y] in CSS px, x below 0 counted from the right edge (the scene keeps it clear of the HUD).
+    const pos = C.at ? [C.at[0] < 0 ? W + C.at[0] : C.at[0], C.at[1]] : {
       tl: [left + (right - left) * 0.02, H * 0.1],
       tr: [right - (right - left) * 0.2, H * 0.12],
       bl: [left + (right - left) * 0.02, H * 0.78],
@@ -1087,7 +1165,10 @@ export class Engine {
       if (!visible) { if (L.shown) { L.el.classList.remove('on'); L.shown = false; } L.vis = false; continue; }
       L.vis = true;
       L.px = p[0] + (L.dx || 0);
-      L.py = p[1] + (L.dy || 0);
+      // wy: a further offset in scene units, [across the floor, up], so a name keeps its gap to
+      // its box at any size and angle
+      L.py = p[1] + (L.dy || 0) + (L.wy ? (L.wy[0] * this.B.st + L.wy[1] * this.B.ct) * p[3] : 0);
+      L.depth = p[2];
       let rot = 0;
       if (L.along) {
         this.project(L.along[0], L.along[1], L.along[2], q);
@@ -1099,17 +1180,121 @@ export class Engine {
       if (L.cls.includes('lbl-hand')) hands.push(L);
     }
     if (hands.length) this._unstack(hands);
+    this._occlude();
+    this._declutter();
     // Whole device pixels: a label is rewritten only when it moves by one, so a slow drift touches
     // few labels per frame (each write costs WebKit style and compositing work) and text stays sharp.
     const k = this.dpr || 1;
     for (const L of this.labels) {
       if (!L.vis) continue;
       const lift = L.lift || 0, rot = L.prot;
-      const x = Math.round(L.px * k) / k, y = Math.round((L.py - lift) * k) / k;
+      const x = Math.round(L.px * k) / k, y = Math.round((L.py - lift + (L.ddy || 0)) * k) / k;
       if (x === L.x0 && y === L.y0 && Math.abs(rot - (L.r0 || 0)) < 0.002) continue;
       L.x0 = x; L.y0 = y; L.r0 = rot;
       if (L.lift !== undefined && lift !== L.s0) { L.s0 = lift; L.el.style.setProperty('--stem', lift.toFixed(1) + 'px'); }
       L.el.style.transform = `translate3d(${+x.toFixed(2)}px, ${+y.toFixed(2)}px, 0) translate(${L.ax ?? '-50%'}, ${L.ay ?? '-50%'})${rot ? ` rotate(${rot.toFixed(4)}rad)` : ''}`;
+    }
+  }
+
+  /** A label's size, full and shortened to its first line (measured once per text). */
+  _measure(L) {
+    const cmp = L.el.classList.contains('is-cmp');
+    if (cmp) L.el.classList.remove('is-cmp');
+    L.w = L.el.offsetWidth; L.h = L.el.offsetHeight;
+    const first = L.el.firstElementChild;
+    L.cw = first ? first.offsetWidth : L.w; L.ch = first ? first.offsetHeight : L.h;
+    if (cmp) L.el.classList.add('is-cmp');
+  }
+
+  /** A label marked `occlude` hides while a solid nearer the camera covers its words (from some
+   *  angles a box stands in front of a name on the floor). A label of the box itself never does. */
+  _occlude() {
+    const fills = this.fills, objs = this.objects;
+    if (!fills?.length || !objs) {
+      for (const L of this.labels) if (L.occ) { L.occ = false; L.el.classList.remove('is-occ'); }
+      return;
+    }
+    const B = this.B;
+    const key = `${B.cy},${B.sy},${B.ct},${B.st},${B.dist},${B.cx},${B.cyS},${B.scale},${fills.length}`;
+    if (this._occKey !== key) {
+      this._occKey = key;
+      const p = this._op || (this._op = new Float32Array(4));
+      const by = new Map();
+      for (const F of fills) {
+        if (F.obj == null || !objs[F.obj]) continue;
+        let o = by.get(F.obj);
+        if (!o) by.set(F.obj, (o = { pts: [], near: Infinity }));
+        for (let i = 0; i < F.pts.length; i += 3) {
+          this.project(F.pts[i], F.pts[i + 1], F.pts[i + 2], p);
+          o.pts.push([p[0], p[1]]);
+          if (p[2] < o.near) o.near = p[2];
+        }
+      }
+      this._occ = [...by].map(([id, o]) => ({ id, near: o.near, hull: hull2d(o.pts) }));
+    }
+    const frac = (v) => (v == null ? -0.5 : parseFloat(v) / 100);
+    for (const L of this.labels) {
+      let occ = false;
+      if (L.occlude && L.vis) {
+        // the middle of its words, where they are drawn (a name hung beside its point can lie over a solid)
+        if (!L.w) this._measure(L);
+        const cx = L.px + (frac(L.ax) + 0.5) * L.w, cy = L.py + (frac(L.ay) + 0.5) * L.h;
+        for (const o of this._occ) {
+          if (o.id === L.obj || L.depth <= o.near || !inHull(o.hull, cx, cy)) continue;
+          occ = true;
+          break;
+        }
+      }
+      if (occ !== !!L.occ) { L.occ = occ; L.el.classList.toggle('is-occ', occ); }
+    }
+  }
+
+  /** Labels with a priority (L.prio) never cover each other: the most important places first; a
+   *  label that would cover one already placed shrinks to its first line, and if that still
+   *  covers, fades out until the camera gives it room. Classes change only when a mode does. */
+  _declutter() {
+    const list = this._dcl || (this._dcl = []), placed = this._dcp || (this._dcp = []);
+    list.length = placed.length = 0;
+    for (const L of this.labels) if (L.vis && !L.occ && L.prio != null) list.push(L);
+    if (list.length < 2 && !list.some((L) => L.mode)) return;
+    list.sort((a, b) => b.prio - a.prio || b.py - a.py);
+    const PX = 6, PY = 2;
+    // where a label's box sits around its point: centred, or hung to one side (its ax, ay)
+    const frac = (v) => (v == null ? -0.5 : parseFloat(v) / 100);
+    const free = (x, y, w, h, keep, L) => {
+      const s = keep ? -4 : 4; // a label keeps its place until it is clear by 8 px more, so it never flickers
+      const x0 = x + frac(L.ax) * w, y0 = y + frac(L.ay) * h;
+      const l = x0 - PX - s, r = x0 + w + PX + s, t = y0 - PY - s, b = y0 + h + PY + s;
+      for (const o of placed) if (l < o[2] && o[0] < r && t < o[3] && o[1] < b) return false;
+      placed.push([l, t, r, b]);
+      return true;
+    };
+    for (const L of list) {
+      if (!L.w) this._measure(L);
+      // The current placement first (so a label does not hop between equal choices), then in place,
+      // then an important label nudged up or down a little, full before shortened; else it fades.
+      const tries = L.mode === 0 || L.mode === 1 ? [[L.mode, L.off || 0]] : [];
+      // A block's name (keep) stays on its block, and a `still` label in its place: either may
+      // shorten, never hop up or down.
+      const offs = !L.keep && !L.still && L.prio >= 2 ? [0, -0.6, 0.6, -1, 1] : [0];
+      for (const m of [0, 1]) for (const o of offs) tries.push([m, o]);
+      let mode = 2, off = 0;
+      for (const [m, o] of tries) {
+        if (free(L.px, L.py + o * L.h, m ? L.cw : L.w, m ? L.ch : L.h, m === L.mode && o === (L.off || 0), L)) { mode = m; off = o; break; }
+      }
+      // A label marked keep (a block's name) is never hidden: from any angle its name stays.
+      if (mode === 2 && L.keep) {
+        mode = 1; off = 0;
+        const x0 = L.px + frac(L.ax) * L.cw, y0 = L.py + frac(L.ay) * L.ch;
+        placed.push([x0, y0, x0 + L.cw, y0 + L.ch]);
+      }
+      if (mode !== (L.mode || 0)) {
+        L.el.classList.toggle('is-cmp', mode === 1);
+        L.el.classList.toggle('is-dc', mode === 2);
+      }
+      L.mode = mode;
+      L.off = off;
+      L.ddy = off * L.h;
     }
   }
 

@@ -443,6 +443,7 @@ class Session:
                         f["r"] += 1
                     elif tool in EDIT_TOOLS:
                         f["e"] += 1
+                        f["t"] = ts or f.get("t")  # when it was last edited: newest edits come first
                 step = self.add_step(
                     t=ts, kind=kind_of(tool), tool=tool, label=clip(tool_label(tool, inp), 80),
                     detail=clip(tool_detail(tool, inp), 240), ok=None, id=c.get("id"), file=fp, src=off,

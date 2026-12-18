@@ -85,6 +85,8 @@ export class Builder {
     this.hits = [];
     this.leaders = [];
     this.anims = [];
+    this.fills = [];
+    this.objects = {};
   }
 
   get room() { return this.cap - this.n; }
@@ -102,6 +104,33 @@ export class Builder {
   segs(pairs, style = {}) { if (pairs.length) this.lines.push({ pts: flat(pairs), segs: true, ...style }); }
   flow(pts, style = {}) { if (pts.length > 1) this.flows.push({ pts: flat(pts), ...style }); }
   label(x, y, z, html, cls = '', extra = {}) { this.labels.push({ x, y, z, html, cls, ...extra }); }
+  /** A solid face: a convex polygon, wound counter-clockwise seen from outside, that hides what lies
+   *  behind it. `obj` names the object it belongs to; its lines carry the same obj. */
+  fill(pts, style = {}) { if (pts.length > 2) this.fills.push({ pts: flat(pts), ...style }); }
+  /** An object's anchor: objects are drawn back to front by how far their anchors are. */
+  obj(id, x, y, z) { this.objects[id] = [x, y, z]; }
+  /** A solid box: its top and four sides, the top in `top`, the sides in `side` (RGB 0-255). */
+  box(x0, x1, y0, y1, z0, z1, { top, side, obj, key, delay } = {}) {
+    const st = { obj, delay };
+    this.fill([[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]], { ...st, rgb: top, key: key && key + ':ft' });
+    this.fill([[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]], { ...st, rgb: side, key: key && key + ':fz0' });
+    this.fill([[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]], { ...st, rgb: side, key: key && key + ':fz1' });
+    this.fill([[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]], { ...st, rgb: side, key: key && key + ':fx1' });
+    this.fill([[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]], { ...st, rgb: side, key: key && key + ':fx0' });
+  }
+
+  /** A box's outline: the top all round, then the posts and the bottom edges. A post or a bottom
+   *  edge shows only while a side face it bounds looks at the camera (`faces`: +x 1, -x 2, +z 4,
+   *  -z 8), so the back corner of a solid box stays hidden from any angle. Pass null to leave out
+   *  the posts or the bottom. */
+  edges(x0, x1, y0, y1, z0, z1, { top, post, bottom } = {}) {
+    const k = (st, tag) => (st.key ? { ...st, key: st.key + tag } : st);
+    if (top) this.line([[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], [x0, y1, z0]], top);
+    if (post) for (const [x, z, f] of [[x0, z0, 10], [x1, z0, 9], [x1, z1, 5], [x0, z1, 6]]) this.segs([[x, y0, z], [x, y1, z]], { ...k(post, ':' + f), faces: f });
+    if (bottom) for (const [a, c, f] of [[[x0, y0, z0], [x1, y0, z0], 8], [[x1, y0, z0], [x1, y0, z1], 1], [[x1, y0, z1], [x0, y0, z1], 4], [[x0, y0, z1], [x0, y0, z0], 2]]) {
+      this.segs([a, c], { ...k(bottom, ':' + f), faces: f });
+    }
+  }
 
   /** A slowly turning ball of points. */
   sphere(cx, cy, cz, r, n, tint = TINT.WHITE, alpha = 0.6, speed = 0.3) {
@@ -132,6 +161,7 @@ export class Builder {
     return {
       points: this.p, tints: this.t, alphas: this.a, sizes: this.s, count: this.n,
       lines: this.lines, flows: this.flows, labels: this.labels, callouts: this.callouts, hits: this.hits, leaders: this.leaders,
+      fills: this.fills, objects: this.objects,
       animate: anims.length ? (t, e) => { for (const f of anims) f(t, e); } : null,
       ...extra,
     };
@@ -368,7 +398,9 @@ function scaled(scene, k) {
   mul(scene.points);
   for (const L of scene.lines) mul(L.pts);
   for (const F of scene.flows) mul(F.pts);
-  for (const L of scene.labels) { L.x *= k; L.y *= k; L.z *= k; if (L.along) L.along = L.along.map((v) => v * k); }
+  for (const F of scene.fills || []) mul(F.pts);
+  for (const id of Object.keys(scene.objects || {})) scene.objects[id] = scene.objects[id].map((v) => v * k);
+  for (const L of scene.labels) { L.x *= k; L.y *= k; L.z *= k; if (L.along) L.along = L.along.map((v) => v * k); if (L.wy) L.wy = L.wy.map((v) => v * k); }
   for (const h of scene.hits) {
     if (h.poly) mul(h.poly);
     if (h.x != null) { h.x *= k; h.y *= k; h.z *= k; }
@@ -689,4 +721,988 @@ export function branches(m) {
     camera: { yaw: 0, tilt: 0.05, dist: 6.5, shift: m.shift, lift: 0.05 },
     dust: { r0: 2.4, r1: 4.6, y0: -1.6, y1: 2, alpha: 0.08 },
   });
+}
+
+// ---------------------------------------------------------------------------------------
+// Machine. The die is this Mac and each block on it one project window with a session On. Its
+// outline says what the window needs from you (amber waiting, teal working, white ready to review,
+// slate resting); a working block stands taller, with fins on its front faces, and its CPU and memory
+// are written on it. Along its front-right face sit its agents, one lit tile per session; along its front-left
+// face the helpers they started (sub-agents and Codex runs). The two front edges of the package are
+// the quota gauges, Codex on the left and Claude on the right: light runs from a gauge into each
+// window spending it, along a trace as wide as its share, and enters the face it feeds (Claude the
+// agents, Codex the helpers), so two lines never cross. A window waiting on you raises a pin at a back
+// edge, where its question hangs with its answers.
+
+const MAC = { PLATE: 1.12, DIE: 0.9, TOP: 0.03, M: 0.028 };
+export const MAC_TILT = 0.62;
+// Who keeps a full label when two would cover each other: the working window first (questions have
+// their cards), then questions, results to review, and resting windows last. No block label is ever
+// hidden: the last resort is its name alone.
+const MAC_PRIO = { working: 4, needs: 3, review: 2, idle: 1 };
+const MAC_LOOK = {
+  needs: { tint: TINT.AMBER, line: 0.95, width: 1.3, glow: true, lift: 0.012, dots: 0.55, top: [40, 26, 8], side: [26, 16, 5] },
+  working: { tint: TINT.TEAL, line: 0.9, width: 1.25, glow: true, lift: 0, dots: 0.45, top: [8, 36, 35], side: [5, 23, 23] },
+  review: { tint: TINT.WHITE, line: 0.85, width: 1.15, glow: false, lift: 0, dots: 0.3, top: [18, 22, 29], side: [11, 13, 17] },
+  idle: { tint: TINT.SLATE, line: 0.72, width: 1, glow: false, lift: 0, dots: 0.2, top: [17, 21, 29], side: [10, 12, 17] },
+};
+const TILE = { needs: TINT.AMBER, working: TINT.TEAL, review: TINT.WHITE, idle: TINT.SLATE, done: TINT.WHITE, stopped: TINT.SLATE };
+
+export function machine(m) {
+  const { PLATE, DIE, TOP, M } = MAC;
+  const b = new Builder(m.cap);
+  const sq = (h, y) => [[-h, y, -h], [h, y, -h], [h, y, h], [-h, y, h], [-h, y, -h]];
+  const posts = (h, y0, y1) => [[-h, y0, -h], [-h, y1, -h], [h, y0, -h], [h, y1, -h], [h, y0, h], [h, y1, h], [-h, y0, h], [-h, y1, h]];
+
+  // The package, its bevel, and the die.
+  b.line(sq(PLATE, 0), { tint: TINT.SLATE, alpha: 0.42, key: 'm-plate', delay: 0 });
+  b.line(sq(PLATE, -0.06), { tint: TINT.SLATE, alpha: 0.14, key: 'm-plate-b', delay: 0.05 });
+  b.segs(posts(PLATE, -0.06, 0), { tint: TINT.SLATE, alpha: 0.18, key: 'm-plate-v', delay: 0.05 });
+  b.line(sq(PLATE - 0.035, 0.001), { tint: TINT.SLATE, alpha: 0.1, key: 'm-plate-i', delay: 0.06 });
+  b.line(sq(DIE, TOP), { tint: TINT.WHITE, alpha: 0.26, key: 'm-die', delay: 0.12 });
+  b.segs(posts(DIE, 0, TOP), { tint: TINT.SLATE, alpha: 0.3, key: 'm-die-v', delay: 0.12 });
+  // Solid: the die over the package, so the board reads as one dark slab (the die first: at one depth
+  // the face drawn first wins).
+  b.box(-DIE, DIE, 0, TOP, -DIE, DIE, { top: [12, 16, 23], side: [9, 12, 17], key: 'm-die' });
+  b.fill([[-PLATE, 0, -PLATE], [-PLATE, 0, PLATE], [PLATE, 0, PLATE], [PLATE, 0, -PLATE]], { rgb: [9, 12, 18], key: 'm-plate:f' });
+  b.box(-PLATE, PLATE, -0.06, 0, -PLATE, PLATE, { top: [9, 12, 18], side: [7, 9, 13], key: 'm-plate' });
+  // Package pins along the two back edges (the front edges carry the gauges).
+  const legs = [];
+  for (let u = -PLATE + 0.07; u <= PLATE - 0.07 + 1e-9; u += 0.056) {
+    legs.push([-PLATE, 0, u], [-PLATE - 0.03, 0, u], [u, 0, PLATE], [u, 0, PLATE + 0.03]);
+  }
+  b.segs(legs, { tint: TINT.SLATE, alpha: 0.2, key: 'm-legs', delay: 0.2 });
+  // Fan-out wiring from the die's back edges to pads on the package: a run, a 45° jog, a pad.
+  const fan = [], pads = [], NF = 26;
+  for (let k = 0; k < NF; k++) {
+    const u = -DIE + 0.05 + ((2 * DIE - 0.1) * (k + 0.5)) / NF, run = 0.05 + (k % 3) * 0.018, jog = (k % 2 ? 1 : -1) * 0.026;
+    const a1 = [-DIE - run, 0.002, u], a2 = [-DIE - run - 0.04, 0.002, u + jog];
+    const b1 = [u, 0.002, DIE + run], b2 = [u + jog, 0.002, DIE + run + 0.04];
+    fan.push([-DIE, 0.002, u], a1, a1, a2, [u, 0.002, DIE], b1, b1, b2);
+    pads.push(a2, b2);
+  }
+  b.segs(fan, { tint: TINT.SLATE, alpha: 0.17, key: 'm-fan', delay: 0.16 });
+  for (const p of pads) b.dot(p[0], p[1], p[2], TINT.SLATE, 0.42);
+
+  // Cells: a square grid on the die, seen corner-on, so it reads as a diamond of diamonds.
+  const list = (m.blocks || []).slice(0, 16);
+  const n = list.length;
+  const G = n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4;
+  const c = (2 * (DIE - M)) / G;
+  const cells = [];
+  for (let i = 0; i < G; i++) for (let j = 0; j < G; j++) {
+    const x = -DIE + M + c * (i + 0.5), z = -DIE + M + c * (j + 0.5);
+    cells.push({ x, z, sx: x + z, sy: x - z, free: true });
+  }
+  // Die wiring along the gutters between cells, with a via where two cross.
+  const wires = [];
+  for (let k = 0; k <= G; k++) {
+    const g = -DIE + M + c * k;
+    wires.push([g, TOP, -DIE + M], [g, TOP, DIE - M], [-DIE + M, TOP, g], [DIE - M, TOP, g]);
+  }
+  b.segs(wires, { tint: TINT.SLATE, alpha: 0.1, key: 'm-wires', delay: 0.18 });
+  // Circuit traces over the whole die, as on a real chip: runs along x or z with a 45° jog and a via
+  // at the end. The blocks stand on top and hide what is under them. Seeded, so a redraw keeps them.
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const traces = [], vias = [], lim = DIE - 0.03, Y = TOP + 0.001;
+  const inDie = (x, z) => Math.abs(x) <= lim && Math.abs(z) <= lim;
+  for (let n = 0; n < 460; n++) {
+    let x = lerp(-lim, lim, rnd()), z = lerp(-lim, lim, rnd());
+    x = Math.round(x / 0.022) * 0.022; z = Math.round(z / 0.022) * 0.022;
+    const alongX = rnd() < 0.5, sgn = rnd() < 0.5 ? -1 : 1, jogS = rnd() < 0.5 ? -1 : 1;
+    const run1 = 0.04 + 0.16 * rnd(), jog = 0.022 * (1 + Math.floor(rnd() * 2)), run2 = 0.03 + 0.14 * rnd();
+    const d = alongX ? [sgn, 0] : [0, sgn], o = alongX ? [0, jogS] : [jogS, 0];
+    const p1 = [x + d[0] * run1, z + d[1] * run1];
+    const p2 = [p1[0] + d[0] * jog + o[0] * jog, p1[1] + d[1] * jog + o[1] * jog];
+    const p3 = [p2[0] + d[0] * run2, p2[1] + d[1] * run2];
+    if (![p1, p2, p3].every(([px, pz]) => inDie(px, pz))) continue;
+    traces.push([x, Y, z], [p1[0], Y, p1[1]], [p1[0], Y, p1[1]], [p2[0], Y, p2[1]], [p2[0], Y, p2[1]], [p3[0], Y, p3[1]]);
+    vias.push([x, Y, z], [x, Y, z], [p3[0], Y, p3[1]], [p3[0], Y, p3[1]]);
+  }
+  b.segs(traces, { tint: TINT.SLATE, alpha: 0.2, key: 'm-traces', delay: 0.2 });
+  b.segs(vias, { tint: TINT.SLATE, alpha: 0.36, width: 2.2, key: 'm-vias', delay: 0.3 });
+  for (let i = 0; i <= G; i++) for (let j = 0; j <= G; j++) b.dot(-DIE + M + c * i, TOP, -DIE + M + c * j, TINT.SLATE, 0.5);
+
+  const take = (score) => {
+    let best = null, bs = -Infinity;
+    for (const C of cells) if (C.free) { const v = score(C); if (v > bs) { bs = v; best = C; } }
+    if (best) best.free = false;
+    return best;
+  };
+  const heat = (a) => (a.cpu || 0) + 100 * (a.share || 0);
+  const of = (st) => list.filter((a) => a.state === st);
+  const placed = [];
+  // The hottest worker in the middle (workers side by side across the screen: one tall block in front
+  // of another would hide it); questions at the left and right corners, clear of the tall middle and
+  // next to the back edges their pins rise from; results to review nearest you; resting windows at the
+  // back, where the middle block stands in front of them.
+  of('working').sort((p, q) => heat(q) - heat(p)).forEach((a) => placed.push([a, take((C) => -(C.x * C.x + C.z * C.z) - 0.3 * c * Math.abs(C.sy) + 0.0005 * C.sx)]));
+  of('needs').forEach((a, i) => placed.push([a, take((C) => Math.abs(C.sx) - 0.6 * Math.abs(C.sy) - 0.2 * C.sy + 0.01 * (i % 2 ? C.sx : -C.sx))]));
+  of('review').forEach((a) => placed.push([a, take((C) => C.sy - 0.5 * Math.abs(C.sx))]));
+  of('idle').forEach((a) => placed.push([a, take((C) => -C.sy + 0.2 * Math.abs(C.sx))]));
+
+  const half = c * 0.445;
+  const TS = Math.min(0.026, c * 0.05), TG = TS * 0.55;
+  const blocks = [];
+  placed.forEach(([a, C], i) => {
+    if (!C) return;
+    const L = MAC_LOOK[a.state] || MAC_LOOK.idle;
+    const tiles = a.sessions.length > 1 || a.helpers.length > 0;
+    const hot = a.state === 'working' && a.open;
+    // A working block stands taller, always the same: live CPU and memory change its words, never its
+    // shape, so nothing on the chip shakes while you read it.
+    const h = hot ? 0.09 : tiles ? TS + 0.024 : 0.022;
+    const y0 = TOP, y1 = TOP + h + L.lift;
+    const x0 = C.x - half, x1 = C.x + half, z0 = C.z - half, z1 = C.z + half;
+    const top = [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]];
+    const id = 'b:' + a.project, delay = 0.3 + i * 0.08, key = 'mb:' + a.project, obj = id;
+    // A solid block: it hides the board and any block behind it, from whatever angle you look.
+    b.obj(id, C.x, (y0 + y1) / 2, C.z);
+    b.box(x0, x1, y0, y1, z0, z1, { top: L.top, side: L.side, obj, key, delay });
+    b.line([...top, top[0]], { tint: L.tint, alpha: L.line, width: L.width, glow: L.glow, hit: id, key, delay, obj });
+    b.edges(x0, x1, y0, y1, z0, z1, { post: { tint: L.tint, alpha: L.line * 0.5, hit: id, key: key + 'v', delay, obj },
+      bottom: { tint: L.tint, alpha: L.line * 0.28, key: key + 'b', delay, obj } });
+    const r = half * 0.9;
+    b.line([[C.x - r, y1, C.z - r], [C.x + r, y1, C.z - r], [C.x + r, y1, C.z + r], [C.x - r, y1, C.z + r], [C.x - r, y1, C.z - r]],
+      { tint: L.tint, alpha: L.line * 0.24, key: key + 'r', delay, obj });
+    // Fins: the CPU its processes burn now, on the two faces that look at you, above the tiles.
+    const band = tiles ? y0 + TS + 0.014 : y0;
+    const fins = hot ? 18 : 0;
+    if (fins && y1 - band > 0.02) {
+      // on all four faces: the two turned to you show
+      const fx = [[], [], [], []];
+      for (let k = 1; k <= fins; k++) {
+        const t = k / (fins + 1), u = lerp(z0, z1, t), v = lerp(x0, x1, t);
+        fx[0].push([x1, band, u], [x1, y1, u]); fx[1].push([x0, band, u], [x0, y1, u]);
+        fx[2].push([v, band, z1], [v, y1, z1]); fx[3].push([v, band, z0], [v, y1, z0]);
+      }
+      fx.forEach((f, i) => b.segs(f, { tint: TINT.TEAL, alpha: 0.42, key: key + 'f' + i, delay: delay + 0.1, obj, faces: 1 << i }));
+    }
+    // The top's die texture: fine dots, drawn as the block's own (so a block in front hides them).
+    const gx = 6, td = [];
+    for (let ix = 0; ix < gx; ix++) for (let iz = 0; iz < gx; iz++) {
+      const p = [x0 + (2 * half * (ix + 0.5)) / gx, y1 + 0.002, z0 + (2 * half * (iz + 0.5)) / gx];
+      td.push(p, p);
+    }
+    b.segs(td, { tint: L.tint, alpha: L.dots * 0.55, width: 1.7, key: key + 'd', delay, obj });
+    const range = [b.n, 0];
+    // Its agents along the front-right face (where Claude's light comes in), the helpers they started
+    // along the front-left (where Codex's does), left to right as you read them.
+    if (tiles) {
+      const yc = y0 + 0.007 + TS / 2;
+      const row = (items, face) => {
+        const cap = Math.max(1, Math.floor((2 * half - TG) / (TS + TG)));
+        const shown = items.slice(0, cap), w = shown.length * (TS + TG) - TG;
+        shown.forEach((it, k) => {
+          const t = TILE[it.state] ?? TINT.SLATE, s = (it.helper ? 0.78 : 1) * TS * 0.5;
+          const u = -w / 2 + k * (TS + TG) + TS / 2;
+          let pts, ctr;
+          if (face === 'z') {
+            const x = C.x + u, z = z0 - 0.003;
+            pts = [[x - s, yc - s, z], [x + s, yc - s, z], [x + s, yc + s, z], [x - s, yc + s, z], [x - s, yc - s, z]];
+            ctr = [x, yc, z];
+          } else {
+            const x = x1 + 0.003, z = C.z + u;
+            pts = [[x, yc - s, z - s], [x, yc - s, z + s], [x, yc + s, z + s], [x, yc + s, z - s], [x, yc - s, z - s]];
+            ctr = [x, yc, z];
+          }
+          const live = it.state === 'working' || it.state === 'needs';
+          b.line(pts, { tint: t, alpha: live ? 0.95 : 0.62, width: 1, glow: live, hit: it.hit, key: `tl:${a.project}:${face}:${k}`, delay: delay + 0.2, obj, faces: face === 'z' ? 8 : 1 });
+          const d = b.dot(ctr[0], ctr[1], ctr[2], t, live ? 1 : 0.55, live ? 1 : 0);
+          if (it.state === 'needs' && d >= 0) breathe(b, [d, 1], 1);
+          b.hits.push({ id: it.hit, kind: it.helper ? 'handoff' : 'agent', lid: it.lid, sid: it.sid, x: ctr[0], y: ctr[1], z: ctr[2], r: Math.max(0.02, TS * 0.75) });
+        });
+      };
+      row(a.sessions.map((s) => ({ state: s.state, sid: s.sid, hit: 'a:' + s.id })), 'x');
+      row(a.helpers.map((l) => ({ helper: true, state: l.state, lid: l.id, hit: 'l:' + l.id })), 'z');
+    }
+    b.hits.push({ id, kind: 'block', project: a.project, sid: a.lead?.sid, poly: flat(top), range });
+    if (a.html) b.label(C.x, y1 + 0.004, C.z, a.html, `lbl-mac is-${a.state}`, { delay: delay + 0.3, prio: MAC_PRIO[a.state] + 0.5 * clamp(a.share || 0, 0, 1), keep: true, slot: id, dy: hot ? 6 : 0 });
+    blocks.push({ a, C, x0, x1, z0, z1, y1 });
+  });
+
+  // The quota gauges: hatched bands along the two front edges, bright for what is used. The 5-hour
+  // limit runs inside, the week outside.
+  const railPt = (prov, u, row) => {
+    const d = DIE + 0.05 + row * 0.066;
+    return prov === 'codex' ? [u, 0.002, -d] : [d, 0.002, u];
+  };
+  for (const prov of ['codex', 'claude']) {
+    const q = (m.quotas || {})[prov];
+    [q?.fiveHour, q?.week].forEach((lim, row) => {
+      if (!lim) return;
+      const T = 60, lit = [], rest = [];
+      const known = !lim.stale && lim.pct != null;
+      const filled = known ? Math.round((clamp(lim.pct, 0, 100) / 100) * T) : 0;
+      for (let k = 0; k < T; k++) {
+        const u = lerp(-DIE + 0.02, DIE - 0.02, (k + 0.5) / T);
+        const p0 = railPt(prov, u, row);
+        const p1 = prov === 'codex' ? [p0[0] + 0.014, p0[1], p0[2] - 0.03] : [p0[0] + 0.03, p0[1], p0[2] + 0.014];
+        (k < filled ? lit : rest).push(p0, p1);
+      }
+      const hot = known && lim.pct >= 90;
+      if (lit.length) b.segs(lit, { tint: hot ? TINT.ROSE : TINT.WHITE, alpha: 0.85, glow: hot, key: `q:${prov}:${row}:on`, delay: 0.5 + row * 0.1 });
+      b.segs(rest, { tint: TINT.SLATE, alpha: known ? 0.32 : 0.14, key: `q:${prov}:${row}`, delay: 0.5 + row * 0.1 });
+    });
+    if (q?.html) {
+      const at = prov === 'codex' ? [-DIE * 0.34, 0, -PLATE - 0.09] : [PLATE + 0.09, 0, DIE * 0.34];
+      const dir = prov === 'codex' ? [at[0] + 1, 0, at[2]] : [at[0], 0, at[2] + 1];
+      b.label(at[0], at[1], at[2], q.html, `lbl-rail is-${prov}`, { along: dir, delay: 0.9 });
+    }
+  }
+
+  // Light from a gauge into each window spending it: along the gutter beside the block, then into the
+  // face it feeds. Each line is one thing to click: what flows along it.
+  const used = new Map();
+  const lane = (k) => { const v = used.get(k) || 0; used.set(k, v + 1); return (v % 3) * 0.014; };
+  for (const B of blocks) {
+    const a = B.a, feeds = [];
+    if (a.share > 0.004 || a.claudeLive) feeds.push(['claude', clamp(a.share || 0, 0, 1), a.claudeLive, a.perMin]);
+    if (a.codex) feeds.push(['codex', clamp(a.codex.share, 0.14, 1), a.codex.live, a.codex.perMin]);
+    for (const [prov, s, live, perMin] of feeds) {
+      const yIn = TOP + Math.min(0.026, (B.y1 - TOP) * 0.5);
+      let pts;
+      if (prov === 'codex') {
+        const gx = B.C.x - c / 2 + lane('x' + B.C.x), gz = B.C.z - c / 2 + 0.012;
+        pts = [railPt('codex', gx, 0), [gx, TOP, -DIE], [gx, TOP, gz], [B.C.x, TOP, gz], [B.C.x, TOP, B.z0], [B.C.x, yIn, B.z0]];
+      } else {
+        const gz = B.C.z + c / 2 - lane('z' + B.C.z), gx = B.C.x + c / 2 - 0.012;
+        pts = [railPt('claude', gz, 0), [DIE, TOP, gz], [gx, TOP, gz], [gx, TOP, B.C.z], [B.x1, TOP, B.C.z], [B.x1, yIn, B.C.z]];
+      }
+      const id = `s:${prov}:${a.project}`;
+      // A thick glowing tube while it flows, as wide as the share it takes.
+      b.line(pts, { tint: TINT.TEAL, alpha: live ? 0.62 + 0.38 * s : 0.3 + 0.3 * s, width: live ? 2.2 + 3 * s : 1.2 + 1.4 * s, glow: live || s > 0.3,
+        hit: id, key: 'st:' + prov + ':' + a.project, delay: 1, obj: 'b:' + a.project });
+      if (live) {
+        const k = 2 + Math.round(3 * s);
+        const period = clamp(3.1 - 0.5 * Math.log10(Math.max(perMin || 1, 1)), 0.9, 3.1);
+        for (let j = 0; j < k; j++) b.flow(pts, { tint: TINT.TEAL, alpha: 1, width: 2 + 2.2 * s, period, dur: period * 0.7, len: 0.09, phase: (j * period) / k });
+      }
+      for (const p of along(pts, 0.045)) b.hits.push({ id, kind: 'stream', prov, project: a.project, x: p[0], y: p[1], z: p[2], r: 0.034 });
+    }
+  }
+
+  // Questions: the pin rises at the back edge nearest the block, where its card hangs.
+  const sides = { l: [], r: [] };
+  for (const B of blocks.filter((x) => x.a.needs?.length)) {
+    let s = B.C.sx <= 0 ? 'l' : 'r';
+    if (sides[s].length > sides[s === 'l' ? 'r' : 'l'].length) s = s === 'l' ? 'r' : 'l';
+    sides[s].push(B);
+  }
+  for (const s of ['l', 'r']) {
+    sides[s].slice(0, 1).forEach((B, j) => {
+      const a = B.a, ask = a.needs[0], id = 'a:' + ask.id;
+      let pts, pin;
+      if (s === 'l') {
+        const gx = B.C.x - c / 2, gz = B.C.z + c / 2 - j * 0.014;
+        pts = [[B.x0, B.y1, B.C.z], [B.x0, TOP, B.C.z], [gx, TOP, B.C.z], [gx, TOP, gz], [-DIE, TOP, gz], [-DIE - 0.004, 0, gz], [-PLATE, 0, gz]];
+        pin = [-PLATE, 0, gz];
+      } else {
+        const gz = B.C.z + c / 2, gx = B.C.x + c / 2 - j * 0.014;
+        pts = [[B.C.x, B.y1, B.z1], [B.C.x, TOP, B.z1], [B.C.x, TOP, gz], [gx, TOP, gz], [gx, TOP, DIE], [gx, 0, DIE + 0.004], [gx, 0, PLATE]];
+        pin = [gx, 0, PLATE];
+      }
+      b.line(pts, { tint: TINT.AMBER, alpha: 0.85, width: 1.25, glow: true, hit: id, key: 'ask:' + ask.id, delay: 0.9, obj: 'b:' + a.project });
+      b.flow(pts, { tint: TINT.AMBER, alpha: 0.9, width: 1.4, period: 2.8, dur: 1.6, len: 0.1, phase: j * 0.7 });
+      const hand = [pin[0], 0.17 + j * 0.05, pin[2]];
+      b.line([pin, hand], { tint: TINT.AMBER, alpha: 0.75, width: 1.1, hit: id, key: 'stem:' + ask.id, delay: 1.1 });
+      mark(b, 'needs', hand, s === 'l' ? [0, 0, 1] : [1, 0, 0], [0, 1, 0], 0.032, { hit: id, key: 'mk:' + ask.id, delay: 1.1 });
+      b.dot(pin[0], 0, pin[2], TINT.AMBER, 0.9, 1);
+      b.hits.push({ id, kind: 'agent', aid: ask.id, sid: ask.sid, x: hand[0], y: hand[1], z: hand[2], r: 0.06 });
+      if (j === 0 && a.ask) {
+        b.callouts.push({ corner: s === 'l' ? 'tl' : 'tr', at: m.askAt?.[s], x: hand[0], y: hand[1], z: hand[2], big: a.ask.big,
+          small: a.ask.small,
+          tint: TINT.AMBER, cls: 'is-needs co-ask', slot: 'ask:' + ask.id, sceneLeft: m.sceneLeft, sceneRight: m.sceneRight });
+      }
+    });
+  }
+
+  return scaled(b.scene({
+    name: 'machine', axis: 'y', radius: 1.55, drift: 0, parallax: 0.2,
+    camera: { yaw: -Math.PI / 4, tilt: MAC_TILT, dist: 9 * (m.k || 1), shift: m.shift, lift: m.lift ?? -0.008 },
+    dust: { r0: 2.4, r1: 4.6, y0: -1.2, y1: 1.8, alpha: 0.08 },
+  }), m.k || 1);
+}
+
+// ---------------------------------------------------------------------------------------
+// Agent close-up (Work). One session's agent as a chip on its package, seen corner-on. The 4×4
+// tiles on top are its last sixteen tool calls (teal worked, rose failed, the newest at the front
+// corner). The ring around it is its last twelve moves, the current one lit at the top. Outside,
+// five arcs say how it is going: calls that failed, your interrupts, checks (tests, lint, builds),
+// the same failing command repeated, and how full its context is. The boxes around are what it
+// works with: folders, commands, the browser, sub-agents; each one's trace carries light the way
+// the work flows (into the core for what it reads, out for what it writes or starts).
+
+export const AG = { PLATE: 0.5, BODY: 0.37, BASE: 0.04, TOP: 0.3, NODE: 0.16, RS: 1.04, RH: 1.36 };
+export const AG_TILT = 0.78;
+export const AG_DIST = 12;
+const NODE_LOOK = { live: [TINT.TEAL, 0.95, true], bad: [TINT.ROSE, 0.92, true], ok: [TINT.WHITE, 0.62, false], idle: [TINT.SLATE, 0.5, false] };
+// The five arcs, by the angle on screen (counter-clockwise from the right, in radians).
+const ARC_AT = { top: [0.2, 0.8], left: [0.9, 1.1], right: [-0.1, 0.1], bl: [1.18, 1.4], br: [1.6, 1.82] };
+const ARC_LABEL = {
+  top: { ax: '-50%', ay: '-100%', dy: -10 }, left: { ax: '-100%', ay: '-50%', dx: -14 }, right: { ax: '0', ay: '-50%', dx: 14 },
+  bl: { ax: '-100%', ay: '0', dx: -10, dy: 6 }, br: { ax: '0', ay: '0', dx: 10, dy: 6 },
+};
+const SLOT_AT = { tl: [-1, -1], tr: [1, -1], bl: [-1, 1], br: [1, 1], b: [0, 1.72] };
+
+/** A polyline on the floor moved sideways by d (to its left), with mitred corners. */
+function offsetPath(pts, d) {
+  const n = pts.length, out = [];
+  const nrm = (a, c) => { const dx = c[0] - a[0], dz = c[2] - a[2], L = Math.hypot(dx, dz) || 1; return [-dz / L, dx / L]; };
+  for (let i = 0; i < n; i++) {
+    let nx, nz;
+    if (i === 0) [nx, nz] = nrm(pts[0], pts[1]);
+    else if (i === n - 1) [nx, nz] = nrm(pts[n - 2], pts[n - 1]);
+    else {
+      const [ax, az] = nrm(pts[i - 1], pts[i]), [bx, bz] = nrm(pts[i], pts[i + 1]);
+      let mx = ax + bx, mz = az + bz;
+      const L = Math.hypot(mx, mz) || 1;
+      mx /= L; mz /= L;
+      const k = 1 / Math.max(0.3, mx * ax + mz * az);
+      nx = mx * k; nz = mz * k;
+    }
+    out.push([pts[i][0] + nx * d, pts[i][1], pts[i][2] + nz * d]);
+  }
+  return out;
+}
+
+// Solid colours (RGB 0-255) for the core by the session's state, and for the boxes around it.
+const AG_SOLID = {
+  working: { top: [9, 24, 26], side: [6, 16, 18] }, needs: { top: [28, 19, 8], side: [19, 13, 5] },
+  review: { top: [16, 19, 25], side: [11, 13, 17] }, idle: { top: [14, 17, 23], side: [10, 12, 16] },
+};
+const NODE_SOLID = { live: { top: [8, 40, 38], side: [5, 25, 24] }, bad: { top: [52, 14, 22], side: [32, 9, 14] },
+  ok: { top: [18, 22, 29], side: [11, 13, 17] }, idle: { top: [14, 17, 23], side: [9, 11, 15] } };
+const mixRGB = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+const dimRGB = (a, k) => a.map((v) => Math.round(v * k));
+
+export function agentCore(m) {
+  const { PLATE, BODY, BASE, TOP, NODE, RS, RH } = AG;
+  const k = m.k || 1, T = AG_TILT, S = m.S * k, dist = AG_DIST;
+  const b = new Builder(m.cap);
+  const sq = (h, y, cx = 0, cz = 0) => [[cx - h, y, cz - h], [cx + h, y, cz - h], [cx + h, y, cz + h], [cx - h, y, cz + h], [cx - h, y, cz - h]];
+  const circle = (x, y, z, r, n = 20) => Array.from({ length: n + 1 }, (_, i) => [x + r * Math.cos((i / n) * TAU), y, z + r * Math.sin((i / n) * TAU)]);
+  // The floor point the camera shows `sx`, `sy` px from the centre, perspective included.
+  const ground = (sx, sy) => {
+    const a = Math.SQRT1_2 * Math.sin(T), c = Math.SQRT1_2 * Math.cos(T);
+    const q = (sy * dist) / (a * dist * S + sy * c);
+    const s = (dist * S) / (dist - c * q);
+    const p = sx / (Math.SQRT1_2 * s);
+    return [(p + q) / 2, 0, (p - q) / 2];
+  };
+  // A point on a floor circle at screen angle psi (the circle shows as an ellipse).
+  const ell = (R, psi, y = 0) => { const th = psi + Math.PI / 4; return [R * Math.cos(th), y, R * Math.sin(th)]; };
+  const arc = (R, p0, p1, y = 0, n) => {
+    const c = n || Math.max(8, Math.ceil(Math.abs(p1 - p0) / 0.04));
+    return Array.from({ length: c + 1 }, (_, i) => ell(R, p0 + ((p1 - p0) * i) / c, y));
+  };
+  // Vertical strokes on the four side faces of a box, each face's own (only the ones you see show).
+  const faceLines = (x0, x1, z0, z1, y0, y1, n, style, inset = 0) => {
+    const fx = [[], [], [], []];
+    for (let i = 1; i <= n; i++) {
+      const t = i / (n + 1), u = lerp(z0 + inset, z1 - inset, t), v = lerp(x0 + inset, x1 - inset, t);
+      fx[0].push([x1, y0, u], [x1, y1, u]); fx[1].push([x0, y0, u], [x0, y1, u]);
+      fx[2].push([v, y0, z1], [v, y1, z1]); fx[3].push([v, y0, z0], [v, y1, z0]);
+    }
+    fx.forEach((f, i) => b.segs(f, { ...style, key: style.key + ':' + i, faces: 1 << i }));
+  };
+  const live = m.state === 'working';
+  const tint = m.state === 'needs' ? TINT.AMBER : m.state === 'working' ? TINT.TEAL : m.state === 'review' ? TINT.WHITE : TINT.SLATE;
+  const okTint = tint === TINT.SLATE || tint === TINT.AMBER ? TINT.WHITE : tint;
+  const solid = AG_SOLID[m.state] || AG_SOLID.idle;
+  const OBJ = 'core';
+  b.obj(OBJ, 0, TOP / 2, 0);
+
+  // The tiles: its last sixteen calls, the newest at the front corner. Solid, so they are drawn
+  // before the body they stand on (at one depth the face drawn first wins).
+  const G = 4, inner = BODY * 0.88, pitch = (2 * inner) / G, th = pitch * 0.39, ty = TOP + 0.026;
+  const cells = [];
+  for (let i = 0; i < G; i++) for (let j = 0; j < G; j++) cells.push({ x: -inner + pitch * (i + 0.5), z: -inner + pitch * (j + 0.5), f: i - j + 0.01 * i });
+  cells.sort((p, q) => p.f - q.f);
+  const tiles = (m.tiles || []).slice(-16), skip = 16 - tiles.length;
+  const tealTile = okTint === TINT.TEAL;
+  cells.forEach((C, n) => {
+    const it = tiles[n - skip];
+    const bad = it && it.ok === false, last = it && n === 15;
+    const t = !it ? TINT.SLATE : bad ? TINT.ROSE : okTint;
+    const a = !it ? 0.2 : bad ? 0.95 : 0.34 + 0.6 * it.fresh;
+    const top = !it ? [16, 20, 27] : bad ? [92, 22, 36]
+      : tealTile ? mixRGB([10, 36, 35], [20, 104, 94], it.fresh) : mixRGB([22, 26, 33], [56, 62, 72], it.fresh);
+    const key = 'w-tile:' + n, delay = 0.3 + n * 0.015;
+    b.box(C.x - th, C.x + th, TOP, ty, C.z - th, C.z + th, { top, side: dimRGB(top, 0.55), obj: OBJ, key, delay });
+    b.edges(C.x - th, C.x + th, TOP, ty, C.z - th, C.z + th, {
+      top: { tint: t, alpha: a, width: last ? 1.6 : 1, glow: bad || last, hit: it?.hit, key, delay, obj: OBJ },
+      post: { tint: t, alpha: a * 0.45, key: key + 'v', delay, obj: OBJ } });
+    b.line(sq(th * 0.52, ty + 0.001, C.x, C.z), { tint: t, alpha: a * 0.6, key: key + 'i', delay: delay + 0.02, obj: OBJ });
+    if (it) b.hits.push({ id: it.hit, kind: 'wcall', i: it.i, x: C.x, y: ty, z: C.z, r: th * 1.25 });
+  });
+
+  // The core: its body on the package, fins on its sides, light running down them while it works.
+  b.box(-BODY, BODY, BASE, TOP, -BODY, BODY, { top: solid.top, side: solid.side, obj: OBJ, key: 'w-body' });
+  b.box(-PLATE, PLATE, 0, BASE, -PLATE, PLATE, { top: [11, 14, 20], side: [8, 10, 14], obj: OBJ, key: 'w-plate' });
+  b.edges(-BODY, BODY, BASE, TOP, -BODY, BODY, {
+    top: { tint, alpha: 0.95, width: 1.4, glow: m.state !== 'idle', hit: 'core', key: 'w-body-t', delay: 0.15, obj: OBJ },
+    post: { tint, alpha: 0.6, key: 'w-body-v', delay: 0.15, obj: OBJ },
+    bottom: { tint, alpha: 0.35, key: 'w-body-b', delay: 0.15, obj: OBJ } });
+  b.line(sq(BODY * 0.95, TOP + 0.001), { tint, alpha: 0.2, key: 'w-body-r', delay: 0.2, obj: OBJ });
+  const fy0 = BASE + 0.026, fy1 = TOP - 0.018;
+  faceLines(-BODY, BODY, -BODY, BODY, fy0, fy1, 22, { tint, alpha: live ? 0.3 : 0.15, key: 'w-fins', delay: 0.25, obj: OBJ }, 0.01);
+  if (live) {
+    for (let n = 0; n < 12; n++) {
+      const u = lerp(-BODY + 0.01, BODY - 0.01, (3 * (n % 6) + 2) / 19), face = n % 4;
+      const pts = face === 0 ? [[BODY, fy1, u], [BODY, fy0, u]] : face === 1 ? [[-BODY, fy1, u], [-BODY, fy0, u]]
+        : face === 2 ? [[u, fy1, BODY], [u, fy0, BODY]] : [[u, fy1, -BODY], [u, fy0, -BODY]];
+      b.flow(pts, { tint: TINT.TEAL, alpha: 0.9, width: 1.2, period: 1.7 + 0.35 * (n % 3), dur: 0.9, len: 0.4, phase: n * 0.29, obj: OBJ, faces: 1 << face });
+    }
+  }
+  b.hits.push({ id: 'core', kind: 'wcore', poly: flat(sq(BODY, TOP).slice(0, 4)) });
+
+  // The package: a thin plate with pins on its four sides.
+  b.edges(-PLATE, PLATE, 0, BASE, -PLATE, PLATE, {
+    top: { tint: TINT.SLATE, alpha: 0.55, key: 'w-plate', delay: 0, obj: OBJ },
+    post: { tint: TINT.SLATE, alpha: 0.3, key: 'w-plate-v', delay: 0.04, obj: OBJ },
+    bottom: { tint: TINT.SLATE, alpha: 0.22, key: 'w-plate-b', delay: 0.04, obj: OBJ } });
+  const pins = [];
+  for (let u = -PLATE + 0.05; u <= PLATE - 0.05 + 1e-9; u += 0.038) {
+    pins.push([-PLATE, 0.002, u], [-PLATE - 0.034, 0.002, u], [PLATE, 0.002, u], [PLATE + 0.034, 0.002, u],
+      [u, 0.002, -PLATE], [u, 0.002, -PLATE - 0.034], [u, 0.002, PLATE], [u, 0.002, PLATE + 0.034]);
+  }
+  b.segs(pins, { tint: TINT.SLATE, alpha: 0.24, key: 'w-pins', delay: 0.1 });
+
+  // The ring of moves: the current one at the top, the ones before it going round to the left.
+  b.line(arc(RS, 0, TAU, 0.004, 140), { tint: TINT.SLATE, alpha: 0.26, key: 'w-ring', delay: 0.2 });
+  const moves = (m.moves || []).slice(-12), nM = moves.length, STEP = TAU / 12;
+  if (nM > 1) b.line(arc(RS, Math.PI / 2, Math.PI / 2 + (nM - 1) * STEP, 0.004), { tint: okTint, alpha: 0.36, key: 'w-ring-on:' + nM, delay: 0.3 });
+  moves.forEach((mv, n) => {
+    const back = nM - 1 - n, cur = back === 0;
+    const [x, y, z] = ell(RS, Math.PI / 2 + back * STEP, 0.004);
+    const t = mv.fails ? TINT.ROSE : okTint;
+    const i = b.dot(x, y, z, t, cur ? 1 : Math.max(0.35, 0.9 - back * 0.05), cur || mv.fails ? 1 : 0);
+    b.line(circle(x, y, z, cur ? 0.042 : 0.024), { tint: t, alpha: cur ? 0.95 : Math.max(0.25, 0.6 - back * 0.03), width: cur ? 1.4 : 1, glow: cur, hit: mv.hit, key: 'w-mv:' + back, delay: 0.35 + back * 0.02 });
+    if (cur && live && mv.running && i >= 0) breathe(b, [i, 1], 1);
+    b.hits.push({ id: mv.hit, kind: 'wmove', mid: mv.id, x, y, z, r: 0.055 });
+  });
+  if (m.now) {
+    const [x, y, z] = ell(RS, Math.PI / 2, 0.004);
+    b.label(x, y, z, m.now, `lbl-wnow is-${m.state}`, { ay: '0', dy: 14, slot: 'w-now', prio: 3, still: true, occlude: true });
+  }
+
+  // The health arcs.
+  for (const h of m.health || []) {
+    const [a0, a1] = ARC_AT[h.at], p0 = a0 * Math.PI, p1 = a1 * Math.PI, id = 'h:' + h.key;
+    b.line(arc(RH, p0, p1), { tint: TINT.SLATE, alpha: 0.42, hit: id, key: id + ':i', delay: 0.45 });
+    b.line(arc(RH + 0.075, p0, p1), { tint: TINT.SLATE, alpha: 0.16, key: id + ':o', delay: 0.47 });
+    const n = h.ticks.length, off = [], on = [], bad = [];
+    h.ticks.forEach((tk, i) => {
+      const psi = p0 + ((p1 - p0) * (i + 0.5)) / n;
+      (tk === 'bad' ? bad : tk ? on : off).push(ell(RH + 0.01, psi), ell(RH + (tk ? 0.075 : 0.045), psi));
+    });
+    if (off.length) b.segs(off, { tint: TINT.SLATE, alpha: 0.32, key: id + ':t0', delay: 0.5 });
+    if (on.length) b.segs(on, { tint: h.tone === 'ok' ? okTint : TINT.WHITE, alpha: 0.85, key: id + ':t1', delay: 0.5 });
+    if (bad.length) b.segs(bad, { tint: TINT.ROSE, alpha: 0.95, width: 1.3, glow: true, key: id + ':t2', delay: 0.5 });
+    for (const psi of [p0, p1]) {
+      const [x, y, z] = ell(RH + 0.0375, psi);
+      b.line(circle(x, y, z, 0.013, 12), { tint: TINT.SLATE, alpha: 0.55, key: `${id}:c${psi.toFixed(2)}`, delay: 0.5 });
+    }
+    for (const p of arc(RH + 0.04, p0, p1, 0, 10)) b.hits.push({ id, kind: 'whealth', key: h.key, x: p[0], y: 0, z: p[2], r: 0.075 });
+    const mid = (p0 + p1) / 2, [lx, ly, lz] = ell(RH + 0.11, mid);
+    b.label(lx, ly, lz, h.html, `lbl-wh is-${h.tone} at-${h.at}`, { ...ARC_LABEL[h.at], slot: id, prio: 2.5, still: true, occlude: true });
+  }
+
+  // What it works with: solid boxes, and the traces to them.
+  const P = PLATE + 0.012, NH = 0.05;
+  for (const nd of m.nodes || []) {
+    const [ux, uy] = SLOT_AT[nd.slot];
+    // the one below sits under the ring, between the two lower arcs
+    const [cx, , cz] = nd.slot === 'b' ? ground(0, m.nodeB ?? uy * m.nodeY) : ground(ux * m.nodeX, uy * m.nodeY);
+    const [t, a, glow] = NODE_LOOK[nd.state] || NODE_LOOK.idle;
+    const look = NODE_SOLID[nd.state] || NODE_SOLID.idle;
+    const id = 'n:' + nd.id, delay = 0.55;
+    const x0 = cx - NODE, x1 = cx + NODE, z0 = cz - NODE, z1 = cz + NODE;
+    b.obj(id, cx, NH / 2, cz);
+    b.box(x0, x1, 0, NH, z0, z1, { top: look.top, side: look.side, obj: id, key: id + ':f', delay });
+    b.edges(x0, x1, 0, NH, z0, z1, {
+      top: { tint: t, alpha: a, width: 1.2, glow, hit: id, key: id + ':t', delay, obj: id },
+      post: { tint: t, alpha: a * 0.5, key: id + ':v', delay, obj: id },
+      bottom: { tint: t, alpha: a * 0.3, key: id + ':b', delay, obj: id } });
+    b.line(sq(NODE * 0.82, NH + 0.001, cx, cz), { tint: t, alpha: a * 0.32, key: id + ':r', delay: delay + 0.02, obj: id });
+    faceLines(x0, x1, z0, z1, 0.008, NH - 0.012, 9, { tint: t, alpha: a * 0.32, key: id + ':p', delay: delay + 0.04, obj: id });
+    b.hits.push({ id, kind: 'wnode', node: nd.id, poly: flat(sq(NODE, NH, cx, cz).slice(0, 4)) });
+    b.label(cx, NH, cz, nd.icon, `lbl-wi is-${nd.state}`, { slot: id + ':i', obj: id, occlude: true });
+    const up = (nd.slot === 'tl' || nd.slot === 'tr') && m.labelsUp !== false;
+    b.label(cx, NH, cz, nd.html, `lbl-wn is-${nd.state}`, { ay: up ? '-100%' : '0', dy: up ? -12 : 6, wy: up ? [-NODE * Math.SQRT2, 0] : [NODE * Math.SQRT2, NH], slot: id + ':n', obj: id, prio: 2, still: true, occlude: true });
+
+    // The route: level across the screen, then a 45° run into the side of the package that faces it.
+    let route;
+    if (nd.slot === 'tl') { const zt = 0.04, s0 = [cx + NODE, 0.003, cz + NODE], d = zt - s0[2]; route = [s0, [s0[0] + d, 0.003, zt], [-P, 0.003, zt]]; }
+    else if (nd.slot === 'tr') { const xt = 0.04, s0 = [cx - NODE, 0.003, cz - NODE], d = s0[0] - xt; route = [s0, [xt, 0.003, s0[2] - d], [xt, 0.003, P]]; }
+    else if (nd.slot === 'bl') { const xt = -0.04, s0 = [cx + NODE, 0.003, cz + NODE], d = xt - s0[0]; route = [s0, [xt, 0.003, s0[2] + d], [xt, 0.003, -P]]; }
+    else if (nd.slot === 'br') { const zt = -0.04, s0 = [cx - NODE, 0.003, cz - NODE], d = s0[2] - zt; route = [s0, [s0[0] - d, 0.003, zt], [P, 0.003, zt]]; }
+    else route = [[cx - NODE, 0.003, cz + NODE], [P, 0.003, -P]];
+    const la = a * (nd.state === 'idle' ? 0.5 : 0.8);
+    b.line(offsetPath(route, 0.014), { tint: t, alpha: la, glow, hit: id, key: id + ':l1', delay: delay + 0.1 });
+    b.line(offsetPath(route, -0.014), { tint: t, alpha: la, glow, hit: id, key: id + ':l2', delay: delay + 0.1 });
+    // Light runs the way the work goes: in for what it reads, out for what it writes or starts.
+    if (nd.state === 'live' || nd.state === 'bad') {
+      const fl = { tint: t, alpha: 0.95, width: 1.6, period: 2.4, dur: 1.4, len: 0.2 };
+      if (nd.dir !== 'out') b.flow(route, { ...fl, phase: 0 });
+      if (nd.dir !== 'in') b.flow([...route].reverse(), { ...fl, phase: 1.2 });
+    }
+    // Chevrons on each run say the same at rest.
+    if (nd.dir !== 'both') {
+      const chev = [], path = nd.dir === 'in' ? route : [...route].reverse();
+      for (let i = 0; i < path.length - 1; i++) {
+        const [xa, , za] = path[i], [xb, , zb] = path[i + 1], L = Math.hypot(xb - xa, zb - za);
+        if (L < 0.25) continue;
+        const dx = (xb - xa) / L, dz = (zb - za) / L, mx = (xa + xb) / 2, mz = (za + zb) / 2;
+        const tip = [mx + dx * 0.022, 0.004, mz + dz * 0.022];
+        chev.push([mx - dx * 0.014 - dz * 0.024, 0.004, mz - dz * 0.014 + dx * 0.024], tip, [mx - dx * 0.014 + dz * 0.024, 0.004, mz - dz * 0.014 - dx * 0.024], tip);
+      }
+      if (chev.length) b.segs(chev, { tint: t, alpha: Math.min(1, a + 0.1), key: id + ':ch:' + nd.dir, delay: delay + 0.2 });
+    }
+    for (const p of along(route, 0.06)) b.hits.push({ id, kind: 'wnode', node: nd.id, x: p[0], y: 0, z: p[2], r: 0.045 });
+  }
+
+  return scaled(b.scene({
+    name: 'agent', axis: 'y', radius: 2.1, drift: 0, parallax: 0.2,
+    camera: { yaw: -Math.PI / 4, tilt: T, dist: dist * k, shift: m.shift ?? 0.5, fit: m.fit ?? 1, lift: m.lift ?? -0.02 },
+    dust: { r0: 2.6, r1: 4.8, y0: -1.2, y1: 1.8, alpha: 0.07 },
+  }), k);
+}
+
+// ---- the app (mock-3): the project as a system, and one request's way through it ----------------
+// The project's plate in the middle; its parts on plates behind it, each grown into small trees (its
+// folders, or its endpoints by path); the stores its endpoints use in front; and round it all, the
+// way one request goes: the handler, then each step at its file:line, rose where one fails. What
+// this session changed is teal, from the middle out to the files' names.
+export const APP_TILT = 0.62;
+const APP_DIST = 12;
+export const AP = { ROOT: 0.32, AREA: 0.23, STORE: 0.14, RH: 0.06, AH: 0.045, SH: 0.05 };
+const APP_LOOK = {
+  root: { top: [13, 17, 24], side: [9, 11, 16] }, area: { top: [13, 16, 22], side: [9, 11, 15] },
+  hot: { top: [8, 34, 33], side: [5, 22, 21] }, store: { top: [14, 17, 23], side: [9, 11, 15] },
+};
+
+export function appMap(m) {
+  const k = m.k || 1, T = APP_TILT, S = m.S * k, dist = APP_DIST, W = m.W, H = m.H;
+  const b = new Builder(m.cap);
+  const sa = Math.SQRT1_2 * Math.sin(T), ca = Math.SQRT1_2 * Math.cos(T);
+  // The floor point the camera shows `sx`, `sy` px from the middle (perspective included), and back.
+  const ground = (sx, sy) => {
+    const q = (sy * dist) / (sa * dist * S + sy * ca), p = (sx * (dist - ca * q)) / (Math.SQRT1_2 * dist * S);
+    return [(p + q) / 2, 0.004, (p - q) / 2];
+  };
+  const unit = (P) => (S * dist) / (dist - ca * (P[0] - P[2])); // px per world unit at a floor point
+  const screen = (P) => { const u = unit(P); return [Math.SQRT1_2 * (P[0] + P[2]) * u, (P[0] - P[2]) * sa * u]; };
+  const floor = (pts) => pts.map(([x, y]) => ground(x, y));
+  const bez2 = (p0, p1, p2, p3, n) => bez([...p0, 0], [...p1, 0], [...p2, 0], [...p3, 0], n).map((p) => [p[0], p[1]]);
+  const ex = [Math.SQRT1_2, 0, Math.SQRT1_2]; // across the screen, on the floor
+  const sq = (cx, cz, h, y) => [[cx - h, y, cz - h], [cx + h, y, cz - h], [cx + h, y, cz + h], [cx - h, y, cz + h], [cx - h, y, cz - h]];
+  const ring = (x, z, r, n = 18, y = 0.004) => Array.from({ length: n + 1 }, (_, i) => [x + r * Math.cos((i / n) * TAU), y, z + r * Math.sin((i / n) * TAU)]);
+  // the point on a square plate's edge (centre c, half size h) that faces p
+  const toward = (c, h, p) => {
+    const dx = p[0] - c[0], dz = p[2] - c[2], s = h / Math.max(Math.abs(dx), Math.abs(dz), 1e-6);
+    return [c[0] + dx * s, 0.004, c[2] + dz * s];
+  };
+  // a floor curve out of one plate (centre c0) and into another (centre c1)
+  const curve = (p0, c0, p1, c1, n = 28) => {
+    const L = Math.hypot(p1[0] - p0[0], p1[2] - p0[2]) * 0.42;
+    const d0 = [p0[0] - c0[0], p0[2] - c0[2]], d1 = [p1[0] - c1[0], p1[2] - c1[2]];
+    const n0 = L / (Math.hypot(...d0) || 1), n1 = L / (Math.hypot(...d1) || 1);
+    return bez(p0, [p0[0] + d0[0] * n0, 0.004, p0[2] + d0[1] * n0], [p1[0] + d1[0] * n1, 0.004, p1[2] + d1[1] * n1], p1, n);
+  };
+  const bundle = (pts, n, gap, style) => {
+    for (let i = 0; i < n; i++) b.line(offsetPath(pts, (i - (n - 1) / 2) * gap), { ...style, key: style.key + ':' + i });
+  };
+  const plate = (id, c, h, ht, look, t, a, glow, delay) => {
+    const [cx, , cz] = c;
+    b.obj(id, cx, ht / 2, cz);
+    b.box(cx - h, cx + h, 0, ht, cz - h, cz + h, { top: look.top, side: look.side, obj: id, key: id + ':f', delay });
+    b.edges(cx - h, cx + h, 0, ht, cz - h, cz + h, {
+      top: { tint: t, alpha: a, width: 1.2, glow, hit: id, key: id + ':t', delay, obj: id },
+      post: { tint: t, alpha: a * 0.5, key: id + ':v', delay, obj: id },
+      bottom: { tint: t, alpha: a * 0.3, key: id + ':b', delay, obj: id } });
+    b.line(sq(cx, cz, h * 0.88, ht + 0.001), { tint: t, alpha: a * 0.28, key: id + ':r', delay: delay + 0.02, obj: id });
+  };
+  // A tree standing on the floor, facing the camera: a trunk, its branches, a mark on each tip.
+  const dendrite = (base, n, Ht, Wt, seed, style, key, obj, delay) => {
+    const rnd = seeded(seed);
+    const P = (u, y) => [base[0] + ex[0] * u, y, base[2] + ex[2] * u];
+    const segs = [], marks = [], tips = [];
+    const y1 = Ht * (0.28 + 0.1 * rnd());
+    segs.push(P(0, 0.004), P(0, y1));
+    const nc = n <= 3 ? 1 : n <= 8 ? 2 : 3;
+    const per = Array.from({ length: nc }, (_, c) => Math.floor(n / nc) + (c < n % nc ? 1 : 0));
+    const uc = per.map((_, c) => (nc === 1 ? 0 : lerp(-Wt * 0.62, Wt * 0.62, c / (nc - 1))));
+    if (nc > 1) segs.push(P(uc[0], y1), P(uc[nc - 1], y1));
+    let leaf = 0;
+    per.forEach((cnt, c) => {
+      const y2 = y1 + Ht * (0.16 + 0.12 * rnd()), w = nc === 1 ? Wt : Wt * 0.34;
+      segs.push(P(uc[c], y1), P(uc[c], y2));
+      if (cnt > 1) segs.push(P(uc[c] - w, y2), P(uc[c] + w, y2));
+      for (let j = 0; j < cnt; j++) {
+        const u = cnt === 1 ? uc[c] : uc[c] - w + (2 * w * j) / (cnt - 1), y3 = y2 + Ht * (0.16 + 0.38 * rnd());
+        segs.push(P(u, y2), P(u, y3));
+        const r = 0.013;
+        if (leaf++ % 3 !== 1) {
+          for (let q = 0; q < 10; q++) {
+            const a0 = (q / 10) * TAU, a1 = ((q + 1) / 10) * TAU;
+            marks.push(P(u + r * Math.cos(a0), y3 + r + r * Math.sin(a0)), P(u + r * Math.cos(a1), y3 + r + r * Math.sin(a1)));
+          }
+        } else {
+          const d = r * 1.3, pts = [P(u, y3), P(u + d, y3 + d), P(u, y3 + 2 * d), P(u - d, y3 + d)];
+          for (let q = 0; q < 4; q++) marks.push(pts[q], pts[(q + 1) % 4]);
+        }
+        tips.push(P(u, y3 + 2 * r));
+      }
+    });
+    b.segs(segs, { ...style, key, delay, obj });
+    b.segs(marks, { ...style, alpha: Math.min(1, style.alpha * 1.15), key: key + ':m', delay: delay + 0.05, obj });
+    return { tips };
+  };
+  // A part this session changed: its trunk up to a ring, then a branch up to each file it changed.
+  const fork = (base, n, gap, Ht, style, key, obj, delay, drop = 0) => {
+    const P = (u, y) => [base[0] + ex[0] * u, y, base[2] + ex[2] * u];
+    const yN = Ht * 0.4, rN = 0.026, d = 0.018, yT = Ht - 2 * d;
+    b.line([P(0, 0.004), P(0, yN - rN)], { ...style, key: key + ':s', delay, obj });
+    b.line(Array.from({ length: 25 }, (_, i) => P(rN * Math.cos((i / 24) * TAU), yN + rN * Math.sin((i / 24) * TAU))), { ...style, key: key + ':n', delay: delay + 0.03, obj });
+    const node = P(0, yN), tips = [];
+    b.dot(node[0], node[1], node[2], style.tint, 1, 1);
+    for (let i = 0; i < n; i++) {
+      const u = (i - (n - 1) / 2) * gap, yt = yT - (n > 1 && i === n - 1 ? drop : 0);
+      b.line(bez(P(0, yN + rN), P(0, yN + (yt - yN) * 0.55), P(u, yN + (yt - yN) * 0.3), P(u, yt), 18), { ...style, key: key + ':b' + i, delay: delay + 0.06, obj });
+      b.line([P(u, yt), P(u + d, yt + d), P(u, yt + 2 * d), P(u - d, yt + d), P(u, yt)], { ...style, key: key + ':d' + i, delay: delay + 0.1, obj });
+      tips.push(P(u, yt + 2 * d));
+    }
+    return { tips, node };
+  };
+
+  // ---- where everything goes, worked out on the screen (px from the middle) ----
+  // Each thing drawn claims a box; a tree goes where it covers none of them.
+  const top = -0.56 * H, bot = 0.44 * H, half = W / 2;
+  const taken = [];
+  const cover = (r) => {
+    let n = 0;
+    for (const q of taken) {
+      const w = Math.min(r[2], q[2]) - Math.max(r[0], q[0]), h = Math.min(r[3], q[3]) - Math.max(r[1], q[1]);
+      if (w > 0 && h > 0) n += w * h;
+    }
+    return n;
+  };
+  const grow = (r, g) => [r[0] - g, r[1] - g, r[2] + g, r[3] + g];
+  const plateBox = (c, h, ht) => {
+    const v = [[-h, -h], [h, -h], [h, h], [-h, h]].map(([dx, dz]) => screen([c[0] + dx, 0, c[2] + dz]));
+    return [Math.min(...v.map((p) => p[0])), Math.min(...v.map((p) => p[1])) - ht * Math.cos(T) * S, Math.max(...v.map((p) => p[0])), Math.max(...v.map((p) => p[1]))];
+  };
+  // the words of a label (or of one tag in it), to size it: about 0.6 em a letter in mono
+  const txt = (html, tag) => {
+    const s = tag ? (String(html || '').match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`)) || [])[1] || '' : String(html || '');
+    return s.replace(/<[^>]*>/g, '').replace(/&[#\w]+;/g, '_');
+  };
+
+  const R = AP.ROOT, root = [0, 0, 0];
+  taken.push(grow(plateBox(root, R, AP.RH), 10));
+
+  // The parts, on an arc behind the middle.
+  const nA = m.areas.length, rxA = 0.215 * W, ryA = Math.max(0.26 * H, 0.62 * S + 24);
+  const areas = m.areas.map((A, i) => {
+    const th = (nA === 1 ? 90 : lerp(150, 30, i / (nA - 1))) * (Math.PI / 180);
+    const ax = rxA * Math.cos(th), ay = -ryA * Math.sin(th), c = ground(ax, ay);
+    taken.push(Object.assign(grow(plateBox(c, AP.AREA, AP.AH), 8), { own: A.id }));
+    return { A, ax, ay, c, i };
+  });
+
+  // The stores its endpoints use, in front of the middle.
+  const nS = m.stores.length, SP = AP.STORE;
+  const stores = m.stores.map((st, i) => {
+    const th = (nS === 1 ? 270 : lerp(205, 335, i / (nS - 1))) * (Math.PI / 180);
+    const sx = 0.27 * W * Math.cos(th), sy = -0.17 * H * Math.sin(th), c = ground(sx, sy);
+    const pb = plateBox(c, SP, AP.SH), lw = 7.6 * txt(st.html).length;
+    taken.push(grow(pb, 6), [sx - lw / 2 - 4, pb[3], sx + lw / 2 + 4, pb[3] + 28]);
+    return { st, sx, sy, c, i };
+  });
+  const storeAt = new Map(stores.map((x) => [x.st.id, x]));
+
+  // One request's way round it all: in at the top left, down the side, along the front, and up
+  // the right into the store it ends in (when that one sits on the right).
+  const C = m.chain;
+  let L = null;
+  if (C) {
+    const xl = -half + 0.014 * W, xr = half - 0.022 * W, yS = top + 62, yM = 0.02 * H, yB = bot - 56;
+    const cx = (xl + xr) / 2, rx = (xr - xl) / 2, ry = yB - yM, e = 0.72;
+    const main = [], nV = Math.max(2, Math.round((yM - yS) / 14));
+    for (let i = 0; i <= nV; i++) main.push([xl, lerp(yS, yM, i / nV)]);
+    for (let i = 1; i <= 180; i++) {
+      const th = Math.PI * (1 + i / 180), c = Math.cos(th), s = Math.sin(th);
+      main.push([cx + rx * Math.sign(c) * Math.abs(c) ** e, yM - ry * Math.sign(s) * Math.abs(s) ** e]);
+    }
+    const es = storeAt.get(C.steps.filter((st) => st.store).pop()?.store);
+    const into = es && es.sx > 0 && stores.every((x) => x === es || x.sx < es.sx) ? es : null; // only the rightmost: nothing in its way
+    let tail;
+    if (into) {
+      const ep = screen([into.c[0], 0, into.c[2] + SP + 0.014]);
+      tail = bez2([xr, yM], [xr, yM - 0.13 * H], [ep[0] + 0.11 * W, ep[1] - 0.15 * H], ep, 28).slice(1);
+    } else {
+      tail = [[xr, yM - 0.05 * H], [xr, yM - 0.1 * H]];
+    }
+    const all = main.concat(tail);
+    const cum = [0];
+    for (let i = 1; i < all.length; i++) cum.push(cum[i - 1] + Math.hypot(all[i][0] - all[i - 1][0], all[i][1] - all[i - 1][1]));
+    const len = cum[cum.length - 1];
+    const pick = (s) => {
+      let i = 1;
+      while (i < all.length - 1 && cum[i] < s) i++;
+      const t = (s - cum[i - 1]) / (cum[i] - cum[i - 1] || 1);
+      return { p: [lerp(all[i - 1][0], all[i][0], t), lerp(all[i - 1][1], all[i][1], t)], d: [all[i][0] - all[i - 1][0], all[i][1] - all[i - 1][1]] };
+    };
+    // its steps, evenly along it; each one's words inside the loop on the sides, under it in front
+    const n = C.steps.length, span = into ? cum[main.length - 1] : len;
+    const steps = C.steps.map((st, i) => {
+      const { p, d } = pick((span * (i + 1)) / (n + 1));
+      const lw = Math.max(9.1 * txt(st.html, 'b').length, 7 * txt(st.html, 'small').length) + 6;
+      const side = Math.abs(d[1]) > Math.abs(d[0]) * 1.2;
+      let pos, box;
+      if (side && p[0] < 0) { pos = { ax: '0', ay: '-50%', dx: 18 }; box = [p[0] + 14, p[1] - 21, p[0] + 22 + lw, p[1] + 21]; }
+      else if (side) { pos = { ax: '-100%', ay: '-50%', dx: -18 }; box = [p[0] - 22 - lw, p[1] - 21, p[0] - 14, p[1] + 21]; }
+      else if (p[0] - lw / 2 < -half + 6) { pos = { ax: '0', ay: '0', dx: -14, dy: 16 }; box = [p[0] - 18, p[1] + 12, p[0] + lw - 10, p[1] + 54]; }
+      else if (p[0] + lw / 2 > half - 6) { pos = { ax: '-100%', ay: '0', dx: 14, dy: 16 }; box = [p[0] - lw + 10, p[1] + 12, p[0] + 18, p[1] + 54]; }
+      else { pos = { ax: '-50%', ay: '0', dy: 16 }; box = [p[0] - lw / 2 - 4, p[1] + 12, p[0] + lw / 2 + 4, p[1] + 54]; }
+      taken.push(box);
+      return { st, i, p, pos };
+    });
+    for (let i = 0; i < all.length - 1; i += 6) {
+      const seg = all.slice(i, i + 7), xs = seg.map((q) => q[0]), ys = seg.map((q) => q[1]);
+      taken.push([Math.min(...xs) - 14, Math.min(...ys) - 14, Math.max(...xs) + 14, Math.max(...ys) + 14]);
+    }
+    const sw = 6.7 * txt(C.startHtml, 'i').length + 26 + 8.2 * txt(C.startHtml, 'em').length;
+    taken.push([xl - 14, yS - 46, xl - 8 + sw, yS - 8]);
+    // where it ends: a mark at the end of the side, or on the store's edge with a word over the bend
+    const endP = all[all.length - 1];
+    let end;
+    if (into) {
+      const apex = tail.reduce((a, q) => (q[1] < a[1] ? q : a), tail[0]);
+      const lw = 7 * txt(C.endNote).length + 8;
+      end = { p: endP, html: `<small>${C.endNote}</small>`, at: apex, pos: { ax: '-50%', ay: '-100%', dy: -12 } };
+      taken.push([apex[0] - lw / 2, apex[1] - 34, apex[0] + lw / 2, apex[1] - 6]);
+    } else {
+      const lw = Math.max(9.1 * txt(C.endHtml, 'b').length, 7 * txt(C.endHtml, 'small').length) + 6;
+      end = { p: endP, html: C.endHtml, at: endP, pos: { ax: '-100%', ay: '-50%', dx: -18 } };
+      taken.push([endP[0] - 22 - lw, endP[1] - 21, endP[0] - 14, endP[1] + 21]);
+    }
+    L = { all, steps, end, start: [xl, yS], into };
+  }
+
+  // Each part's trees, in its own stretch of the width: the request's first, then the changed ones,
+  // then the biggest. Each goes as near its part as it can while covering nothing, its way to its
+  // part crossing as little as it can. One with no room shrinks once, then is left out (its part's
+  // panel still lists it).
+  const lim0 = -half + 0.02 * W, lim1 = half - 0.012 * W;
+  areas.forEach((a, i) => {
+    a.s0 = i === 0 ? lim0 : (areas[i - 1].ax + a.ax) / 2;
+    a.s1 = i === nA - 1 ? lim1 : (a.ax + areas[i + 1].ax) / 2;
+  });
+  const req = C?.group || null, home = C?.home || null;
+  const jobs = areas.flatMap((a) => a.A.groups.map((G) => ({ a, G })));
+  jobs.sort((x, y) => (y.G.id === home) - (x.G.id === home) || (y.G.hot ? 1 : 0) - (x.G.hot ? 1 : 0) || y.G.count - x.G.count);
+  // does the segment from (x0, y0) to (x1, y1) cross box r
+  const cuts = (x0, y0, x1, y1, r) => {
+    let t0 = 0, t1 = 1;
+    const dx = x1 - x0, dy = y1 - y0;
+    for (const [p, q] of [[-dx, x0 - r[0]], [dx, r[2] - x0], [-dy, y0 - r[1]], [dy, r[3] - y0]]) {
+      if (Math.abs(p) < 1e-9) { if (q < 0) return false; continue; }
+      const t = q / p;
+      if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    }
+    return true;
+  };
+  const crossings = (x0, y0, x1, y1, own) => taken.reduce((n, q) => n + (q.own !== own && cuts(x0, y0, x1, y1, q) ? 1 : 0), 0);
+  const claim = (pts, pad, own) => {
+    for (let i = 0; i < pts.length - 1; i += 3) {
+      const seg = pts.slice(i, i + 4), xs = seg.map((q) => q[0]), ys = seg.map((q) => q[1]);
+      taken.push(Object.assign([Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad], { own }));
+    }
+  };
+  // the way in: from the request's mark, across and down, into the foot of its endpoints' tree
+  // from the left, so it runs under that tree's name
+  const inWay = (to, flat) => {
+    const [sx, sy] = L.start, e = [to[0] - flat, to[1]], run = e[0] - sx;
+    return bez2([sx, sy], [sx + 0.5 * run, sy], [e[0] - Math.max(0.35 * run, 60), e[1]], e, 26).concat([to]);
+  };
+  // a tree's size at scale k, and the box it needs round its foot at bx
+  const size = (J, k) => {
+    const { a, G } = J, lw = (J.lw = 7.9 * txt(G.html, 'em').length + 11 + 7.3 * txt(G.html, 'small').length);
+    if (G.hot && G.leaves?.length) {
+      const leaves = G.leaves.slice(0, 2), lws = leaves.map((h) => 8.5 * txt(h).length + 6);
+      let gap = leaves.length > 1 ? (lws[0] + lws[1]) / 2 + 18 : 0, drop = 0;
+      if (gap > 0.62 * S) { gap = 0.42 * S; drop = 24; } // long names: the second one a line lower
+      J.fork = { leaves, gap, drop };
+      J.hp = 0.36 * S * k;
+      const fb = [Math.min(-gap / 2 - lws[0] / 2, -lw - 26) - 4, -J.hp - 30, gap / 2 + lws[lws.length - 1] / 2 + 4, 10];
+      return () => fb;
+    }
+    J.fork = null;
+    J.hp = S * k * clamp(0.18 + 0.02 * Math.log2(1 + G.count), 0.2, 0.3);
+    J.wp = S * k * clamp(0.1 + 0.018 * Math.log2(1 + G.count), 0.12, 0.24);
+    const w = J.wp + 8, ln = lw + 16;
+    // its name beside the foot of its trunk, on the side its way to its part does not leave by
+    return (bx) => (G.id === home || a.ax >= bx - 20 ? [-Math.max(w, ln), -J.hp - 12, w, 12] : [-w, -J.hp - 12, Math.max(w, ln), 12]);
+  };
+  const place = (J, k) => {
+    const { a, G } = J, box = size(J, k), pref = lerp(Math.atan2(a.ay, a.ax), -Math.PI / 2, 0.4);
+    let best = null;
+    for (let d = 0.45 * S; d <= 2.4 * S; d += 0.05 * S) {
+      for (let ang = -Math.PI - 0.6; ang <= 0.6; ang += 0.06) {
+        const bx = a.ax + d * Math.cos(ang), by = a.ay + 0.8 * d * Math.sin(ang), bb = box(bx);
+        const r = [bx + bb[0], by + bb[1], bx + bb[2], by + bb[3]];
+        if (r[0] < lim0 || r[2] > lim1 || r[1] < top + 2 || by > a.ay + 0.45 * S) continue;
+        if (bx < a.s0 - 0.3 * S || bx > a.s1 + 0.3 * S || cover(r) > 0) continue;
+        const e = screen(toward(a.c, AP.AREA + 0.01, ground(bx, by)));
+        let cost = d / S + 1.1 * Math.abs(ang - pref) + (4 * Math.max(0, a.s0 - bx, bx - a.s1)) / S + 60 * crossings(bx, by, e[0], e[1], a.A.id);
+        if (G.id === home && L) cost += 25 * crossings(L.start[0], L.start[1], bx - 0.3 * S, by, null);
+        if (!best || cost < best.cost) best = { cost, bx, by, r, e };
+      }
+    }
+    return best;
+  };
+  for (const J of jobs) {
+    const best = place(J, 1) || place(J, 0.72);
+    if (!best) { J.skip = true; continue; }
+    Object.assign(J, best, { left: J.G.id === home || J.a.ax >= best.bx - 20 });
+    taken.push(best.r);
+    // its way to its part, claimed so a later one does not cross it
+    claim(Array.from({ length: 10 }, (_, i) => [lerp(best.bx, best.e[0], i / 9), lerp(best.by, best.e[1], i / 9)]), 6, J.a.A.id);
+    if (J.G.id === home && L) claim(inWay([J.bx, J.by], J.fork ? 40 : J.lw + 30), 10, 'in');
+  }
+
+  // ---- drawing ----
+  // The middle: the project, a plate with pins round it, faint rings and traces on the floor.
+  plate('a-root', root, R, AP.RH, APP_LOOK.root, TINT.WHITE, 0.75, false, 0);
+  b.hits.push({ id: 'a-root', kind: 'aroot', poly: flat(sq(0, 0, R, AP.RH).slice(0, 4)) });
+  b.label(0, AP.RH, 0, m.root.html, 'lbl-aroot', { obj: 'a-root', keep: true, slot: 'a-root' });
+  const pins = [];
+  for (let u = -R + 0.05; u <= R - 0.05 + 1e-9; u += 0.04) {
+    pins.push([-R, 0.003, u], [-R - 0.03, 0.003, u], [R, 0.003, u], [R + 0.03, 0.003, u], [u, 0.003, -R], [u, 0.003, -R - 0.03], [u, 0.003, R], [u, 0.003, R + 0.03]);
+  }
+  b.segs(pins, { tint: TINT.SLATE, alpha: 0.22, key: 'a-pins', delay: 0.1 });
+  b.line(ring(0, 0, R * 1.9, 120), { tint: TINT.SLATE, alpha: 0.11, key: 'a-ring1', delay: 0.1 });
+  const dash = [], r2 = R * 2.7;
+  for (let i = 0; i < 90; i++) if (i % 2 === 0) dash.push([r2 * Math.cos((i / 90) * TAU), 0.003, r2 * Math.sin((i / 90) * TAU)], [r2 * Math.cos(((i + 1) / 90) * TAU), 0.003, r2 * Math.sin(((i + 1) / 90) * TAU)]);
+  b.segs(dash, { tint: TINT.SLATE, alpha: 0.09, key: 'a-ring2', delay: 0.12 });
+  b.line(ring(0, 0, R * 3.6, 140), { tint: TINT.SLATE, alpha: 0.05, key: 'a-ring3', delay: 0.14 });
+  const decor = [], pads = [], rnd = seeded(7);
+  for (let i = 0; i < 18; i++) {
+    const side = i % 4, u = lerp(-R * 0.8, R * 0.8, rnd()), len = 0.25 + 0.45 * rnd(), bend = 0.12 + 0.12 * rnd(), sg = rnd() < 0.5 ? -1 : 1;
+    const out = [[1, 0], [-1, 0], [0, 1], [0, -1]][side], acr = [out[1], out[0]];
+    const p0 = [out[0] * (R + 0.05) + acr[0] * u, 0.003, out[1] * (R + 0.05) + acr[1] * u];
+    const p1 = [p0[0] + out[0] * len, 0.003, p0[2] + out[1] * len];
+    const p2 = [p1[0] + (out[0] + acr[0] * sg) * bend, 0.003, p1[2] + (out[1] + acr[1] * sg) * bend];
+    decor.push(p0, p1, p1, p2);
+    for (let q = 0; q < 8; q++) pads.push([p2[0] + 0.012 * Math.cos((q / 8) * TAU), 0.003, p2[2] + 0.012 * Math.sin((q / 8) * TAU)], [p2[0] + 0.012 * Math.cos(((q + 1) / 8) * TAU), 0.003, p2[2] + 0.012 * Math.sin(((q + 1) / 8) * TAU)]);
+  }
+  b.segs(decor, { tint: TINT.SLATE, alpha: 0.12, key: 'a-decor', delay: 0.2 });
+  b.segs(pads, { tint: TINT.SLATE, alpha: 0.16, key: 'a-pads', delay: 0.25 });
+
+  // The parts, each joined to the middle by a bundle of traces: teal and lit where this session
+  // works, white and flowing where the request comes in.
+  for (const { A, c, i } of areas) {
+    const id = 'aa:' + A.id, delay = 0.25 + i * 0.06, t = A.hot ? TINT.TEAL : TINT.WHITE;
+    const inReq = !!req && A.groups.some((G) => G.id === req);
+    plate(id, c, AP.AREA, AP.AH, A.hot ? APP_LOOK.hot : APP_LOOK.area, t, A.hot ? 0.95 : 0.6, A.hot, delay);
+    b.hits.push({ id, kind: 'aarea', area: A.id, poly: flat(sq(c[0], c[2], AP.AREA, AP.AH).slice(0, 4)) });
+    b.label(c[0], AP.AH, c[2], A.html, `lbl-aarea${A.hot ? ' is-hot' : ''}`, { obj: id, keep: true, slot: id });
+    const path = curve(toward(c, AP.AREA + 0.01, root), c, toward(root, R + 0.035, c), root);
+    bundle(path, 4, 0.022, { tint: t, alpha: A.hot ? 0.8 : inReq ? 0.5 : 0.26, glow: A.hot || inReq, hit: id, key: id + ':bus', delay: delay + 0.1 });
+    if (A.hot) for (let q = 0; q < 2; q++) b.flow(offsetPath(path, (q - 0.5) * 0.022).reverse(), { tint: TINT.TEAL, alpha: 0.95, width: 1.6, period: 2.6, dur: 1.6, len: 0.22, phase: q * 1.3 });
+    if (inReq) b.flow(path, { tint: TINT.WHITE, alpha: 0.9, width: 1.5, period: 3.2, dur: 1.8, len: 0.2, phase: 1.1 });
+  }
+
+  // Their trees: a changed one forks up to the names of the files changed in it.
+  jobs.forEach((J, n) => {
+    if (J.skip) return;
+    const { a, G } = J, base = ground(J.bx, J.by), u = unit(base), tid = 'ag:' + G.id, tdel = 0.4 + n * 0.035;
+    const onReq = G.id === req;
+    const style = G.hot ? { tint: TINT.TEAL, alpha: J.fork ? 0.95 : 0.8, width: 1.2, glow: true }
+      : onReq ? { tint: TINT.WHITE, alpha: 0.72, width: 1.1 } : { tint: TINT.SLATE, alpha: 0.55, width: 1 };
+    const Ht = J.hp / (Math.cos(T) * u);
+    b.obj(tid, base[0], 0.05, base[2]);
+    let tips;
+    if (J.fork) {
+      const f = fork(base, J.fork.leaves.length, J.fork.gap / u, Ht, style, tid, tid, tdel, J.fork.drop / (Math.cos(T) * u));
+      tips = f.tips;
+      J.fork.leaves.forEach((html, q) => b.label(tips[q][0], tips[q][1], tips[q][2], html, 'lbl-aleaf', { ay: '-100%', dy: -6, slot: tid + ':leaf' + q, obj: tid, prio: 2.6, still: true }));
+      b.label(f.node[0], f.node[1], f.node[2], G.html, 'lbl-agrp is-hot', { ax: '-100%', ay: '-50%', dx: -14, slot: tid, obj: tid, prio: 2, still: true });
+      b.hits.push({ id: tid, kind: 'agroup', area: a.A.id, group: G.id, x: f.node[0], y: f.node[1], z: f.node[2], r: 0.05 });
+    } else {
+      tips = dendrite(base, clamp(G.count, 2, 12), Ht, J.wp / u, hash(G.id), style, tid, tid, tdel).tips;
+      b.label(base[0], 0, base[2], G.html, `lbl-agrp${G.hot ? ' is-hot' : onReq ? ' is-req' : ''}`, { ...(onReq && J.left ? { ax: '-100%', ay: '-100%', dx: -12, dy: -3 } : J.left ? { ax: '-100%', ay: '-50%', dx: -10 } : { ax: '0', ay: '-50%', dx: 10 }), slot: tid, obj: tid, prio: 2, still: true, occlude: true });
+    }
+    // to its part's plate
+    const q0 = toward(a.c, AP.AREA + 0.01, base);
+    const way = curve(base, [base[0] - (q0[0] - base[0]), 0, base[2] - (q0[2] - base[2])], q0, a.c, 16);
+    bundle(way, G.hot ? 3 : 2, 0.012, { tint: G.hot ? TINT.TEAL : onReq ? TINT.WHITE : TINT.SLATE, alpha: G.hot ? 0.8 : onReq ? 0.55 : 0.3, glow: G.hot || onReq, hit: tid, key: tid + ':w', delay: tdel });
+    if (G.hot) b.flow(way.slice().reverse(), { tint: TINT.TEAL, alpha: 0.9, width: 1.4, period: 2.2, dur: 1.2, len: 0.2, phase: 0.6 });
+    if (onReq) b.flow(way, { tint: TINT.WHITE, alpha: 0.9, width: 1.4, period: 3.2, dur: 1.4, len: 0.2, phase: 0.5 });
+    b.hits.push({ id: tid, kind: 'agroup', area: a.A.id, group: G.id, x: base[0], y: 0, z: base[2], r: 0.06 });
+    for (const p of tips) b.hits.push({ id: tid, kind: 'agroup', area: a.A.id, group: G.id, x: p[0], y: p[1], z: p[2], r: 0.04 });
+  });
+
+  // The stores, each joined to the middle.
+  for (const { st, c, i } of stores) {
+    const id = 'ast:' + st.id, delay = 0.4 + i * 0.05, t = st.used ? TINT.WHITE : TINT.SLATE;
+    plate(id, c, SP, AP.SH, APP_LOOK.store, t, st.used ? 0.7 : 0.45, false, delay);
+    b.hits.push({ id, kind: 'astore', store: st.id, poly: flat(sq(c[0], c[2], SP, AP.SH).slice(0, 4)) });
+    b.label(c[0], AP.SH, c[2], st.icon, `lbl-wi is-${st.used ? 'ok' : 'idle'}`, { slot: id + ':i', obj: id, occlude: true });
+    b.label(c[0], AP.SH, c[2], st.html, `lbl-astore${st.used ? ' is-used' : ''}`, { ay: '0', dy: 6, wy: [SP * Math.SQRT2, AP.SH], slot: id, obj: id, keep: true });
+    bundle(curve(toward(root, R + 0.035, c), root, toward(c, SP + 0.01, root), c, 20), 2, 0.014, { tint: t, alpha: st.used ? 0.5 : 0.2, hit: id, key: id + ':w', delay: delay + 0.05 });
+  }
+
+  // The request's way.
+  if (L) {
+    const path = floor(L.all);
+    b.line(path, { tint: TINT.WHITE, alpha: 0.5, width: 1.5, glow: true, key: 'a-loop', delay: 0.5 });
+    b.line(offsetPath(path, 0.035), { tint: TINT.SLATE, alpha: 0.14, key: 'a-loop-o', delay: 0.55 });
+    const ticks = [], ev = along(path, 0.06);
+    for (let i = 1; i < ev.length - 1; i++) {
+      const p = ev[i], q = ev[i + 1], dx = q[0] - p[0], dz = q[2] - p[2], l = Math.hypot(dx, dz) || 1;
+      ticks.push([p[0] + (dz / l) * 0.02, 0.004, p[2] - (dx / l) * 0.02], [p[0] + (dz / l) * 0.045, 0.004, p[2] - (dx / l) * 0.045]);
+    }
+    b.segs(ticks, { tint: TINT.SLATE, alpha: 0.2, key: 'a-loop-t', delay: 0.6 });
+    for (let q = 0; q < 3; q++) b.flow(path, { tint: TINT.WHITE, alpha: 0.9, width: 1.4, period: 6, dur: 4.4, len: 0.12, phase: q * 2 });
+    const mark = (p, id, tone, big, hit, extra) => {
+      const t = tone === 'bad' ? TINT.ROSE : tone === 'hot' ? TINT.TEAL : TINT.WHITE;
+      b.line(ring(p[0], p[2], big ? 0.042 : 0.032, 20, 0.006), { tint: t, alpha: 0.95, width: 1.4, glow: tone !== 'ok', hit, key: id, delay: 0.65 });
+      b.line(ring(p[0], p[2], big ? 0.022 : 0.016, 14, 0.006), { tint: t, alpha: 0.7, key: id + ':i', delay: 0.68 });
+      b.dot(p[0], 0.008, p[2], t, 1, 1);
+      b.hits.push({ id: hit, kind: 'astep', x: p[0], y: 0, z: p[2], r: 0.06, ...extra });
+    };
+    const p0 = ground(...L.start);
+    mark(p0, 'a-start', 'ok', true, 'as:start', { step: 'start' });
+    b.label(p0[0], 0, p0[2], C.startHtml, 'lbl-astart', { ax: '0', ay: '-100%', dy: -16, dx: -12, slot: 'a-start', prio: 3, still: true });
+    for (const { st, i, p, pos } of L.steps) {
+      const P = ground(...p);
+      mark(P, 'a-step:' + i, st.tone, false, 'as:' + i, { step: i });
+      b.label(P[0], 0, P[2], st.html, `lbl-astep is-${st.tone}`, { ...pos, slot: 'a-step:' + i, prio: 3, still: true });
+      const sc = st.store && storeAt.get(st.store);
+      if (sc && !(L.into && st.store === L.into.st.id && i === L.steps.length - 1)) b.line([P, toward(sc.c, SP + 0.01, P)], { tint: TINT.WHITE, alpha: 0.22, key: 'a-step-s:' + i, delay: 0.7 });
+    }
+    const pe = ground(...L.end.p), pa = ground(...L.end.at);
+    mark(pe, 'a-end', 'ok', true, 'as:end', { step: 'end' });
+    b.label(pa[0], 0, pa[2], L.end.html, 'lbl-astep is-end', { ...L.end.pos, slot: 'a-end', prio: 3, still: true });
+    // the way in: from the request to its endpoints' tree (or the API itself)
+    const api = areas.find((x) => x.A.kind === 'api');
+    const RJ = req && jobs.find((J) => J.G.id === req && !J.skip);
+    const inPx = RJ ? inWay([RJ.bx, RJ.by], RJ.fork || !RJ.left ? 40 : RJ.lw + 30) : api ? inWay(screen(toward(api.c, AP.AREA + 0.01, p0)), 40) : null;
+    if (inPx) {
+      const way = floor(inPx);
+      b.line(way, { tint: TINT.WHITE, alpha: 0.45, width: 1.3, glow: true, key: 'a-in', delay: 0.6 });
+      b.flow(way, { tint: TINT.WHITE, alpha: 0.9, width: 1.4, period: 3.2, dur: 1.8, len: 0.18, phase: 0 });
+    }
+  }
+
+  return scaled(b.scene({
+    name: 'app', axis: 'y', radius: 2.6, drift: 0, parallax: 0.15,
+    camera: { yaw: -Math.PI / 4, tilt: T, dist: dist * k, shift: m.shift ?? 0.5, fit: m.fit ?? 1, lift: m.lift ?? 0 },
+    dust: { r0: 3, r1: 5.4, y0: -1.2, y1: 2, alpha: 0.06 },
+  }), k);
 }
