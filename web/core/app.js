@@ -1080,3 +1080,48 @@ async function boot() {
   setTimeout(() => { for (const s of story().needs.slice(0, 3)) { loadDetail(s).catch(() => {}); loadRepo(s.root).catch(() => {}); } }, 2500);
 }
 boot();
+
+// ---- stay current ------------------------------------------------------------------------------
+// A window can stay open for days: Vesper keeps its dashboard alive and only moves it between
+// views. So the page watches its own files and, when they change, reloads itself on the same view.
+const OWN_FILES = ['index.html', 'app.js', 'shapes.js', 'engine.js', 'gl.js', 'core.css']
+  .map((f) => new URL(f, import.meta.url).href);
+async function filesStamp() {
+  const tags = await Promise.all(OWN_FILES.map(async (url) => {
+    const r = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    if (!r.ok) throw new Error(String(r.status));
+    return r.headers.get('etag') || r.headers.get('last-modified') || '';
+  }));
+  return tags.join(' ');
+}
+function stayCurrent() {
+  try {
+    const at = Number(sessionStorage.getItem('core-updated') || 0);
+    sessionStorage.removeItem('core-updated');
+    if (Date.now() - at < 30000) toast('Updated to the latest version.');
+  } catch { /* no session storage: no note */ }
+  let mine = '';
+  let busy = false;
+  const check = async () => {
+    if (busy || document.hidden) return;
+    busy = true;
+    try {
+      const now = await filesStamp();
+      if (!mine) mine = now;
+      else if (now !== mine) {
+        // A file may still be mid-write: load the new version once it has held still.
+        await new Promise((done) => setTimeout(done, 900));
+        if ((await filesStamp()) === now) {
+          try { sessionStorage.setItem('core-updated', String(Date.now())); } catch { /* reload anyway */ }
+          location.reload();
+          return;
+        }
+      }
+    } catch { /* Agent Player away: try again on the next check */ }
+    busy = false;
+  };
+  check();
+  setInterval(check, 4000);
+  document.addEventListener('visibilitychange', check);
+}
+stayCurrent();
