@@ -35,6 +35,22 @@ const initials = (name) => {
   const parts = String(name).split(/[-_.\s]+/).filter(Boolean);
   return (parts.length > 1 ? parts[0][0] + parts[1][0] : String(name).slice(0, 2)).toUpperCase();
 };
+// Sessions run from a temporary folder are tests (Vesper's own checks, scratch runs): never shown.
+// Claude Desktop's scratch workspaces get one plain project name instead of a dated folder name.
+const TEMP_CWD = /^\/(?:private\/)?(?:tmp|var\/folders)\//;
+const isTest = (item) => TEMP_CWD.test(String(item?.cwd || ''));
+const tidy = (item, key) => {
+  if (/\/scratch-workspaces\//.test(String(item?.cwd || ''))) item[key] = 'scratch';
+  return item;
+};
+const short = (t) => {
+  if (!t) return '';
+  const s = (Date.now() - t) / 1000;
+  return s < 60 ? 'now' : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+};
+// Long local paths read as noise: home becomes ~ and deep paths keep their last two parts.
+const tidyText = (t) => String(t || '').replace(/\/Users\/[^/\s]+\//g, '~/').replace(/~\/(?:[^/\s]+\/){2,}([^/\s]+\/[^/\s]+)/g, '…/$1');
+const askOf = (a) => tidyText(String(a?.waiting?.text || a?.headline || a?.name || 'Waiting for you').replace(/^your review:\s*/i, '').trim());
 const agentState = (a) => a.state === 'needs' ? 'needs' : a.state === 'working' ? 'working' : a.waiting?.kind === 'review' ? 'review' : 'idle';
 const sessionState = (s) => {
   const a = state.agentBySid.get(s.id);
@@ -94,7 +110,7 @@ function stats() {
 async function loadAgents(force = false) {
   if (!force && Date.now() - state.agentsAt < 4000) return;
   state.agentsAt = Date.now();
-  try { state.agents = (await api('/api/agents')).items || []; } catch { /* keep the last list */ }
+  try { state.agents = ((await api('/api/agents')).items || []).filter((a) => !isTest(a)).map((a) => tidy(a, 'project')); } catch { /* keep the last list */ }
 }
 
 async function detail(sid, force = false) {
@@ -111,11 +127,12 @@ function fleetModel() {
   const index = new Map(blocks.map((b, i) => [b.name, i]));
   const now = Date.now();
   const leads = [];
+  // Inside a project: needs you, ready for review, working, quiet; newest first within each.
+  const order = { needs: 0, review: 1, working: 2, idle: 3 };
   for (const b of blocks) {
-    for (const s of state.byName.get(b.name).sessions.slice(0, 14)) {
-      const st = sessionState(s);
-      leads.push({ sid: s.id, project: b.name, hot: now - (s.updatedAt || 0) < 45 * 60e3, state: st === 'idle' || st === 'review' ? 'none' : st });
-    }
+    const list = state.byName.get(b.name).sessions.map((s) => ({ s, st: sessionState(s) }))
+      .sort((x, y) => order[x.st] - order[y.st]).slice(0, 14);
+    for (const { s, st } of list) leads.push({ sid: s.id, project: b.name, hot: now - (s.updatedAt || 0) < 45 * 60e3, state: st });
   }
   const pairs = new Map();
   for (const b of blocks) {
@@ -130,7 +147,29 @@ function fleetModel() {
     const [x, y] = key.split('|');
     return { a: index.get(x), b: index.get(y), aName: x, bName: y, w: w / max };
   });
-  return { blocks, leads, routes, codes: state.codes, stats: stats(), sceneLeft: 300, sceneRight: 40, shift: 0.57 };
+  return { blocks, leads, routes, codes: state.codes, stats: stats(), story: story(blocks), sceneLeft: 300, sceneRight: 40, shift: 0.57 };
+}
+
+/** What the fleet says in words: who needs you (longest waiting first), what is working,
+ *  what is ready for review, and how many projects are quiet. */
+function story(blocks) {
+  const of = (st) => state.agents.filter((a) => agentState(a) === st);
+  const newest = (x, y) => (y.updatedAt || 0) - (x.updatedAt || 0);
+  const needs = of('needs').sort((x, y) => (x.updatedAt || 0) - (y.updatedAt || 0))
+    .map((a) => ({ sid: a.sid, project: a.project, ask: askOf(a), age: short(a.updatedAt) }));
+  const working = of('working').sort(newest).map((a) => ({ sid: a.sid, project: a.project, task: a.name || a.doing || a.headline || '' }));
+  const review = of('review').sort(newest).map((a) => ({ sid: a.sid, project: a.project, task: a.name || askOf(a) }));
+  const quiet = (blocks || []).filter((b) => b.state === 'idle').length;
+  return { needs, working, review, quiet };
+}
+
+/** "3 need you · 2 working · 2 to review", for the rail and the status line. */
+function summary(st, html = false) {
+  const parts = [];
+  if (st.needs) parts.push(html ? `<b class="amber">${st.needs}</b> ${st.needs === 1 ? 'needs' : 'need'} you` : S.needWords(st.needs));
+  if (st.working) parts.push(`${st.working} working`);
+  if (st.review) parts.push(`${st.review} to review`);
+  return parts.length ? parts.join(' · ') : 'All quiet. Nothing is running.';
 }
 
 function linksOf(p) {
@@ -205,11 +244,18 @@ function fleetView(mode) {
   const m = fleetModel();
   show(S.fleet(m, { cap: COUNT }), mode);
   selectProject(null);
-  const st = m.stats;
-  const ready = `FLEET READY // ${st.agents} AGENTS // ${st.needs ? `${st.needs} WAITING ON YOU` : 'NOTHING WAITING ON YOU'}`;
-  if (mode === 'launch') sequence([[0, `INDEXING ${st.sessions} SESSIONS // ${st.projects} PROJECTS`], [0.95, `MORPHING ${COUNT.toLocaleString('en-US')} PARTICLES // FORMING FLEET CORE`], [2.2, ready]]);
-  else if (mode === 'morph') sequence([[0, `MORPHING ${COUNT.toLocaleString('en-US')} PARTICLES // FORMING FLEET CORE`], [1.2, ready]]);
+  const [first, ready] = fleetLines(m);
+  if (mode === 'launch') sequence([[0, `READING ${m.stats.sessions} SESSIONS // ${m.stats.projects} PROJECTS`], [0.95, first], [2.2, ready]]);
+  else if (mode === 'morph') sequence([[0, first], [1.2, ready]]);
   sound.morph(mode);
+}
+
+/** The status line for the fleet, in words: what is moving, then who needs you. */
+function fleetLines(m) {
+  const st = m.stats, names = [...new Set(m.story.needs.map((n) => n.project))];
+  const first = st.working || st.review ? [st.working && `${st.working} WORKING`, st.review && `${st.review} READY FOR REVIEW`].filter(Boolean).join(' // ') : 'NOTHING IS RUNNING';
+  const ready = st.needs ? `${S.needWords(st.needs).toUpperCase()} // ${names.join(' · ').toUpperCase()}` : 'NOTHING NEEDS YOU // EVERY AGENT CAN CARRY ON';
+  return [first, ready];
 }
 
 function wheelView(name, mode) {
@@ -225,15 +271,15 @@ function wheelView(name, mode) {
   tabs();
   show(S.wheel(m, { cap: COUNT }), mode);
   selectProject(name);
-  const locked = `LOCKED ${p.code} // ${m.cells.length} SESSIONS // ${m.links.length} LINKS`;
-  if (mode !== 'quiet') sequence([[0, `TARGETING ${p.code} // ${p.name}`], [0.4, `MORPHING ${COUNT.toLocaleString('en-US')} PARTICLES // ALIGNING ORBIT`], [1.4, locked]]);
+  const locked = `${p.name} // ${STATE_WORD[p.state]} // ${m.cells.length} SESSIONS // ${m.links.length} LINKED PROJECTS`.toUpperCase();
+  if (mode !== 'quiet') sequence([[0, `OPENING ${p.name.toUpperCase()}`], [1.2, locked]]);
   sound.morph(mode);
 }
 
 async function treeView(sid, mode) {
   let s = state.sessions.get(sid);
   if (!s) {
-    try { s = await detail(sid); state.sessions.set(sid, s); buildModel(); } catch { return fleetView(mode); }
+    try { s = tidy(await detail(sid), 'projectName'); state.sessions.set(sid, s); buildModel(); } catch { return fleetView(mode); }
   }
   state.view = 'tree';
   state.sid = sid;
@@ -251,8 +297,8 @@ async function treeView(sid, mode) {
     return m;
   };
   const m = draw(cached, mode);
-  const code = state.codes.get(s.projectName) || '';
-  if (mode !== 'quiet') sequence([[0, `TRACING ${code} // ${clip(m.agent.name, 48)}`], [1.3, `SIGNAL TREE // ${code} // ${m.leaves.length} BRANCHES`]]);
+  const where = String(s.projectName || '').toUpperCase();
+  if (mode !== 'quiet') sequence([[0, `TRACING ${where} // ${clip(m.agent.name, 48)}`], [1.3, `WORK TREE // ${where} // ${m.leaves.length} BRANCHES`]]);
   sound.morph(mode);
   try {
     const d = await detail(sid, mode !== 'quiet');
@@ -273,13 +319,19 @@ function route(mode) {
 // ---- rail, tabs, panel -------------------------------------------------------------
 function rail() {
   const st = stats();
-  $('#subtitle').textContent = `${st.agents} agents · ${st.working} working · ${st.needs} waiting on you`;
+  $('#subtitle').innerHTML = summary(st, true);
   $('#search').placeholder = `Search ${state.projects.length} projects`;
   const q = $('#search').value.trim().toLowerCase();
-  const list = state.projects.filter((p) => !q || p.name.toLowerCase().includes(q) || p.code.toLowerCase().includes(q) ||
+  const list = state.projects.filter((p) => !q || p.name.toLowerCase().includes(q) ||
     p.agents.some((a) => (a.name || '').toLowerCase().includes(q)));
-  $('#rail').innerHTML = list.map((p) => `<li><a href="#/p/${encodeURIComponent(p.name)}" data-name="${esc(p.name)}" class="is-${p.state}${p.name === state.focus ? ' is-on' : ''}"${p.name === state.focus ? ' aria-current="page"' : ''}>
-    <code>${esc(p.code)}</code><span>${esc(p.name)}</span><i class="st" aria-label="${STATE_WORD[p.state]}"></i></a></li>`).join('');
+  // Projects that need you come first and say what they are asking; a click opens that ask.
+  $('#rail').innerHTML = list.map((p) => {
+    const ask = p.state === 'needs' && p.needs[0] ? p.needs[0] : null;
+    const href = ask ? '#/s/' + encodeURIComponent(ask.sid) : '#/p/' + encodeURIComponent(p.name);
+    const on = p.name === state.focus;
+    return `<li><a href="${href}" data-name="${esc(p.name)}" class="is-${p.state}${on ? ' is-on' : ''}"${on ? ' aria-current="page"' : ''}>
+    <i class="st" aria-hidden="true"></i><span class="nm">${esc(p.name)}</span><em>${STATE_WORD[p.state]}</em>${ask ? `<small>${esc(clip(askOf(ask), 96))}</small>` : ''}</a></li>`;
+  }).join('');
 }
 
 function tabs() {
@@ -445,7 +497,7 @@ eng.onHover = (h) => {
   let html = '';
   if (h.kind === 'project') {
     const p = state.byName.get(h.name);
-    if (p) html = `<code>${esc(p.code)}</code> ${esc(p.name)} <em class="is-${p.state}">${STATE_WORD[p.state]}</em>`;
+    if (p) html = `${esc(p.name)} <em class="is-${p.state}">${STATE_WORD[p.state]}</em>` + (p.state === 'needs' && p.needs[0] ? `<br><small>${esc(clip(askOf(p.needs[0]), 90))}</small>` : '');
   } else if (h.kind === 'session' || h.kind === 'agent') {
     const s = state.sessions.get(h.sid), a = state.agentBySid.get(h.sid);
     if (s) html = `${esc(clip(a?.name || s.brief?.task || s.title, 60))} <em class="is-${sessionState(s)}">${STATE_WORD[sessionState(s)]}</em>`;
@@ -496,9 +548,9 @@ function sequence(steps) {
   for (const t of status.seq) clearTimeout(t);
   status.seq = steps.map(([at, text]) => setTimeout(() => tell(text), at * 1000));
 }
-eng.onTelemetry = ({ yaw, tilt, particles, fps }) => {
-  const f = (v) => `${v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)}`;
-  $('#telemetry').textContent = `YAW ${f(((yaw + 180) % 360 + 360) % 360 - 180)}°  TILT ${f(tilt)}°  ${particles.toLocaleString('en-US')} PARTICLES  ${Math.round(fps)} FPS`;
+// Frame rate only, and only when asked for (press F): the camera numbers meant nothing to anyone.
+eng.onTelemetry = ({ fps }) => {
+  if (document.body.dataset.fps === '1') $('#telemetry').textContent = `${Math.round(fps)} FPS`;
 };
 let toastTimer = 0;
 function toast(text) {
@@ -576,8 +628,7 @@ function handRaises() {
   for (const p of state.projects) {
     const was = state.previousStates.get(p.name);
     if (state.booted && was && was !== 'needs' && p.state === 'needs') {
-      const ask = p.needs[0]?.waiting?.text || '';
-      tell(`HAND RAISED // ${p.name} // ${clip(ask, 70)}`);
+      tell(`NEEDS YOU // ${p.name} // ${clip(p.needs[0] ? askOf(p.needs[0]) : '', 70)}`);
       sound.hand();
       eng.wave(0, 0.5, 0, { kick: 0.9, speed: 2.6, width: 0.35 });
       document.querySelector(`#rail a[data-name="${CSS.escape(p.name)}"]`)?.classList.add('is-raised');
@@ -629,6 +680,8 @@ function connect() {
     try { msg = JSON.parse(e.data); } catch { return; }
     if (msg.type === 'sessions') {
       for (const item of msg.items || []) {
+        if (isTest(item)) continue;
+        tidy(item, 'projectName');
         const prev = state.sessions.get(item.id);
         state.sessions.set(item.id, item);
         if (prev && item.status === 'running' && (item.lastStep?.label !== prev.lastStep?.label || item.steps !== prev.steps)) livePulse(item);
@@ -678,6 +731,10 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === '2') location.hash = $('#tab-wheel').getAttribute('href');
   else if (e.key === '3') location.hash = $('#tab-tree').getAttribute('href');
   else if (e.key === 'r') replay();
+  else if (e.key === 'f') {
+    document.body.dataset.fps = document.body.dataset.fps === '1' ? '' : '1';
+    $('#telemetry').textContent = '';
+  }
 });
 $('#search').addEventListener('input', () => rail());
 $('#search').addEventListener('keydown', (e) => {
@@ -690,8 +747,9 @@ function replay() {
   eng.show(state.scene, { mode: 'launch' });
   sound.morph('launch');
   if (state.view === 'fleet') {
-    const st = stats();
-    sequence([[0, `REPLAY // INDEXING ${st.sessions} SESSIONS`], [0.95, `MORPHING ${COUNT.toLocaleString('en-US')} PARTICLES // FORMING FLEET CORE`], [2.2, `FLEET READY // ${st.agents} AGENTS // ${st.needs} WAITING ON YOU`]]);
+    const m = fleetModel();
+    const [first, ready] = fleetLines(m);
+    sequence([[0, `REPLAY // READING ${m.stats.sessions} SESSIONS`], [0.95, first], [2.2, ready]]);
   } else sequence([[0, 'REPLAY // RE-FORMING'], [1.6, 'READY']]);
 }
 $('#replay').addEventListener('click', replay);
@@ -702,7 +760,7 @@ async function boot() {
   tell('WAKING THE CORE //');
   try {
     const [sessions] = await Promise.all([api('/api/sessions'), loadAgents(true)]);
-    for (const s of sessions.items || []) state.sessions.set(s.id, s);
+    for (const s of sessions.items || []) if (!isTest(s)) state.sessions.set(s.id, tidy(s, 'projectName'));
   } catch {
     tell('AGENT PLAYER IS NOT ANSWERING // RETRYING');
     setTimeout(boot, 3000);

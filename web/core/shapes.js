@@ -135,9 +135,25 @@ export class Builder {
 }
 
 // ---------------------------------------------------------------------------------
-// Fleet core: a chip. Projects are blocks on the die; every session is a lead fanning out
-// to the edge of the plate; projects that share work are joined by raised teal routes.
-// A project waiting on you lifts a beam of amber light with a raised hand on top.
+// Fleet core: a chip. Projects are named blocks on the die; every session is a lead fanning
+// out to the edge of the plate, lit by its state. A project waiting on you lifts and breathes
+// amber. The four corner callouts say in words who needs you, what is working, what is ready
+// for review and what is quiet. Amber is spent only on what needs you.
+
+const BLOCK_LOOK = {
+  needs: { tint: TINT.AMBER, alpha: 0.9, glow: true, width: 1.2 },
+  working: { tint: TINT.TEAL, alpha: 0.46, glow: false, width: 1 },
+  review: { tint: TINT.WHITE, alpha: 0.5, glow: false, width: 1 },
+  idle: { tint: TINT.SLATE, alpha: 0.32, glow: false, width: 0.9 },
+};
+const LEAD_LOOK = {
+  needs: { tint: TINT.AMBER, alpha: 0.8, head: 0.95, flow: 1.6 },
+  working: { tint: TINT.TEAL, alpha: 0.5, head: 0.85, flow: 2.4 },
+  review: { tint: TINT.WHITE, alpha: 0.46, head: 0.9, flow: 0 },
+  idle: { tint: TINT.SLATE, alpha: 0.24, head: 0.42, flow: 0 },
+};
+const cut = (s, n) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+export const needWords = (n) => (n === 1 ? '1 needs you' : `${n} need you`);
 
 export function fleet(model, { cap = 3600 } = {}) {
   const b = new Builder(cap);
@@ -148,7 +164,7 @@ export function fleet(model, { cap = 3600 } = {}) {
   const A = DIE - 0.06, gap = 0.032;
   const cw = (2 * A - gap * (cols - 1)) / cols, ch = (2 * A - gap * (rows - 1)) / rows;
   const geo = [];
-  let hands = 0;
+  const stateOf = new Map(blocks.map((x) => [x.name, x.state]));
 
   // plate
   const sq = (h, y) => [[-h, y, -h], [h, y, -h], [h, y, h], [-h, y, h], [-h, y, -h]];
@@ -168,53 +184,56 @@ export function fleet(model, { cap = 3600 } = {}) {
   b.line(sq(DIE - 0.028, TOP + 0.001), { tint: TINT.SLATE, alpha: 0.22, dash: true, key: 'die-in' });
   b.label(-DIE * 0.35, TOP + 0.02, -DIE - 0.04, 'VESPER CORE', 'lbl-core', { along: [DIE, TOP + 0.02, -DIE - 0.04] });
 
-  // blocks
+  // blocks: one per project, named; a project waiting on you lifts, glows and breathes
   const budget = Math.max(400, Math.min(1150, b.room - 1700));
   const area = nb * cw * ch;
   const sp = Math.max(0.02, Math.sqrt(area / budget));
   blocks.forEach((blk, k) => {
     const c = k % cols, r = Math.floor(k / cols);
     const x0 = -A + c * (cw + gap), z0 = -A + r * (ch + gap), x1 = x0 + cw, z1 = z0 + ch;
-    const lift = blk.state === 'needs' ? 0.06 : 0;
-    const y = TOP + 0.003 + lift;
-    const tint = STATE_TINT[blk.state] ?? TINT.SLATE;
+    const needs = blk.state === 'needs';
+    const y = TOP + 0.003 + (needs ? 0.06 : 0);
+    const look = BLOCK_LOOK[blk.state] ?? BLOCK_LOOK.idle;
     const id = 'p:' + blk.name;
     const live = blk.state !== 'idle';
-    b.line([[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], [x0, y, z0]], {
-      tint: live ? tint : TINT.SLATE, alpha: live ? 0.75 : 0.34, glow: live, width: live ? 1.1 : 0.9, hit: id, key: 'blk-' + blk.name,
-    });
-    if (lift) {
-      b.segs([[x0, TOP, z0], [x0, y, z0], [x1, TOP, z0], [x1, y, z0], [x1, TOP, z1], [x1, y, z1], [x0, TOP, z1], [x0, y, z1]], { tint: TINT.AMBER, alpha: 0.45, key: 'lift-' + blk.name });
+    const rect = [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], [x0, y, z0]];
+    b.line(rect, { tint: look.tint, alpha: look.alpha, glow: look.glow, width: look.width, hit: id, key: 'blk-' + blk.name });
+    if (needs) {
+      b.segs([[x0, TOP, z0], [x0, y, z0], [x1, TOP, z0], [x1, y, z0], [x1, TOP, z1], [x1, y, z1], [x0, TOP, z1], [x0, y, z1]], { tint: TINT.AMBER, alpha: 0.5, key: 'lift-' + blk.name });
+      const m = 0.022, yi = y + 0.001;
+      b.line([[x0 + m, yi, z0 + m], [x1 - m, yi, z0 + m], [x1 - m, yi, z1 - m], [x0 + m, yi, z1 - m], [x0 + m, yi, z0 + m]], { tint: TINT.AMBER, alpha: 0.3, dash: true, key: 'blk-in-' + blk.name });
+      b.flow(rect, { tint: TINT.AMBER, period: 3.4, dur: 2.4, len: 0.3, phase: k * 0.41 });
     }
     const start = b.n;
     const nx = Math.max(2, Math.floor((cw - 0.03) / sp)), nz = Math.max(2, Math.floor((ch - 0.03) / sp));
     const lit = clamp(0.18 + blk.activity * 0.82, 0.18, 1);
     const pick = rand(k * 977 + nx * 13);
+    const onTint = needs ? TINT.AMBER : blk.state === 'working' ? TINT.TEAL : TINT.WHITE;
+    const onAlpha = needs ? 0.9 : blk.state === 'working' ? 0.62 : live ? 0.6 : 0.4;
     for (let i = 0; i < nx; i++) {
       for (let j = 0; j < nz; j++) {
         const x = lerp(x0 + 0.018, x1 - 0.018, nx === 1 ? 0.5 : i / (nx - 1));
         const z = lerp(z0 + 0.018, z1 - 0.018, nz === 1 ? 0.5 : j / (nz - 1));
         const on = pick() < lit;
-        b.dot(x, y + 0.002, z, on ? (live ? tint : TINT.WHITE) : TINT.SLATE, on ? (live ? 0.85 : 0.55) : 0.16);
+        b.dot(x, y + 0.002, z, on ? onTint : TINT.SLATE, on ? onAlpha : 0.14);
       }
+    }
+    const count = b.n - start;
+    if (needs && count > 0) {
+      // Breathe slowly (a 2 s cycle); never blink.
+      const base = b.a.slice(start, start + count);
+      b.anims.push((t, e) => {
+        const w = 0.62 + 0.38 * (0.5 + 0.5 * Math.sin(t * Math.PI + k * 0.9));
+        for (let i = 0; i < count; i++) e.ta[start + i] = base[i] * w;
+      });
     }
     const cxk = (x0 + x1) / 2, czk = (z0 + z1) / 2;
     geo.push({ x0, z0, x1, z1, cx: cxk, cz: czk, y, blk });
-    b.hits.push({ id, kind: 'project', name: blk.name, poly: new Float32Array([x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1]), range: [start, b.n - start] });
-    b.label(cxk, y + 0.012, czk, esc(blk.code), 'lbl-code ' + (live ? 'is-' + blk.state : 'is-dim'), { dy: 0 });
-    if (blk.state === 'needs') {
-      const top = y + 0.72 + (hands++ % 3) * 0.2;
-      const beam = [[cxk, y, czk], [cxk, top, czk]];
-      b.line(beam, { tint: TINT.AMBER, alpha: 0.55, glow: true, width: 1.1, key: 'beam-' + blk.name });
-      b.flow(beam, { tint: TINT.AMBER, period: 1.5, dur: 1.1, len: 0.3, phase: k * 0.37 });
-      b.dots(along(beam, 0.035), TINT.AMBER, 0.45);
-      b.line(arc(0.07, 0, TAU, 28).map(([x, z]) => [cxk + x, y + 0.004, czk + z]), { tint: TINT.AMBER, alpha: 0.6, key: 'halo-' + blk.name });
-      b.label(cxk, top + 0.03, czk, `<i>✋</i>${esc(blk.name)}`, 'lbl-hand', { ay: '-100%', id: 'go:p:' + blk.name });
-      geo[geo.length - 1].beamTop = [cxk, top, czk];
-    }
+    b.hits.push({ id, kind: 'project', name: blk.name, poly: new Float32Array([x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z1]), range: [start, count] });
+    b.label(cxk, y + 0.012, czk, esc(cut(blk.name.toUpperCase(), 13)), 'lbl-name is-' + blk.state, { dy: 0 });
   });
 
-  // leads: one per session, fanning from the die to the plate edge
+  // leads: one per session, fanning from the die to the plate edge, lit by state
   const leads = model.leads.slice(0, 132);
   const L = Math.max(48, Math.ceil(leads.length / 4) * 4);
   const per = L / 4;
@@ -242,16 +261,17 @@ export function fleet(model, { cap = 3600 } = {}) {
     }
     const [dx, dz] = toXZ(DIE + 0.004, ld);
     pts.push([dx, BASE + 0.03, dz]);
-    const st = lead?.state || 'none';
-    const tint = st === 'needs' ? TINT.AMBER : st === 'working' ? TINT.TEAL : lead?.hot ? TINT.WHITE : TINT.SLATE;
-    const alpha = !lead ? 0.1 : st === 'needs' || st === 'working' ? 0.75 : lead.hot ? 0.55 : 0.28;
+    const st = lead ? (LEAD_LOOK[lead.state] ? lead.state : 'idle') : null;
+    const look = st ? LEAD_LOOK[st] : null;
+    const tint = look ? look.tint : TINT.SLATE;
+    const alpha = !lead ? 0.1 : st === 'idle' && lead.hot ? 0.34 : look.alpha;
     b.line(pts, { tint, alpha, width: tint === TINT.SLATE ? 0.75 : 1, key: 'lead-' + j, hit: lead ? 'p:' + lead.project : null, delay: j * 0.006 });
     if (lead) {
-      b.dot(ox, 0.012, oz, tint === TINT.SLATE ? TINT.WHITE : tint, lead.hot || st !== 'none' ? 0.9 : 0.5, 1);
+      b.dot(ox, 0.012, oz, tint === TINT.SLATE ? TINT.WHITE : tint, st === 'idle' && lead.hot ? 0.6 : look.head, st === 'idle' ? 0 : 1);
       b.dot(dx, BASE + 0.03, dz, TINT.WHITE, 0.45);
-      if (st === 'working' || st === 'needs' || lead.hot) {
-        b.flow(pts, { tint: st === 'needs' ? TINT.AMBER : st === 'working' ? TINT.TEAL : TINT.WHITE, period: 2.2 + (j % 5) * 0.9, dur: 1.5, len: 0.22, phase: (j * 0.37) % 2 });
-      }
+      if (st === 'needs') b.line(arc(0.032, 0, TAU, 22).map(([x, z]) => [ox + x, 0.013, oz + z]), { tint: TINT.AMBER, alpha: 0.75, glow: true, key: 'halo-' + j });
+      else if (st === 'review') b.line(arc(0.026, 0, TAU, 18).map(([x, z]) => [ox + x, 0.013, oz + z]), { tint: TINT.WHITE, alpha: 0.5, key: 'ring-' + j });
+      if (look.flow) b.flow(pts, { tint, period: look.flow + (j % 5) * 0.6, dur: 1.5, len: 0.22, phase: (j * 0.37) % 2 });
       pins.push({ j, x: ox, z: oz, lead });
       if (!groupMid.has(lead.project)) groupMid.set(lead.project, []);
       groupMid.get(lead.project).push({ side, n: PLATE + 0.16, l: lo, toXZ });
@@ -264,40 +284,68 @@ export function fleet(model, { cap = 3600 } = {}) {
     }
     pairs.push(pts);
   }
-  // project codes along the plate edge, one per group of leads
+  // project names along the plate edge, one per group of leads
   for (const [name, list] of groupMid) {
     if (list.length < 2) continue;
     const mid = list[Math.floor(list.length / 2)];
     const [x, z] = mid.toXZ(mid.n, mid.l);
     const [ax, az] = mid.toXZ(mid.n, mid.l + 0.2);
-    const code = model.codes.get(name) || name;
-    b.label(x, 0, z, esc(code), 'lbl-edge', { along: [ax, 0, az] });
+    const st = stateOf.get(name);
+    b.label(x, 0, z, esc(cut(name.toUpperCase(), 18)), 'lbl-edge' + (st && st !== 'idle' ? ' is-' + st : ''), { along: [ax, 0, az] });
   }
 
-  // routes: projects that touch each other's files
+  // routes: projects that touch each other's files; teal only while one of them is busy
   const routes = model.routes.slice(0, 26);
-  let routeMid = null;
   routes.forEach((r, i) => {
     const A1 = geo[r.a], B1 = geo[r.b];
     if (!A1 || !B1) return;
+    const busy = [A1.blk.state, B1.blk.state].some((s) => s === 'working' || s === 'needs');
     const h = TOP + 0.07 + (i % 4) * 0.028;
     const off = ((i % 3) - 1) * 0.02;
     const pts = [[A1.cx + off, A1.y, A1.cz + off], [A1.cx + off, h, A1.cz + off], [B1.cx + off, h, A1.cz + off], [B1.cx + off, h, B1.cz + off], [B1.cx + off, B1.y, B1.cz + off]];
-    const strong = r.w > 0.35;
-    b.line(pts, { tint: TINT.TEAL, alpha: strong ? 0.75 : 0.45, glow: strong, width: 1, key: `route-${r.aName}-${r.bName}` });
-    b.flow(pts, { tint: TINT.TEAL, period: 2.6 + (i % 4) * 0.7, dur: 1.4, len: 0.25, phase: i * 0.29 });
-    b.dots(along(pts, 0.05), TINT.TEAL, 0.5);
-    routeMid ||= pts[2];
+    const strong = busy && r.w > 0.35;
+    b.line(pts, { tint: busy ? TINT.TEAL : TINT.SLATE, alpha: busy ? (strong ? 0.62 : 0.42) : 0.26, glow: strong, width: 1, key: `route-${r.aName}-${r.bName}` });
+    if (busy) {
+      b.flow(pts, { tint: TINT.TEAL, period: 2.6 + (i % 4) * 0.7, dur: 1.4, len: 0.25, phase: i * 0.29 });
+      b.dots(along(pts, 0.05), TINT.TEAL, 0.4);
+    }
   });
 
-  // callouts
-  const sceneLeft = model.sceneLeft, sceneRight = model.sceneRight;
-  b.callouts.push({ corner: 'tl', x: -DIE, y: TOP, z: -DIE, big: `${blocks.length} blocks`, small: 'One for each project', sceneLeft, sceneRight });
-  if (routeMid) b.callouts.push({ corner: 'tr', x: routeMid[0], y: routeMid[1], z: routeMid[2], big: `${routes.length} routes`, small: 'Projects sharing files and work', sceneLeft, sceneRight });
-  const pin = pins.find((p) => p.j >= per && p.j < per * 2) || pins[0];
-  if (pin) b.callouts.push({ corner: 'br', x: pin.x, y: 0.012, z: pin.z, big: `${leads.length} pins`, small: 'One for each session you’ve run', sceneLeft, sceneRight });
-  const hand = geo.find((g) => g.beamTop);
-  if (hand) b.callouts.push({ corner: 'bl', x: hand.beamTop[0], y: hand.beamTop[1] - 0.25, z: hand.beamTop[2], big: `${model.stats.needs} waiting`, small: 'Hands raised for you', tint: TINT.AMBER, cls: 'is-amber', sceneLeft, sceneRight });
+  // callouts: who needs you, what is working, what is ready for review, what is quiet
+  const story = model.story || {};
+  const { sceneLeft, sceneRight } = model;
+  const blockAt = (name) => { const g = geo.find((x) => x.blk.name === name); return g ? { x: g.cx, y: g.y, z: g.cz } : null; };
+  const pinAt = (sid) => { const p = pins.find((x) => x.lead.sid === sid); return p ? { x: p.x, y: 0.012, z: p.z } : null; };
+  const more = (n) => (n > 0 ? `<br>and ${n} more` : '');
+  const needsList = story.needs || [];
+  if (needsList.length) {
+    const a = blockAt(needsList[0].project) || { x: -DIE, y: TOP, z: -DIE };
+    const rowsHtml = needsList.slice(0, 3).map((n) => `<a class="co-row" href="#/s/${encodeURIComponent(n.sid)}"><em>${esc(n.project)}</em>${n.age ? `<i>${esc(n.age)}</i>` : '<i></i>'}<span>${esc(cut(n.ask, 90))}</span></a>`).join('');
+    const extra = needsList.length > 3 ? `<span class="co-more">+${needsList.length - 3} more in the list</span>` : '';
+    b.callouts.push({ corner: 'tl', ...a, big: needWords(needsList.length), small: rowsHtml + extra, tint: TINT.AMBER, cls: 'is-amber is-needs', sceneLeft, sceneRight });
+  } else {
+    b.callouts.push({ corner: 'tl', x: -DIE, y: TOP, z: -DIE, big: 'Nothing needs you', small: 'Every agent can carry on without you.', sceneLeft, sceneRight });
+  }
+  // Point each callout at a block in its own state, so a line never lands on an amber block
+  // for a different reason; failing that, at the session's own pin.
+  const own = (list, st) => list.find((x) => stateOf.get(x.project) === st) || list[0];
+  const working = story.working || [];
+  if (working.length) {
+    const w = own(working, 'working');
+    const a = blockAt(w.project) || pinAt(w.sid) || { x: DIE, y: TOP, z: -DIE };
+    b.callouts.push({ corner: 'tr', ...a, big: `${working.length} working`, small: `${esc(w.project)} · ${esc(cut(w.task, 48))}${more(working.length - 1)}`, cls: 'is-teal', sceneLeft, sceneRight });
+  }
+  const review = story.review || [];
+  if (review.length) {
+    const r0 = own(review, 'review');
+    const a = pinAt(r0.sid) || blockAt(r0.project) || { x: PLATE, y: 0, z: PLATE };
+    b.callouts.push({ corner: 'br', ...a, big: `${review.length} to review`, small: `${esc(r0.project)} · ${esc(cut(r0.task, 48))}${more(review.length - 1)}`, sceneLeft, sceneRight });
+  }
+  if (story.quiet) {
+    const idle = geo.find((g) => g.blk.state === 'idle');
+    const a = idle ? { x: idle.cx, y: idle.y, z: idle.cz } : { x: -PLATE, y: 0, z: PLATE };
+    b.callouts.push({ corner: 'bl', ...a, big: `${story.quiet} quiet`, small: story.quiet === 1 ? 'A project with nothing running' : 'Projects with nothing running', cls: 'is-dim', sceneLeft, sceneRight });
+  }
 
   return b.scene({
     name: 'fleet', axis: 'y', radius: 1.6, drift: 0.2,
