@@ -20,7 +20,8 @@
 </head>
 <body data-view="fleet">
   <canvas id="stage" role="img" aria-label="Vesper Core: every agent, live"></canvas>
-  <div id="labels" aria-hidden="true"></div>
+  <div id="labels"></div>
+  <div id="notes" aria-live="polite"></div>
 
   <header class="top">
     <a class="brand" href="#/">Vesper</a>
@@ -31,16 +32,16 @@
     </nav>
     <div class="tools">
       <label class="search"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.4 10.4 3.6 3.6"/></svg>
-        <input id="search" type="search" placeholder="Search projects" autocomplete="off" spellcheck="false" aria-label="Search projects and agents" /><kbd>/</kbd></label>
+        <input id="search" type="search" placeholder="Search projects, sessions" autocomplete="off" spellcheck="false" aria-label="Search projects and agents" /><kbd>/</kbd></label>
       <button id="sound" type="button" aria-pressed="false" aria-label="Sound off"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6h2.6L8.6 3v10L5.1 10H2.5z"/><path class="off" d="m11 6 3.4 4M14.4 6 11 10"/><path class="on" d="M11 5.5a3.6 3.6 0 0 1 0 5M12.6 3.6a6 6 0 0 1 0 8.8"/></svg></button>
       <span class="theme"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M8 2.4a5.6 5.6 0 0 1 0 11.2z" fill="currentColor"/></svg>Obsidian</span>
-      <a class="tasks" href="/tasks">Tasks</a>
     </div>
   </header>
 
   <aside class="rail" aria-label="Projects">
     <h1 id="title">Fleet</h1>
     <p id="subtitle"></p>
+    <p id="explain"></p>
     <ol id="rail"></ol>
   </aside>
 
@@ -55,5 +56,6 @@
   <div id="tip" hidden></div>
   <div id="answer" hidden aria-live="polite"></div>
   <div id="toast" hidden role="status"></div>
+  <div id="card" hidden></div>
 </body>
 </html>
