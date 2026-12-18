@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="metal" x2=".84" y2="1">
+      <stop stop-color="#e0ecf1"/><stop offset=".15" stop-color="#71818c"/>
+      <stop offset=".47" stop-color="#252f3b"/><stop offset=".8" stop-color="#18262e"/>
+      <stop offset="1" stop-color="#a2b3c1"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#f4f1ea"/><stop offset=".13" stop-color="#b7fff6"/>
+      <stop offset=".29" stop-color="#2dd4bf"/><stop offset=".34" stop-color="#149787"/>
+      <stop offset=".41" stop-color="#085657"/><stop offset=".72" stop-color="#0b282f"/>
+      <stop offset="1" stop-color="#05070b"/>
+    </radialGradient>
+    <g id="plate">
+      <path d="M-86 -168 Q-88 -176 -80 -179 A196 196 0 0 1 109 -162 L103 -149 A180 180 0 0 0 -80 -156Z" fill="#b9c9d3"/>
+      <path d="M-86 -168 A189 189 0 0 1 106 -156 L64 -116 A133 133 0 0 0 -78 -108Z" fill="url(#metal)"/>
+      <path d="M-80 -123 A147 147 0 0 1 73 -127 L64 -116 A133 133 0 0 0 -78 -108Z" fill="#0f766e"/>
+      <path d="M-72 -120 A140 140 0 0 1 56 -128" stroke="#58ecda" stroke-width="6" fill="none"/>
+    </g>
+  </defs>
+  <rect width="512" height="512" fill="#05070b"/>
+  <g transform="translate(256 256)">
+    <circle r="195" fill="url(#light)"/>
+    <use xlink:href="#plate"/><use xlink:href="#plate" transform="rotate(72)"/>
+    <use xlink:href="#plate" transform="rotate(144)"/><use xlink:href="#plate" transform="rotate(216)"/>
+    <use xlink:href="#plate" transform="rotate(288)"/>
+  </g>
+</svg>

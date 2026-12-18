@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#05070b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Vesper</title>
+  <link rel="stylesheet" href="/static/lab/shared/lab.css">
+  <link rel="stylesheet" href="./phone.css">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <script type="importmap">{ "imports": { "three": "/static/lab/vendor/three/three.module.js", "three/addons/": "/static/lab/vendor/three/addons/", "gsap": "/static/lab/vendor/gsap/esm/index.js", "gsap/": "/static/lab/vendor/gsap/esm/" } }</script>
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+  <div id="device">
+    <div id="screen">
+      <div id="home" hidden>
+        <main id="feed" aria-label="Agent activity">
+          <header class="identity">
+            <canvas id="core" width="112" height="112" aria-hidden="true"></canvas>
+            <div>
+              <div class="brand">Vesper</div>
+              <div id="status"></div>
+            </div>
+            <div id="voice" aria-hidden="true"></div>
+          </header>
+
+          <div class="summary">
+            <h1 aria-live="polite">
+              <span class="glyph glyph-needs" aria-hidden="true"></span>
+              <span id="answer"></span>
+            </h1>
+            <button type="button" data-jump="working"><span class="glyph glyph-working"></span><span id="working-count"></span></button>
+            <button type="button" data-jump="review"><span class="glyph glyph-review"></span><span id="review-count"></span></button>
+          </div>
+
+          <div id="requests" class="stack"></div>
+          <section id="permissions">
+            <h2>Permissions</h2>
+            <div class="stack"></div>
+          </section>
+          <section id="working">
+            <h2>Working</h2>
+            <div class="rows"></div>
+          </section>
+          <section id="review">
+            <h2>To review</h2>
+            <div class="rows"></div>
+          </section>
+        </main>
+        <footer id="dock">
+          <div id="feedback" role="status"></div>
+          <div id="command"></div>
+          <div id="legend" aria-label="Session states"></div>
+        </footer>
+      </div>
+      <div id="overlay" hidden>
+        <div class="scrim"></div>
+        <section id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">
+          <div class="handle" aria-hidden="true"></div>
+          <button class="close plain-icon" type="button" aria-label="Close details"></button>
+          <div id="details"></div>
+        </section>
+      </div>
+      <div id="error" hidden role="alert">
+        <p>Couldn’t load your agents.</p>
+        <button type="button" class="action">Try again</button>
+      </div>
+    </div>
+  </div>
+  <div class="lab-fps off" aria-hidden="true"></div>
+</body>
+</html>
