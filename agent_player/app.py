@@ -524,6 +524,23 @@ def _osascript(title: str, subtitle: str, text: str) -> None:
         pass
 
 
+_vesper_seen: list[float] = [0.0, 0.0]  # [checked at, running (1/0)]
+
+
+def _vesper_running() -> bool:
+    """Vesper shows its own glass card for every session event; then a second macOS banner is a duplicate."""
+    import subprocess
+
+    now = time.time()
+    if now - _vesper_seen[0] > 15:
+        try:
+            found = subprocess.run(["pgrep", "-f", "Vesper.app/Contents/MacOS/Vesper$"], capture_output=True, timeout=2).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            found = False
+        _vesper_seen[:] = [now, 1.0 if found else 0.0]
+    return _vesper_seen[1] == 1.0
+
+
 def notify_raw(title: str, text: str, url: str, project: str, kind: str = "info", sid: str | None = None, session_title: str = "") -> None:
     key = (sid or url, kind, (text or "")[:80])
     now = time.time()
@@ -531,6 +548,8 @@ def notify_raw(title: str, text: str, url: str, project: str, kind: str = "info"
         return
     _recent_notes[key] = now
     broker.publish(dict(type="attention", kind=kind, title=title, text=text, url=url, project=project, sessionTitle=session_title, sessionId=sid, t=now * 1000))
+    if sid and _vesper_running():
+        return  # one notification: Vesper's card, which opens into the panel when clicked
     if _load("notify.json", {}).get("desktop", True):
         _osascript(f"Agent Player · {title}", f"{project} · {session_title}"[:120] if session_title else project, text or "")
 
@@ -645,6 +664,13 @@ def agent_roster():
 
 @app.get("/")
 def index():
+    """Vesper Core: the live particle view of every agent (web/core)."""
+    return FileResponse(WEB / "core" / "index.html")
+
+
+@app.get("/tasks")
+def tasks():
+    """The plain task list and chat (also what phones get)."""
     return FileResponse(WEB / "vesper" / "index.html")
 
 
