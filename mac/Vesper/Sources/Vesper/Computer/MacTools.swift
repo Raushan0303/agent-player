@@ -557,31 +557,20 @@ final class MacTools {
 
     // MARK: Seeing
 
-    /// The main display without WhatsApp or Telegram windows, as PNG.
-    func screenshot() async throws -> (png: Data, note: String) {
+    /// The display the pointer is on, as JPEG, without WhatsApp, Telegram or Vesper's orb and cards.
+    func screenshot() async throws -> (data: Data, mime: String, note: String) {
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
             throw Failure(description: "Vesper doesn't have Screen Recording permission yet. Use read_window instead.")
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
-            throw Failure(description: "No display.")
+        let location = NSEvent.mouseLocation
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        guard let shot = await ScreenContext.Reader.picture(pointer: CGPoint(x: location.x, y: top - location.y), save: false) else {
+            throw Failure(description: "The screen couldn't be captured.")
         }
-        let hidden = content.applications.filter { Safety.blocked(bundleID: $0.bundleIdentifier) }
-        let filter = SCContentFilter(display: display, excludingApplications: hidden, exceptingWindows: [])
-        let configuration = SCStreamConfiguration()
-        // display.width is in points, so at scale 1 an image pixel is a click point.
-        let scale = min(1.0, 1568.0 / Double(max(display.width, display.height)))
-        configuration.width = Int(Double(display.width) * scale)
-        configuration.height = Int(Double(display.height) * scale)
-        configuration.showsCursor = true
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-            throw Failure(description: "Could not encode the screenshot.")
-        }
-        let note = scale == 1 ? "Image pixels are screen points."
-            : "Divide image coordinates by \(String(format: "%.3f", scale)) to get screen points."
-        return (png, note)
+        let note = "The display spans \(Int(shot.display.minX)),\(Int(shot.display.minY)) to \(Int(shot.display.maxX)),\(Int(shot.display.maxY)) "
+            + "in screen points. Screen point = display origin + picture pixel × " + String(format: "%.3f", shot.pointsPerPixel) + "."
+        return (shot.jpeg, "image/jpeg", note)
     }
 
     /// A screenshot to keep or hand to a session: full resolution, saved in ~/Pictures/Vesper.

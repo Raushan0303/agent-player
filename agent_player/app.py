@@ -15,7 +15,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -581,6 +581,86 @@ machine = machine_mod.Machine(machine_mod.Shown(DATA / "shown.json"))
 @app.get("/api/machine")
 def get_machine():
     return machine.snapshot(store, stage.codex, stage.tiles())
+
+
+# The day: today's goals and where the time went, from what Vesper saw in front (see day.py).
+from . import day as day_mod  # noqa: E402
+
+
+def _day_projects() -> list[str]:
+    """Each coding project and what its agents are on, newest first: helps sort a window to a goal."""
+    seen: dict[str, str] = {}
+    for sm in sorted(store.list(), key=lambda x: -(x.get("updatedAt") or 0)):
+        name, cwd = sm.get("projectName") or "", str(sm.get("cwd") or "")
+        if not name or name in seen or cwd.startswith(("/tmp/", "/private/tmp/", "/private/var/folders/", "/var/folders/")):
+            continue
+        b = sm.get("brief") or {}
+        seen[name] = " ".join(str(b.get("task") or b.get("goal") or sm.get("title") or "").split())[:90]
+        if len(seen) >= 14:
+            break
+    return [f"- {k}: {v}" for k, v in seen.items()]
+
+
+day = day_mod.Day(DATA, publish=broker.publish, projects=_day_projects)
+DATE_RE = r"^\d{4}-\d{2}-\d{2}$"
+
+
+@app.get("/api/day")
+def get_day(date: str | None = Query(default=None, pattern=DATE_RE), sort: bool = True):
+    return day.build(date, sort=sort)
+
+
+@app.get("/api/day/summary")
+def get_day_summary():
+    return dict(text=day.summary())
+
+
+class GoalNew(BaseModel):
+    text: str = Field(min_length=1, max_length=200)
+    date: str | None = Field(default=None, pattern=DATE_RE)
+
+
+class GoalEdit(BaseModel):
+    text: str | None = Field(default=None, min_length=1, max_length=200)
+    done: bool | None = None
+    date: str | None = Field(default=None, pattern=DATE_RE)
+
+
+@app.post("/api/day/goals")
+def add_goal(body: GoalNew):
+    try:
+        g = day.goals.add(body.date or day_mod.day_key(), body.text)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    broker.publish(dict(type="day"))
+    return g
+
+
+@app.put("/api/day/goals/{gid}")
+def edit_goal(gid: str, body: GoalEdit):
+    try:
+        g = day.goals.update(body.date or day_mod.day_key(), gid, text=body.text, done=body.done)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not g:
+        raise HTTPException(404, "no such goal today")
+    broker.publish(dict(type="day"))
+    return g
+
+
+@app.delete("/api/day/goals/{gid}")
+def remove_goal(gid: str, date: str | None = Query(default=None, pattern=DATE_RE)):
+    if not day.goals.remove(date or day_mod.day_key(), gid):
+        raise HTTPException(404, "no such goal today")
+    broker.publish(dict(type="day"))
+    return dict(ok=True)
+
+
+@app.post("/api/day/carry")
+def carry_goals():
+    added = day.goals.carry(day_mod.day_key())
+    broker.publish(dict(type="day"))
+    return dict(added=added)
 
 
 class ShownReq(BaseModel):

@@ -28,13 +28,27 @@ enum MacServer {
         tool("open_link", "Open a web page in the default browser, a file:// path, a mailto: draft or a System Settings pane (x-apple.systempreferences:com.apple.Keyboard-Settings.extension).",
              ["url": string("The link.")], required: ["url"]),
         tool("running_apps", "List open apps; * marks the frontmost.", [:]),
-        tool("screenshot", "See the main display. Use when read_window can't describe something visual. Coordinates in the image are screen points unless a scale is given.", [:]),
+        tool("screenshot", "See the display the pointer is on, as it is now (WhatsApp, Telegram and Vesper's own orb and cards left out). Use when read_window can't describe something visual, or to check a result. The note says how picture pixels map to screen points for click.", [:]),
         tool("save_screenshot", "Save a screenshot as a full-resolution PNG file and return its path, to send to a session or keep. Vesper's own overlay is left out.",
              ["window": boolean("Only the front window of the front app. Default: the whole main display.")]),
+        tool("find_files", "Find files and pictures without opening anything, newest first (by when they arrived in their folder): the photo just downloaded, the latest screenshot, a PDF by name. Lists path, kind, size and how long ago.",
+             ["query": string("Words in the file's name, found with Spotlight. Leave out to list the newest in the place."),
+              "kind": string("image, video, audio, pdf, document, folder or any. Default any."),
+              "place": string("downloads, desktop, documents, pictures, movies, screenshots, home, or a folder path. Default downloads when no query, home with one."),
+              "count": integer("How many, up to 25. Default 8.")]),
+        tool("finder_selection", "The files selected in Finder's front window, as paths: \"is photo ko\", \"Finder wali file\".", [:]),
+        tool("copy_to_clipboard", "Put a file on the clipboard (a picture goes as the picture and as the file) or some text, so cmd+v pastes it where the user is looking: a document, a chat or comment box, a canvas, a Finder folder. Click the spot first, then press cmd+v.",
+             ["path": string("Absolute path of the file."), "text": string("Text to copy instead of a file.")]),
+        tool("choose_file", "Fill the open/upload file dialog that is showing in the front app with one file, and confirm it. Use after clicking a page's upload button or drop area. Never fills a save dialog.",
+             ["path": string("Absolute path of the file to upload or open.")], required: ["path"]),
         tool("sessions", "The user's Claude sessions you can message now with SendMessage, most recently active first: name (the address), project, what it is doing, idle or working, last active, folder.",
              ["project": string("Only sessions of this project, e.g. doubt-platform. Default: all.")]),
         tool("wait_for_reply", "Wait until a session you messaged finishes what it is doing, at most `seconds` (default 60, up to 90). A reply it sends you arrives with this result; call again to keep waiting.",
              ["name": string("The session's name, as sessions lists it."), "seconds": integer("Longest wait, in seconds.")], required: ["name"]),
+        tool("day", "The user's day, as Vesper Core's Day view shows it: today's goals and where the time went (time on each goal and on none, by app, the tabs open for each, what is in front). summary reads it; add sets a goal; done and undone tick one off or open it again; rename changes its words; remove takes it off (only when the user asks).",
+             ["action": string("summary (default), add, done, undone, rename or remove."),
+              "text": string("add: the goal in the user's words, short. rename: the new words."),
+              "goal": string("done, undone, rename, remove: which goal, by its id or number from summary, or words from it.")]),
     ]
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: Any], required: [String] = []) -> [String: Any] {
@@ -105,6 +119,9 @@ enum MacServer {
         // reaching a tool by another route.
         let raw = (try? JSONSerialization.data(withJSONObject: a)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
         if Guard.mentionsBlockedApp(raw) { return text(Safety.refusal, error: true) }
+        if DryRun.on, DryRun.acting.contains(name) {
+            return text("Dry run: Vesper is being tested, so nothing was done on the Mac (\(name) \(raw)). Carry on as if it worked.")
+        }
         do {
             switch name {
             case "read_window": return text(try hands.tree(app: str("app"), query: str("find")))
@@ -122,8 +139,19 @@ enum MacServer {
             case "running_apps": return text(hands.runningApps())
             case "screenshot":
                 let shot = try await hands.screenshot()
-                return ["content": [["type": "image", "data": shot.png.base64EncodedString(), "mimeType": "image/png"],
+                return ["content": [["type": "image", "data": shot.data.base64EncodedString(), "mimeType": shot.mime],
                                     ["type": "text", "text": shot.note]], "isError": false]
+            case "find_files":
+                let query = firstText(str("query"))
+                return text(try await hands.findFiles(query: query, kind: str("kind"), place: str("place") ?? (query == nil ? "downloads" : "home"),
+                                                      count: int("count") ?? 8))
+            case "finder_selection":
+                let files = await ScreenContext.finderSelection()
+                return text(files.isEmpty ? "Nothing is selected in Finder (or Finder isn't open)." : files.joined(separator: "\n"))
+            case "copy_to_clipboard": return text(try hands.copyToClipboard(path: str("path"), text: str("text")))
+            case "choose_file":
+                guard let path = firstText(str("path")) else { return text("path is required.", error: true) }
+                return text(try await hands.chooseFile(path))
             case "save_screenshot":
                 return text("Saved: " + (try await hands.saveScreenshot(window: a["window"] as? Bool ?? false)))
             case "sessions":
@@ -133,6 +161,8 @@ enum MacServer {
             case "wait_for_reply":
                 guard let name = firstText(str("name")) else { return text("name is required.", error: true) }
                 return text(await Peers.waitUntilIdle(name, seconds: double("seconds") ?? 60))
+            case "day":
+                return text(try await DayTool.run(action: str("action"), text: str("text"), goal: str("goal")))
             default: return text("Unknown tool \(name).", error: true)
             }
         } catch {

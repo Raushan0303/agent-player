@@ -44,6 +44,19 @@ final class Dashboard: NSObject, WKNavigationDelegate {
         return try? await web.evaluateJavaScript("location.hash") as? String
     }
 
+    /// The view the page is on and what the pointer is over, so "yahan" said while looking at Vesper
+    /// Core means its block or panel. Nil when the window isn't on screen.
+    func describe() async -> String? {
+        guard isOpen, loaded, let web, window?.isOnActiveSpace == true else { return nil }
+        let script = "JSON.stringify(window.vesperHere ? window.vesperHere() : {hash: location.hash})"
+        guard let json = try? await web.evaluateJavaScript(script) as? String,
+              let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else { return nil }
+        var text = firstText(object["view"] as? String) ?? "page \(object["hash"] as? String ?? "#/")"
+        if let hover = firstText(object["hover"] as? String) { text += "; the pointer is on \(hover)" }
+        if NSApp.keyWindow === window { text += " (the window in front)" }
+        return text
+    }
+
     func live(_ update: Live) {
         guard isOpen, loaded, let web,
               let data = try? JSONEncoder().encode(update), let json = String(data: data, encoding: .utf8) else { return }

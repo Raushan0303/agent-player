@@ -243,6 +243,7 @@ function setView(view, focus, sid) {
   tabs();
   if (changed) { closeHandoff(); closePop(); }
   hud();
+  dayHud();
   paintWork();
 }
 
@@ -1518,6 +1519,7 @@ function hoView() {
   if (!h) return null;
   if (h.startsWith('w:')) return workHo(h);
   if (h.startsWith('a:')) return appHo(h);
+  if (h.startsWith('d:')) return dayHo(h);
   if (h.startsWith('s:')) {
     const [, prov, ...rest] = h.split(':'), project = rest.join(':'), B = state.mBlocks?.get(project);
     if (!B) return null;
@@ -1559,7 +1561,7 @@ function closeHandoff() {
 /** After new data: redraw the open panel only if what it shows changed; close it if it is gone. */
 function paintHandoff(force) {
   if (!state.handoff) return;
-  const v = state.view === 'machine' || state.view === 'agent' || state.view === 'app' ? hoView() : null;
+  const v = state.view === 'machine' || state.view === 'agent' || state.view === 'app' || state.view === 'day' ? hoView() : null;
   if (!v) { closeHandoff(); return; }
   const el = $('#handoff');
   if (force || el.dataset.sig !== v.sig) { const top = el.scrollTop; el.innerHTML = v.html(); el.dataset.sig = v.sig; el.scrollTop = top; }
@@ -1713,7 +1715,8 @@ document.addEventListener('click', (e) => { if (!$('#pop').hidden && !e.target.c
 $('#labels').addEventListener('click', (e) => {
   const t = e.target.closest('button');
   if (!t) return;
-  if (t.dataset.msay != null && t.dataset.sid) queueSend(t.dataset.sid, t.dataset.msay);
+  if (t.dataset.dlane) showHandoff('d:' + t.dataset.dlane);
+  else if (t.dataset.msay != null && t.dataset.sid) queueSend(t.dataset.sid, t.dataset.msay);
   else if (t.dataset.mcancel) {
     const sid = t.dataset.mcancel, job = state.pending.get(sid);
     if (job) { clearTimeout(job.timer); state.pending.delete(sid); toast('Cancelled. Nothing was sent.'); paintAsk(sid); }
@@ -1916,6 +1919,7 @@ function route(mode) {
   if ((m = h.match(/^#\/p\/(.+)$/))) return wheelView(decodeURIComponent(m[1]), mode);
   if (h === '#/p') return wheelView(null, mode);
   if (h === '#/t') return treeView(null, mode);
+  if (h === '#/day') return dayView(mode);
   if (h === '#/needs') {
     const s = story().needs[0];
     if (s) { location.replace(`#/s/${encodeURIComponent(s.sid)}/reply`); return; }
@@ -1924,6 +1928,269 @@ function route(mode) {
   if (h === '#/fleet') return fleetView(mode);
   return machineView(mode);
 }
+
+// ---- day: today's goals, and where the time went ------------------------------------------------
+// Vesper (the Mac app) notes what is in front every 15 s while you are at the Mac and which tabs are
+// open; Agent Player sorts each place under one of the day's goals (day.py). The board: one lane per
+// goal, time left to right, light up to now on the lane you are on, past now the tabs open for each.
+
+const HOUR = 3600e3;
+const CHECK = '<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.9 2.8 6.1-6.4"/></svg>';
+const LANE_NAME = { elsewhere: 'Not on a goal', other: 'Tools and other', unsorted: 'Not sorted yet' };
+const LANE_WORD = {
+  elsewhere: 'Time and tabs that serve none of today’s goals.',
+  other: 'Tools and system windows that serve no goal in particular, private windows, and titles too vague to judge.',
+  unsorted: 'Vesper hasn’t sorted these under a goal yet.',
+};
+/** A length of time in words: "45 min", "1 h 20 min". */
+function dur(secs) {
+  const s = Math.round(secs || 0);
+  if (s < 60) return s > 0 ? 'under a minute' : '0 min';
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`;
+}
+/** The same, short, for a column of numbers: "45m", "1h 05m". */
+function durShort(secs) {
+  const s = Math.round(secs || 0), h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`;
+}
+const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+const floorHour = (t) => { const d = new Date(t); d.setMinutes(0, 0, 0); return d.getTime(); };
+const ceilHour = (t) => { const f = floorHour(t); return f === t ? t : f + HOUR; };
+
+async function loadDay() {
+  try {
+    state.day = await api('/api/day');
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/** The board's model: the time it covers, its hours, and its lanes: one per goal, then the time on
+ *  none of them, in tools, and not sorted yet. With no goals yet, the apps used most. */
+function dayModel() {
+  const D = state.day;
+  if (!D) return { lanes: [], t0: Date.now() - 6 * HOUR, t1: Date.now() + 2 * HOUR, now: Date.now(), hours: [] };
+  const now = D.today ? D.now : D.start + 24 * HOUR;
+  const first = D.tracking?.since || now;
+  // From the hour you sat down to two hours past now (six at least): the day so far fills the board,
+  // and the room after now holds the open tabs.
+  const t0 = Math.max(D.start, floorHour(Math.min(first, now - HOUR)));
+  const t1 = Math.min(D.start + 24 * HOUR, ceilHour(Math.max(now + 2 * HOUR, t0 + 6 * HOUR)));
+  const every = (t1 - t0) / HOUR > 14 ? 3 : (t1 - t0) / HOUR > 8 ? 2 : 1;
+  const hours = [];
+  for (let t = ceilHour(t0); t <= t1; t += HOUR) {
+    const h = new Date(t).getHours();
+    hours.push({ t, label: h % every === 0 ? `${String(h).padStart(2, '0')}:00` : '' });
+  }
+  const cur = D.current;
+  const spansOf = (key, list = D.spans) => (list || []).filter((s) => s[2] === key).map((s) => [s[0], s[1]]);
+  const lanes = [];
+  if (D.goals.length) {
+    for (const g of D.goals) {
+      lanes.push({ id: g.id, kind: 'goal', look: g.done ? 'done' : g.secs > 0 ? 'goal' : 'idle', title: g.text, secs: g.secs,
+        spans: spansOf(g.id), tabs: g.tabs, now: cur?.lane === g.id, g });
+    }
+    for (const k of ['elsewhere', 'other', 'unsorted']) {
+      const x = D[k];
+      if (k !== 'elsewhere' && !x.secs && !x.tabs.length) continue;
+      lanes.push({ id: k, kind: k, look: k, title: LANE_NAME[k], secs: x.secs, spans: spansOf(k), tabs: x.tabs, now: cur?.lane === k, x });
+    }
+  } else {
+    for (const a of (D.apps || []).slice(0, 5)) {
+      const key = a.bundle || a.app;
+      lanes.push({ id: 'app:' + key, kind: 'app', look: 'app', title: a.app, secs: a.secs, spans: spansOf(key, D.appSpans),
+        tabs: (D.other?.tabs || []).filter((t) => t.browser === a.app), now: cur && (cur.bundle || cur.app) === key, a });
+    }
+  }
+  for (const L of lanes) {
+    const time = L.secs >= 60 ? dur(L.secs) : L.kind === 'goal' ? (L.look === 'done' ? 'done' : 'not started') : L.secs ? 'under a minute' : '';
+    const mark = L.look === 'done' ? `<i class="d-ck">${CHECK}</i>` : L.now ? '<i class="d-nw"></i>' : '';
+    L.html = `<button type="button" class="d-name" data-dlane="${esc(L.id)}" title="${esc(L.title)}"><b>${mark}${esc(cut(L.title, 38))}</b></button>`;
+    L.timeHtml = time ? esc(time.replace(/ min$/, 'm').replace(/ h /, 'h ').replace(/ h$/, 'h')) : '';
+  }
+  state.dLanes = new Map(lanes.map((L) => [L.id, L]));
+  return { lanes, t0, t1, now, hours, nowHtml: D.today ? `<b>Now</b> ${hhmm(now)}` : '' };
+}
+
+/** As big as the window allows, with room for the corners round it. The camera turns the board 0.3
+ *  rad and looks down 0.66 rad; its unit is the engine's. */
+const DAY_NAMES = 250;
+/** The board's size and place: as big as fits between the corners (the date and Goals above, the
+ *  gauges and the apps below) with its names to the left of it. Worked out with the engine's own
+ *  projection, perspective included, so the board's corners land where they are meant to. */
+function dayFit(lanes) {
+  const unit = unitPx(), { X0, X1, Z0, Z1 } = S.dayBoard(S.dayLanes(lanes).deep);
+  const cy = Math.cos(S.DAY_YAW), sy = Math.sin(S.DAY_YAW), ct = Math.cos(S.DAY_TILT), st = Math.sin(S.DAY_TILT), dist = 9;
+  const pts = [[X0, Z0], [X1, Z0], [X1, Z1], [X0, Z1]].map(([x, z]) => {
+    const x1 = x * cy - z * sy, z1 = x * sy + z * cy, f = dist / (dist + z1 * ct);
+    return [x1 * f, z1 * st * f];
+  });
+  const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  // Room: under the date, over the gauges; the hours hang 26 px under the front edge.
+  const left = 40 + DAY_NAMES, right = innerWidth - 140, top = 140, bottom = innerHeight - 218;
+  const k = clamp(Math.min((right - left) / ((maxX - minX) * unit), (bottom - top - 26) / ((maxY - minY) * unit)), 0.45, 1.5);
+  const ox = (left + right) / 2 - ((minX + maxX) / 2) * k * unit;
+  const oy = (top + bottom - 26) / 2 + ((minY + maxY) / 2) * k * unit;
+  return { k, shift: ox / innerWidth, lift: oy / innerHeight - 0.5 };
+}
+
+function dayView(mode) {
+  setView('day', null, null);
+  panel(null);
+  showNotes([], mode);
+  if (!state.day) loadDay().then((ok) => { if (ok && state.view === 'day') { state.signature = signature(); drawDay('morph'); } });
+  drawDay(mode);
+}
+function drawDay(mode) {
+  const M = dayModel();
+  show(S.day({ cap: COUNT, ...M, ...dayFit(M.lanes) }), mode);
+  dayHud();
+  sound.morph(mode);
+}
+
+function dayHud() {
+  const el = $('#dhud'), D = state.day;
+  el.hidden = state.view !== 'day';
+  if (el.hidden) return;
+  paintHandoff();
+  if (!D) { $('#dState').textContent = 'Reading the day…'; return; }
+  $('#dDate').textContent = D.today ? 'Today' : new Date(D.start + 12 * HOUR).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+  const done = D.goals.filter((g) => g.done).length;
+  const watch = !D.tracking.on ? 'Vesper isn’t watching right now' : D.tracking.away ? 'Away from the Mac' : 'Vesper is watching';
+  $('#dState').innerHTML = `<span>${esc(new Date(D.start + 12 * HOUR).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }))}</span>`
+    + `<i class="hud-sep"></i><span>${D.goals.length ? `${done} of ${plural(D.goals.length, 'goal')} done` : 'No goals yet'}</span>`
+    + `<i class="hud-sep"></i><span class="d-watch${D.tracking.on && !D.tracking.away ? ' is-on' : ''}"><i></i>${esc(watch)}</span>`
+    + (D.sorting ? '<i class="hud-sep"></i><span class="d-sorting">Sorting…</span>' : '');
+  const onGoals = D.goals.reduce((t, g) => t + g.secs, 0), judged = onGoals + D.elsewhere.secs;
+  gauge('#gGoals', judged ? onGoals / judged : 0, D.goals.length && judged ? `${Math.round((100 * onGoals) / judged)}%` : '–');
+  const h = D.active / 3600;
+  gauge('#gDesk', h / 10, h >= 1 ? `${h.toFixed(1)}<small>h</small>` : `${Math.round(D.active / 60)}<small>min</small>`);
+  const top = (D.apps || []).filter((a) => a.secs >= 60).slice(0, 5), most = top[0]?.secs || 1;
+  $('#dApps').innerHTML = top.map((a) => `<li title="${esc(a.app)}${a.sites.length ? ': ' + esc(a.sites.map((s) => `${s.site} ${durShort(s.secs)}`).join(', ')) : ''}">`
+    + `<span>${esc(cut(a.app, 18))}</span><i style="width:${Math.max(4, Math.round(72 * a.secs / most))}px"></i><b>${durShort(a.secs)}</b></li>`).join('');
+  $('#dLine').innerHTML = dayLine(D);
+}
+
+/** Vesper's one line about the day: where you are now, and the time on goals against the rest. */
+function dayLine(D) {
+  const c = D.current, L = c && state.dLanes?.get(c.lane);
+  let text;
+  if (!D.tracking.on) text = D.active ? 'Vesper isn’t watching now; this is the day so far.' : D.goals.length ? 'Vesper records the day while it runs.' : 'Add today’s goals. Vesper records the day while it runs.';
+  else if (D.tracking.away) text = 'Away from the Mac.';
+  else if (!D.goals.length) text = c ? `Now in ${c.app}. Add today’s goals to see which work counts.` : 'Add today’s goals to see which work counts.';
+  else if (L?.kind === 'goal') text = `Now on “${cut(L.title, 40)}”.`;
+  else if (c?.lane === 'elsewhere') text = `Now on none of the goals: ${cut(c.site || c.app, 30)}.`;
+  else text = c ? `Now in ${cut(c.site || c.app, 30)}.` : '';
+  const onGoals = D.goals.reduce((t, g) => t + g.secs, 0);
+  const sub = D.goals.length ? `${durShort(onGoals)} on goals · ${durShort(D.elsewhere.secs)} elsewhere` : `${durShort(D.active)} at the Mac`;
+  return `${WAVE}<span>${esc(text)}</span>${sub ? `<i class="hud-sep"></i><span class="mono">${esc(sub)}</span>` : ''}`;
+}
+
+// The goals: a popover to add them, mark them done or take them off; the same in a lane's panel.
+function goalsPop() {
+  const D = state.day;
+  const rows = (D?.goals || []).map((g) => `<li class="${g.done ? 'is-done' : ''}"><button type="button" class="d-tick" data-dg-done="${esc(g.id)}" data-on="${g.done ? '0' : '1'}" aria-label="${g.done ? 'Not done' : 'Done'}">${g.done ? CHECK : ''}</button>`
+    + `<span>${esc(g.text)}<small>${g.secs >= 60 ? esc(dur(g.secs)) + ' today' : g.done ? 'done' : 'not started'}${g.tabs.length ? ` · ${plural(g.tabs.length, 'open tab')}` : ''}</small></span>`
+    + `<button type="button" data-dg-remove="${esc(g.id)}" aria-label="Remove">×</button></li>`).join('');
+  const full = (D?.goals || []).length >= 8;
+  pop(`<h3>Today’s goals</h3><p>What do you want to get done today? Vesper sorts your time and your open tabs under each one.</p>`
+    + `<form class="d-form" data-dg-form><input id="dgText" type="text" maxlength="140" placeholder="${full ? 'Eight goals is the most for a day' : 'Ship the Play Store release'}" autocomplete="off"${full ? ' disabled' : ''} />`
+    + `<button type="submit" class="is-first"${full ? ' disabled' : ''}>Add</button></form>`
+    + (rows ? `<ol class="d-goals">${rows}</ol>` : `<div class="pop-acts"><button type="button" data-dg-carry>Carry over yesterday’s unfinished goals</button></div>`), $('#dAdd'));
+  $('#pop').dataset.kind = 'goals';
+  setTimeout(() => $('#dgText')?.focus(), 30);
+}
+async function goalChange(fn, done) {
+  try {
+    await fn();
+  } catch {
+    toast('I couldn’t change that.');
+    return;
+  }
+  await loadDay();
+  state.signature = signature();
+  drawDay('quiet');
+  if ($('#pop').dataset.kind === 'goals') goalsPop();
+  if (done) toast(done);
+}
+const goalApi = {
+  add: (text) => post('/api/day/goals', { text }),
+  done: (id, on) => api(`/api/day/goals/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ done: on }) }),
+  rename: (id, text) => api(`/api/day/goals/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ text }) }),
+  remove: (id) => api(`/api/day/goals/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  carry: () => post('/api/day/carry', {}),
+};
+$('#dAdd').addEventListener('click', (e) => { e.stopPropagation(); $('#pop').dataset.for === 'dAdd' ? closePop() : goalsPop(); });
+$('#pop').addEventListener('submit', (e) => {
+  if (!e.target.matches('[data-dg-form]')) return;
+  e.preventDefault();
+  const text = $('#dgText')?.value.trim();
+  if (text) goalChange(() => goalApi.add(text));
+});
+$('#pop').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.dgDone) goalChange(() => goalApi.done(b.dataset.dgDone, b.dataset.on === '1'), b.dataset.on === '1' ? 'Done. Nice.' : '');
+  else if (b.dataset.dgRemove) goalChange(() => goalApi.remove(b.dataset.dgRemove), 'Goal removed.');
+  else if (b.hasAttribute('data-dg-carry')) goalChange(() => goalApi.carry(), '');
+});
+
+/** A lane's panel: what the time went to, its open tabs, and (for a goal) done, rename, remove. */
+function dayHo(h) {
+  const L = state.dLanes?.get(h.slice(2));
+  const D = state.day;
+  if (!L || !D) return null;
+  const src = L.g || L.x || null;
+  const places = L.kind === 'app' ? (L.a.sites || []).map((s) => ({ app: L.a.app, site: s.site, title: '', secs: s.secs })) : src?.places || [];
+  const count = L.kind === 'app' ? places.length : src?.count || places.length;
+  const tone = L.now ? 'working' : L.look === 'done' ? 'review' : 'idle';
+  const state0 = L.kind === 'goal'
+    ? (L.look === 'done' ? `Done${L.g.doneAt ? ' at ' + hhmm(L.g.doneAt) : ''} · ${dur(L.secs)} on it today` : L.now ? `On it now · ${dur(L.secs)} today` : L.secs ? `${dur(L.secs)} today · last at ${hhmm(L.g.last)}` : 'Not started today')
+    : `${L.now ? 'Here now · ' : ''}${dur(L.secs)} today`;
+  const placeRow = (p) => `<li><span><em>${esc(p.app)}${p.site ? ' · ' + esc(p.site) : ''}</em>${p.title ? esc(cut(p.title, 80)) : p.hidden ? '<i>private, not recorded</i>' : ''}</span><b>${esc(durShort(p.secs))}</b></li>`;
+  const tabRow = (t) => `<li class="${t.active ? 'is-front' : ''}"><span><em>${esc(t.site || t.browser)}</em>${esc(cut(t.title || t.url, 80))}</span></li>`;
+  const acts = L.kind === 'goal' ? `<div class="d-acts"><button type="button" class="is-first" data-dh-done="${L.look === 'done' ? '0' : '1'}">${L.look === 'done' ? 'Not done yet' : 'Mark done'}</button>`
+    + '<button type="button" data-dh-rename>Rename</button><button type="button" data-dh-remove>Remove</button></div>' : '';
+  const html = () => hoHead(L.kind === 'goal' ? 'Goal' : L.kind === 'app' ? 'App' : 'Today', L.title)
+    + hoLine(tone, state0) + (LANE_WORD[L.kind] ? `<p class="d-note">${esc(LANE_WORD[L.kind])}</p>` : '') + acts
+    + `<div class="d-list"><h4>Where the time went${count > places.length ? ` · top ${places.length} of ${count}` : ''}</h4>`
+    + (places.length ? `<ol>${places.map(placeRow).join('')}</ol>` : '<p class="none">Nothing yet today.</p>') + '</div>'
+    + `<div class="d-list"><h4>${L.kind === 'goal' ? 'Tabs open for it' : 'Open tabs'}${L.tabs.length ? ' · ' + L.tabs.length : ''}</h4>`
+    + (L.tabs.length ? `<ol class="d-tabs">${L.tabs.slice(0, 40).map(tabRow).join('')}</ol>` : '<p class="none">None open now.</p>') + '</div>';
+  return { html, sig: `${h}|${L.look}|${L.now}|${Math.round(L.secs / 60)}|${L.tabs.length}|${places.length}|${L.title}` };
+}
+$('#handoff').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  const L = state.handoff?.startsWith('d:') ? state.dLanes?.get(state.handoff.slice(2)) : null;
+  if (!b || !L || L.kind !== 'goal') return;
+  if (b.dataset.dhDone) goalChange(() => goalApi.done(L.id, b.dataset.dhDone === '1'), b.dataset.dhDone === '1' ? 'Done. Nice.' : '');
+  else if (b.hasAttribute('data-dh-remove')) { closeHandoff(); goalChange(() => goalApi.remove(L.id), 'Goal removed.'); }
+  else if (b.hasAttribute('data-dh-rename')) {
+    const head = $('#handoff .ho-node b');
+    if (!head) return;
+    head.innerHTML = `<form data-dh-form><input type="text" maxlength="140" value="${esc(L.title)}" aria-label="Goal" /></form>`;
+    const input = head.querySelector('input');
+    input.focus();
+    input.select();
+  }
+});
+$('#handoff').addEventListener('submit', (e) => {
+  if (!e.target.matches('[data-dh-form]')) return;
+  e.preventDefault();
+  const L = state.dLanes?.get(state.handoff?.slice(2) || ''), text = e.target.querySelector('input')?.value.trim();
+  if (L && text && text !== L.title) goalChange(() => goalApi.rename(L.id, text), 'Renamed.');
+  else paintHandoff(true);
+});
+// The board stays current on its own: what's in front moves every few seconds.
+setInterval(async () => {
+  if (state.view !== 'day' || document.hidden || refreshing || !state.booted) return;
+  if (!(await loadDay())) return;
+  const sig = signature();
+  if (sig !== state.signature) { state.signature = sig; route('quiet'); } else dayHud();
+}, 15000);
 
 // ---- rail, tabs, panel, notes ----------------------------------------------------------------
 function railWords(p) {
@@ -1959,8 +2226,8 @@ function tabs() {
   $('#tab-machine').href = '#/';
   $('#tab-work').href = pick ? '#/s/' + encodeURIComponent(pick) : '#/';
   $('#tab-app').href = pick ? '#/app/' + encodeURIComponent(pick) : '#/t';
-  const cur = state.view === 'machine' || state.view === 'fleet' ? 'machine' : state.view === 'agent' ? 'work' : 'app';
-  for (const v of ['machine', 'work', 'app']) {
+  const cur = state.view === 'machine' || state.view === 'fleet' ? 'machine' : state.view === 'agent' ? 'work' : state.view === 'day' ? 'day' : 'app';
+  for (const v of ['machine', 'work', 'app', 'day']) {
     const el = $('#tab-' + v), on = cur === v;
     el.classList.toggle('is-on', on);
     if (on) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
@@ -2238,6 +2505,22 @@ function tipFor(h) {
     }
     case 'file': return `<b>${esc(h.item.path || h.item.name || 'A file')}</b><small>${esc(fileWords(h.item))}</small>`;
     case 'core': return 'Vesper: every agent reports here';
+    case 'dlane': case 'dspan': case 'dtab': {
+      const L = state.dLanes?.get(h.lane);
+      if (!L) return '';
+      if (h.kind === 'dtab') {
+        const t = L.tabs[h.i];
+        return t ? `<b>${esc(cut(t.title || t.url, 70))}</b><small>${esc(t.site || t.browser)} · open in ${esc(t.browser)}${t.active ? ', the front tab of its window' : ''}</small><small>${L.kind === 'goal' ? `For “${esc(cut(L.title, 50))}”` : esc(L.title)}</small>` : '';
+      }
+      const what = L.kind === 'goal' ? (L.look === 'done' ? 'done' : L.now ? 'on it now' : L.secs ? 'goal' : 'not started') : L.now ? 'here now' : '';
+      const span = h.kind === 'dspan' ? `<small>${hhmm(h.from)}–${hhmm(h.to)} · ${esc(dur((h.to - h.from) / 1000))}</small>` : '';
+      return `<b>${esc(cut(L.title, 70))}</b>${what ? ` <em class="${L.now ? 'is-working' : L.look === 'done' ? 'is-review' : ''}">${esc(what)}</em>` : ''}${span}`
+        + `<small>${esc(dur(L.secs))} today${L.tabs.length ? ` · ${plural(L.tabs.length, 'open tab')}` : ''}</small><small>Click for where the time went</small>`;
+    }
+    case 'dnow': {
+      const c = state.day?.current;
+      return `<b>Now ${hhmm(Date.now())}</b>${c ? `<small>${esc(c.app)}${c.site ? ' · ' + esc(c.site) : ''}${c.title ? ' · ' + esc(cut(c.title, 60)) : ''}</small>` : ''}`;
+    }
     case 'wcore': {
       const s = state.agent?.s;
       return s ? `<b>${esc(cut(s.label, 70))}</b> <em class="is-${s.state}">${WORD[s.state]}</em><small>The tiles on top are its last 16 tool calls: lit worked, rose failed, the newest in front. Click for the session.</small>` : '';
@@ -2318,6 +2601,8 @@ eng.onPick = (h, e) => {
   else if (h.kind === 'agroup') showHandoff('a:group:' + h.group);
   else if (h.kind === 'astore') showHandoff('a:store:' + h.store);
   else if (h.kind === 'astep') showHandoff('a:step:' + h.step);
+  else if (h.kind === 'dlane' || h.kind === 'dspan' || h.kind === 'dtab') showHandoff('d:' + h.lane);
+  else if (h.kind === 'dnow' && state.day?.current?.lane) showHandoff('d:' + state.day.current.lane);
   else if (h.kind === 'stream') openStream(h.prov, h.project);
   else if (h.kind === 'block' && h.sid) go('#/s/' + encodeURIComponent(h.sid));
   else if (h.kind === 'agent' && h.sid) go('#/s/' + encodeURIComponent(h.sid));
@@ -2472,6 +2757,13 @@ function signature() {
     return 'm' + ss + rows.join('|') + q + ls + innerWidth + 'x' + innerHeight;
   }
   if (state.view === 'wheel') return 'w' + state.focus + ss + innerWidth;
+  if (state.view === 'day') {
+    // Redraw the board when a lane gains a minute, a tab opens or closes, or now moves on 2 minutes.
+    const D = state.day, min = (v) => Math.round((v || 0) / 60);
+    return 'd' + JSON.stringify([D?.date, (D?.goals || []).map((g) => [g.id, g.text, g.done, min(g.secs), g.tabs.length]),
+      ['elsewhere', 'other', 'unsorted'].map((k) => [min(D?.[k]?.secs), D?.[k]?.tabs?.length]), (D?.apps || []).slice(0, 5).map((a) => [a.app, min(a.secs)]),
+      (D?.spans || []).length, D?.current?.lane, D?.current?.bundle, Math.round((D?.now || 0) / 120000), D?.tracking?.on, D?.tracking?.away]) + innerWidth + 'x' + innerHeight;
+  }
   if (state.view === 'agent') {
     const s = state.all.get(state.sid), A = agentData.get(state.sid);
     return 'a' + [state.sid, s?.state, s?.label, s?.ask, s?.doing, A?.steps, A?.data?.stepList?.length, A?.data?.updatedAt, innerWidth, innerHeight].join('|');
@@ -2509,7 +2801,7 @@ async function refresh() {
   if (refreshing) return scheduleRefresh(800);
   refreshing = true;
   try {
-    await Promise.all([loadLive(), state.view === 'machine' || state.view === 'agent' ? loadMachine() : null]);
+    await Promise.all([loadLive(), state.view === 'machine' || state.view === 'agent' ? loadMachine() : null, state.view === 'day' ? loadDay() : null]);
     buildModel();
     handRaises();
     if (state.view === 'agent' && state.all.has(state.sid)) await loadAgent(state.all.get(state.sid));
@@ -2523,6 +2815,7 @@ async function refresh() {
       refreshPanel();
       if (state.view === 'machine') { machineModel(); hud(); }
       else if (state.view === 'agent') { machineModel(); paintWork(); }
+      else if (state.view === 'day') dayHud();
     }
   } finally { refreshing = false; }
 }
@@ -2544,6 +2837,7 @@ function connect() {
       for (const item of msg.items || []) if (!isTest(item)) state.sessions.set(item.id, item);
       scheduleRefresh(msg.full ? 200 : 1500);
     } else if (['attention', 'verdict', 'mission', 'run', 'hook', 'shown'].includes(msg.type)) scheduleRefresh(600);
+    else if (msg.type === 'day' && state.view === 'day') scheduleRefresh(300);
   };
 }
 
@@ -2560,10 +2854,25 @@ function vesperLive(u) {
     return true;
   } catch { return false; }
 }
+/** For Vesper: which view this is and what the pointer is on, in plain words. */
+function vesperHere() {
+  try {
+    const s = state.sid && state.all.get(state.sid), D = state.day;
+    const view = {
+      machine: `Vesper Core's Machine view: one block per project window with its agents${state.md ? ` (${plural(state.md.blocks.length, 'block')})` : ''}`,
+      agent: s ? `Vesper Core's Work view of the session “${cut(s.label, 60)}” in ${s.project}` : 'Vesper Core’s Work view',
+      app: s ? `Vesper Core's App view: the system design of ${s.project}` : 'Vesper Core’s App view',
+      day: `Vesper Core's Day view: today's goals and where the time went${D ? ` (${plural(D.goals.length, 'goal')}${D.goals.length ? ': ' + D.goals.map((g) => `“${cut(g.text, 40)}”${g.done ? ' done' : ''}`).join(', ') : ''})` : ''}`,
+    }[state.view] || `Vesper Core (${location.hash || '#/'})`;
+    const hover = tip.hidden ? '' : tip.textContent.replace(/\s+/g, ' ').trim().slice(0, 220);
+    const open = state.handoff ? $('#handoff .ho-node b')?.textContent?.trim() : '';
+    return { view: view + (open ? `; its side panel shows “${cut(open, 60)}”` : ''), hover, hash: location.hash };
+  } catch { return { hash: location.hash }; }
+}
 function vesperGo(target) {
   try {
     const r = String(target ?? '');
-    if (!/^#\/(s\/[\w-]+(\/reply)?|p(\/[^\s#]+)?|t|ask|agents(\?\w+)?|needs)?$/.test(r)) return false;
+    if (!/^#\/(s\/[\w-]+(\/reply)?|p(\/[^\s#]+)?|t|day|ask|agents(\?\w+)?|needs)?$/.test(r)) return false;
     go(r || '#/');
     return true;
   } catch { return false; }
@@ -2586,6 +2895,8 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === '1') go($('#tab-machine').getAttribute('href'));
   else if (e.key === '2') go($('#tab-work').getAttribute('href'));
   else if (e.key === '3') go($('#tab-app').getAttribute('href'));
+  else if (e.key === '4' || e.key === 'd') go('#/day');
+  else if (e.key === 'g' && state.view === 'day') { e.preventDefault(); goalsPop(); }
   else if (e.key === 'r') replay();
   else if (e.key === 'f') {
     document.body.dataset.fps = document.body.dataset.fps === '1' ? '' : '1';
@@ -2642,6 +2953,7 @@ async function boot() {
   connect();
   window.vesperLive = vesperLive;
   window.vesperGo = vesperGo;
+  window.vesperHere = vesperHere;
   // Opens a hand-off's panel: by id, or the most recent one (for Vesper, and for checks).
   window.vesperHandoff = (lid) => { const id = lid || [...(state.mLinks?.keys() || [])][0]; if (id) openHandoff(id); return id || null; };
   for (const [kind, arg] of window.__vesperQueue || []) (kind === 'live' ? vesperLive : vesperGo)(arg);

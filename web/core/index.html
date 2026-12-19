@@ -31,6 +31,8 @@
       <a id="tab-work" href="#/t"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><circle cx="8" cy="8" r="2.2"/></svg>Work</a>
       <i class="sep" aria-hidden="true">›</i>
       <a id="tab-app" href="#/t"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.6"/><path d="M8 4.6V8M8 8 3.5 12.2M8 8l4.5 4.2M8 8v4.6"/><circle cx="3.2" cy="13" r="1"/><circle cx="12.8" cy="13" r="1"/><circle cx="8" cy="13.6" r="1"/></svg>App</a>
+      <i class="div" aria-hidden="true"></i>
+      <a id="tab-day" href="#/day"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3.2"/><circle cx="8" cy="8" r="0.6" fill="currentColor"/></svg>Day</a>
     </nav>
     <div class="tools">
       <label class="search"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.4 10.4 3.6 3.6"/></svg>
@@ -69,6 +71,22 @@
       <p id="hudProcs"></p>
     </div>
     <p class="hud-line" id="hudLine" aria-live="polite"></p>
+  </div>
+  <div id="dhud" class="hud dhud" hidden>
+    <div class="hud-tl">
+      <p class="d-when"><b id="dDate">Today</b><span id="dState"></span></p>
+    </div>
+    <div class="hud-tr">
+      <button id="dAdd" type="button" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.6"/><path d="M8 5v6M5 8h6"/></svg>Goals</button>
+    </div>
+    <div class="hud-bl">
+      <div class="gauge" id="gGoals"><svg viewBox="0 0 100 100" aria-hidden="true"><g class="g-ticks"></g></svg><span class="g-in"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><circle cx="8" cy="8" r="2.6"/></svg><b>–</b></span><small>On goals</small></div>
+      <div class="gauge" id="gDesk"><svg viewBox="0 0 100 100" aria-hidden="true"><g class="g-ticks"></g></svg><span class="g-in"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.6V8l2.4 1.6"/></svg><b>0</b></span><small>At the Mac</small></div>
+    </div>
+    <div class="hud-br">
+      <ol class="d-apps" id="dApps" aria-label="Time by app today"></ol>
+    </div>
+    <p class="hud-line" id="dLine" aria-live="polite"></p>
   </div>
   <div id="work" class="work" hidden>
     <div class="wk-head">

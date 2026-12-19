@@ -23,6 +23,7 @@ enum LiveSession {
 
     /// Types `text` into the session's box and sends it. Mid-step, Claude queues it.
     static func send(_ text: String, to session: Session) async -> Outcome {
+        if DryRun.on { Log.note("dry run: nothing typed into the session"); return .done(app: "a dry run") }
         guard let (app, window) = await open(session) else { return .notOpen }
         let name = app.localizedName ?? "the editor"
         guard let box = await find(in: window, timeout: 2.5, { box($0) }) else { return .notOpen }
@@ -84,6 +85,7 @@ enum LiveSession {
 
     /// Presses Yes on the permission prompt the session waits on.
     static func allow(_ session: Session) async -> Outcome {
+        if DryRun.on { Log.note("dry run: no permission allowed"); return .done(app: "a dry run") }
         guard let (app, window) = await open(session) else { return .notOpen }
         let name = app.localizedName ?? "the editor"
         guard let button = await find(in: window, timeout: 2.5, { yes($0) }) else { return .noPrompt(app: name) }

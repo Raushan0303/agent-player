@@ -2,36 +2,38 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleDisplayName</key>
-    <string>Vesper</string>
-    <key>CFBundleExecutable</key>
-    <string>Vesper</string>
-    <key>CFBundleIconFile</key>
-    <string>Vesper.icns</string>
-    <key>CFBundleIdentifier</key>
-    <string>in.vesper.mac</string>
-    <key>CFBundleName</key>
-    <string>Vesper</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
-    <key>CFBundleVersion</key>
-    <string>1</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>26.0</string>
-    <key>LSUIElement</key>
-    <true/>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>Vesper listens for its name locally and captures your questions. When you start a turn, Vesper sends audio to Deepgram if you set a key, or uses Apple Speech.</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Vesper detects its name on this Mac. Without a Deepgram key, Apple Speech also transcribes your questions.</string>
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSAllowsLocalNetworking</key>
-        <true/>
-    </dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Vesper</string>
+	<key>CFBundleExecutable</key>
+	<string>Vesper</string>
+	<key>CFBundleIconFile</key>
+	<string>Vesper.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>in.vesper.mac</string>
+	<key>CFBundleName</key>
+	<string>Vesper</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Vesper reads which files are selected in Finder and which tabs are open in your browser, so “this photo” and “here” mean what you see. It never controls WhatsApp or Telegram.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Vesper listens for its name locally and captures your questions. When you start a turn, Vesper sends audio to Deepgram if you set a key, or uses Apple Speech.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Vesper detects its name on this Mac. Without a Deepgram key, Apple Speech also transcribes your questions.</string>
 </dict>
 </plist>

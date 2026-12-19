@@ -83,6 +83,7 @@ enum API {
     /// Answers an agent the way the dashboard's reply box does. Only on-screen
     /// choices reach here, after a countdown the user can cancel.
     static func reply(to id: String, text: String, fork: Bool) async throws {
+        if DryRun.on { Log.note("dry run: no reply sent to the session"); return }
         guard DashboardRoute.session(id) != nil,
               let url = URL(string: "http://127.0.0.1:7777/api/sessions/\(id)/command") else {
             throw ServiceError.unknownProject
@@ -101,6 +102,7 @@ enum API {
     private struct Navigation: Decodable { let ok: Bool }
 
     static func back() async throws {
+        if DryRun.on { Log.note("dry run: didn't go back"); return }
         let result: Navigation = try await send(request(.back, body: Data("{}".utf8)))
         guard result.ok else { throw ServiceError.status(404) }
     }

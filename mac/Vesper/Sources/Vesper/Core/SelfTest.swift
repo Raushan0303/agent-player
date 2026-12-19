@@ -1,5 +1,6 @@
 import AVFAudio
 import CoreAudio
+import CoreServices
 import Foundation
 
 enum SelfTest {
@@ -39,6 +40,8 @@ enum SelfTest {
         testOrchestrator(check, sessions: sessions)
         testBrains(check)
         testPeers(check)
+        testScreen(check)
+        testDay(check)
         testPush(check)
         testDetails(check)
         var esc = DoubleEscape()
@@ -220,6 +223,157 @@ enum SelfTest {
               ComputerAgent.Configuration(settings: ["VESPER_AGENT_MODE": "acceptEdits"])?.mode == "acceptEdits" &&
               ComputerAgent.Configuration(settings: ["VESPER_AGENT_MODE": "sudo"])?.mode == "auto",
               "peers: the agent runs in the sessions' usual permission mode, a known one only")
+    }
+
+    @MainActor private static func testScreen(_ check: (Bool, String) -> Void) {
+        var shot = ScreenSnapshot()
+        shot.app = "Google Chrome"
+        shot.bundle = "com.google.Chrome"
+        shot.window = "Store listing · Play Console"
+        shot.url = "play.google.com/console/u/0/app/store-listing?…"
+        shot.selection = "Pucho"
+        shot.pointer = CGPoint(x: 812, y: 430)
+        shot.under = "image “App icon”"
+        shot.windows = ["Google Chrome — “Store listing · Play Console”", "Finder — “Downloads”"]
+        shot.clipboard = "a copied image (cmd+v pastes it)"
+        shot.picture = .init(jpeg: Data([1, 2, 3]), file: "/tmp/Screen.jpg",
+                             display: CGRect(x: 0, y: 0, width: 1512, height: 982), pointsPerPixel: 1512.0 / 1456.0)
+        check(shot.label == "Google Chrome — “Store listing · Play Console”", "screen: the label the conversation keeps")
+        check(shot.brief.contains("Front app: Google Chrome, window “Store listing · Play Console” (play.google.com")
+              && shot.brief.contains("Selected text: “Pucho”") && shot.brief.contains("Pointer on: image “App icon”"),
+              "screen: the reflex's short form")
+        let detail = shot.detail
+        check(detail.contains("Page: play.google.com/console") && detail.contains("picture pixel 782,414")
+              && detail.contains("Full-size copy: /tmp/Screen.jpg") && detail.contains("Clipboard: a copied image"),
+              "screen: the agent's full form maps the pointer into the picture")
+        var secret = shot
+        secret.privateFront = true
+        secret.app = ""
+        secret.window = nil
+        secret.url = nil
+        secret.selection = nil
+        check(secret.label == "a private app" && secret.brief.hasPrefix("Front app: WhatsApp or Telegram (private, not read)")
+              && !secret.brief.contains("Pucho") && !secret.detail.contains("Selected text"), "screen: a private app in front is never read")
+        check(ScreenContext.Reader.address(URL(string: "https://play.google.com/console/u/0/app?token=abc#x")!) == "play.google.com/console/u/0/app?…"
+              && ScreenContext.Reader.address(URL(string: "http://localhost:5173/home")!) == "localhost:5173/home"
+              && ScreenContext.Reader.address(URL(string: "file:///Users/x/a.html")!) == "/Users/x/a.html"
+              && ScreenContext.Reader.address(URL(string: "chrome://settings")!) == nil, "screen: a page's address never keeps its query")
+        check(["Open", "Upload", "Choose", "Choose Files", "Select"].allSatisfy(MacTools.opens)
+              && !["Save", "Export", "Replace", "Save As…"].contains(where: MacTools.opens), "file dialog: opens or uploads, never saves")
+        check(MacTools.Kind.image.matches(.png, isFolder: false) && !MacTools.Kind.image.matches(.pdf, isFolder: false)
+              && MacTools.Kind.document.matches(.pdf, isFolder: false) && MacTools.Kind.folder.matches(nil, isFolder: true)
+              && !MacTools.Kind.image.matches(.png, isFolder: true), "find files: kinds")
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        check(MacTools.place("downloads").path == home + "/Downloads" && MacTools.place("~/Desktop/x").path == home + "/Desktop/x"
+              && MacTools.place(nil).path == home, "find files: places")
+        let old = try? JSONDecoder().decode([HistoryStore.Line].self, from: Data(#"[{"role":"user","text":"hi","at":1}]"#.utf8))
+        check(old?.first?.seen == nil && old?.first?.text == "hi", "history: lines saved before screens still load")
+        let said = HistoryStore.Line(role: "user", text: "ye PNG yahan laga de", at: 1, seen: "Google Chrome — “Play Console”")
+        check(Assistant.transcript([said]) == "User (looking at Google Chrome — “Play Console”): ye PNG yahan laga de",
+              "history: the conversation says what they were looking at")
+        check(Reflex.request("isme likh do hello", opened: nil, screen: shot.brief, front: "Google Chrome").contains("Selected text: “Pucho”")
+              && Reflex.request("hi", opened: nil, front: "Notes").contains("Front app: Notes."), "reflex: the screen as they saw it")
+        let planned = Orchestrator.request("ye PNG yahan laga de", sessions: [], screen: .init(), history: [], mac: shot.detail)
+        check(planned.contains("MAC SCREEN (what the user was looking at as they spoke):\nIn front: Google Chrome")
+              && Orchestrator.system.contains("MAC SCREEN"), "planner: the Mac's screen beside Vesper's own")
+        let line = try? ClaudeStream.userLine("hi", jpeg: Data([0xff, 0xd8]))
+        let object = line.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let content = (object?["message"] as? [String: Any])?["content"] as? [[String: Any]]
+        check(content?.count == 2 && content?.first?["type"] as? String == "image"
+              && ((content?.first?["source"] as? [String: Any])?["media_type"] as? String) == "image/jpeg"
+              && content?.last?["text"] as? String == "hi" && line?.last == 10, "agent: the picture goes before the words in one message")
+        check(ComputerAgent.label("mcp__mac__choose_file", [:]) == "Choosing the file" && ComputerAgent.label("mcp__mac__find_files", [:]) == "Finding the file",
+              "agent: card labels for files")
+        check(Guard.verdict(tool: "mcp__mac__copy_to_clipboard", input: ["path": "/Users/x/Library/Group Containers/WhatsApp/x.jpg"]) != nil
+              && Guard.verdict(tool: "mcp__mac__find_files", input: ["query": "telegram"]) != nil, "guard: files of WhatsApp or Telegram are never touched")
+        let names = Set(MacServer.tools.compactMap { $0["name"] as? String })
+        check(names.isSuperset(of: ["find_files", "finder_selection", "copy_to_clipboard", "choose_file", "screenshot", "save_screenshot"]),
+              "mac tools: files, clipboard and dialogs are offered")
+        check(ComputerAgent.prompt.contains("You see what they see") && ComputerAgent.prompt.contains("choose_file")
+              && ComputerAgent.prompt.contains("Background first"), "agent: told about the screen, the files and working in the background")
+    }
+
+    @MainActor private static func testDay(_ check: (Bool, String) -> Void) {
+        typealias T = DayTracker
+        check(T.tidy("(3) Inbox - Gmail - Google Chrome", app: "Google Chrome") == "Inbox - Gmail"
+              && T.tidy("● DayTracker.swift — agent-player — Windsurf", app: "Windsurf") == "DayTracker.swift — agent-player"
+              && T.tidy("  Notes  ", app: "") == "Notes", "day: a window title as a place")
+        check(T.site(of: "www.YouTube.com/watch?…") == "youtube.com" && T.site(of: "localhost:5173/home") == "localhost"
+              && T.site(of: "/Users/x/a.html") == "file" && T.host("https://www.github.com/x") == "github.com"
+              && T.host("file:///Users/x/a.png") == "file", "day: sites")
+        check(T.cleanURL("https://me:pw@example.com/a/b?token=1#x") == "https://example.com/a/b"
+              && T.cleanURL("http://localhost:5173/home") == "http://localhost:5173/home", "day: an address keeps no query, fragment or login")
+        let windows = [BrowserEvents.Window(incognito: false, active: 1, urls: ["https://www.github.com/a/b?tab=1", "https://web.whatsapp.com/"],
+                                            titles: ["(2) Repo - Google Chrome", "WhatsApp"]),
+                       BrowserEvents.Window(incognito: true, active: 1, urls: ["https://secret.example/"], titles: ["Secret"]),
+                       BrowserEvents.Window(incognito: false, active: 2, urls: ["https://a.com/", "https://youtube.com/watch?v=1"], titles: ["A", "Video - YouTube"])]
+        let tabs = T.assemble(windows, browser: "Google Chrome", bundle: "com.google.Chrome")
+        check(tabs.count == 3 && tabs[0] == .init(browser: "Google Chrome", bundle: "com.google.Chrome", window: 1, active: true,
+                                                   title: "Repo", site: "github.com", url: "https://www.github.com/a/b")
+              && !tabs.contains { $0.site == "secret.example" } && tabs[1].window == 3 && !tabs[1].active
+              && tabs[2].active && tabs[2].url == "https://youtube.com/watch", "day: open tabs, incognito and WhatsApp left out, no queries")
+        let spec = BrowserEvents.property("URL ", of: BrowserEvents.element("cwin", index: 1, of: .null()))
+        let from = spec.forKeyword(AEKeyword(keyAEContainer))
+        check(BrowserEvents.code("cwin") == 0x6377_696E && spec.descriptorType == DescType(typeObjectSpecifier)
+              && spec.forKeyword(AEKeyword(keyAEKeyData))?.typeCodeValue == BrowserEvents.code("URL ")
+              && from?.forKeyword(AEKeyword(keyAEDesiredClass))?.typeCodeValue == BrowserEvents.code("cwin")
+              && from?.forKeyword(AEKeyword(keyAEKeyData))?.int32Value == 1, "day: the browser is asked for “URL of window 1” by its pid")
+        let list = NSAppleEventDescriptor.list()
+        list.insert(NSAppleEventDescriptor(string: "normal"), at: 1)
+        list.insert(NSAppleEventDescriptor(string: "incognito"), at: 2)
+        check(BrowserEvents.strings(list) == ["normal", "incognito"] && BrowserEvents.strings(NSAppleEventDescriptor(string: "x")) == ["x"]
+              && BrowserEvents.strings(NSAppleEventDescriptor.list()).isEmpty, "day: a browser's lists read back")
+        var day = T.Day(date: "2026-12-19")
+        let code = T.Sample(app: "Windsurf", bundle: "com.exafunction.windsurf", title: "DayTracker.swift")
+        let page = T.Sample(app: "Google Chrome", bundle: "com.google.Chrome", site: "github.com", title: "Repo")
+        day.note(code, at: 1000)
+        day.note(code, at: 1015)
+        day.note(page, at: 1030)
+        day.note(page, at: 1045)
+        check(day.items.map(\.secs) == [30, 15] && day.spans == [[1000, 1030, 0], [1030, 1045, 1]] && day.active == 45,
+              "day: each look credits the one before, spans join")
+        day.note(page, at: 1200)
+        check(day.items[1].secs == 37.5 && day.spans.last == [1030, 1067.5, 1], "day: a long gap counts a step and a half at most")
+        day.away(at: 1210)
+        day.note(code, at: 1300)
+        check(day.items[1].secs == 37.5 && day.now == .init(item: 0, at: 1300, away: false) && day.active == 67.5,
+              "day: time away counts for nothing")
+        let saved = (try? JSONEncoder().encode(day)).flatMap { try? JSONDecoder().decode(T.Day.self, from: $0) }
+        var again = saved
+        let row = again?.note(page, at: 1310)
+        check(saved?.items == day.items && saved?.spans == day.spans && saved?.active == day.active && row == 1
+              && again?.items.count == 2, "day: the file round-trips and finds its rows again")
+        var full = T.Day(date: "2026-12-19")
+        for k in 0..<T.Day.maxItems { full.note(.init(app: "Chrome", bundle: "c", site: "s\(k)", title: "t"), at: Double(k)) }
+        let a = full.note(.init(app: "Chrome", bundle: "c", site: "x.com", title: "one"), at: 2000)
+        let b = full.note(.init(app: "Chrome", bundle: "c", site: "x.com", title: "two"), at: 2001)
+        check(a == b && full.items.count == T.Day.maxItems + 1 && full.items[a].title.isEmpty, "day: past the cap, new pages share their site's row")
+        var parts = DateComponents()
+        parts.year = 2026; parts.month = 12; parts.day = 20; parts.hour = 3; parts.minute = 30
+        let late = Calendar.current.date(from: parts)!
+        check(T.dateKey(late) == "2026-12-19" && T.dateKey(late.addingTimeInterval(3600)) == "2026-12-20", "day: a day starts at 4 in the morning")
+
+        let goals = [DayTool.Goal(id: "a1", text: "Ship the Pucho release on Play Store", done: false),
+                     DayTool.Goal(id: "b2", text: "Finish Vesper's Day view", done: false),
+                     DayTool.Goal(id: "c3", text: "Gym at 6", done: true)]
+        func picked(_ words: String?) -> String? { if case .success(let g) = DayTool.pick(words, in: goals) { return g.id }; return nil }
+        check(picked("b2") == "b2" && picked("2") == "b2" && picked("goal 3") == "c3" && picked("pucho release") == "a1"
+              && picked("release") == "a1" && picked("day view") == "b2" && picked("gym") == "c3", "day tool: a goal by id, number or words")
+        check(picked(nil) == nil && picked("taxes") == nil && picked("9") == nil, "day tool: no guessing when nothing fits")
+        let twins = [DayTool.Goal(id: "x", text: "Ship the app", done: false), DayTool.Goal(id: "y", text: "Ship the site", done: false)]
+        if case .failure(let why) = DayTool.pick("ship", in: twins) {
+            check(why.message.contains("More than one") && why.message.contains("[id x]"), "day tool: a tie asks which")
+        } else { check(false, "day tool: a tie asks which") }
+        if case .success(let only) = DayTool.pick(nil, in: [twins[0]]) { check(only.id == "x", "day tool: the only goal") } else { check(false, "day tool: the only goal") }
+        check(MacServer.tools.contains { $0["name"] as? String == "day" } && ComputerAgent.label("mcp__mac__day", ["action": "add"]) == "Adding the goal"
+              && ComputerAgent.label("mcp__mac__day", [:]) == "Looking at your day" && ComputerAgent.prompt.contains("mcp__mac__day")
+              && Orchestrator.system.contains("the user's day") && Reflex.prompt.contains("Their goals and their day are Vesper's to keep")
+              && Reflex.prompt.contains("a request to Vesper is never typed"),
+              "day: the agent has the tool, the brains send the day to it")
+        let offered = Set(MacServer.tools.compactMap { $0["name"] as? String })
+        check(DryRun.acting.isSubset(of: offered) && !DryRun.on
+              && DryRun.acting.isDisjoint(with: ["read_window", "screenshot", "find_files", "finder_selection", "sessions", "day", "running_apps", "wait_for_reply"])
+              && DryRun.agentTools.isSuperset(of: ["Bash", "SendMessage", "Write", "Edit"]), "dry run: every acting tool is a real one, and reading stays on")
     }
 
     private static func testHybrid(_ check: (Bool, String) -> Void) {

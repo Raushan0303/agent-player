@@ -1706,3 +1706,154 @@ export function appMap(m) {
     dust: { r0: 3, r1: 5.4, y0: -1.2, y1: 2, alpha: 0.06 },
   }), k);
 }
+
+// ---------------------------------------------------------------------------------------
+// Day. The day as a board seen a little from the side: time runs left to right, from the first
+// hour you were at the Mac to two hours after now. Each goal is a lane, named at its left end, and
+// its stretches of work are raised bars of light: teal while it is open, white once it is done.
+// In front of the goals, set a little apart, the time on none of them (rose) and in tools (slate).
+// The bright line across the board is now: the lane you are on carries light up to it, and past it
+// each lane holds the tabs open for it, one small tile each. With no goals set, the lanes are the
+// apps you used most.
+
+export const DAY_TILT = 0.66;
+export const DAY_YAW = -0.16;
+export const DY = { LX: 1.38, PITCH: 0.28, BAR: 0.11, H: 0.044, TILE: 0.044, GAP: 0.016, SPLIT: 0.1 };
+const DAY_LOOK = {
+  goal: { tint: TINT.TEAL, alpha: 0.72, top: [8, 36, 35], side: [5, 23, 23], track: [11, 17, 22] },
+  done: { tint: TINT.WHITE, alpha: 0.8, top: [26, 30, 38], side: [16, 19, 24], track: [13, 16, 22] },
+  idle: { tint: TINT.SLATE, alpha: 0.5, top: [17, 21, 29], side: [10, 12, 17], track: [12, 15, 21] },
+  elsewhere: { tint: TINT.ROSE, alpha: 0.74, top: [46, 16, 24], side: [29, 10, 15], track: [16, 13, 18] },
+  other: { tint: TINT.SLATE, alpha: 0.62, top: [20, 24, 32], side: [12, 14, 19], track: [12, 15, 21] },
+  unsorted: { tint: TINT.SLATE, alpha: 0.42, top: [15, 18, 24], side: [9, 11, 15], track: [12, 15, 21] },
+  app: { tint: TINT.WHITE, alpha: 0.6, top: [22, 26, 34], side: [13, 15, 20], track: [12, 15, 21] },
+};
+
+/** Where each lane runs across the board (z), goals from the back, the rest set apart in front. */
+export function dayLanes(lanes) {
+  const { PITCH, SPLIT } = DY;
+  const split = lanes.some((L) => L.kind === 'goal') && lanes.some((L) => L.kind !== 'goal');
+  const deep = Math.max(lanes.length, 2) * PITCH + (split ? SPLIT : 0);
+  let z = deep / 2 - PITCH / 2;
+  const at = lanes.map((L, k) => {
+    if (k && split && L.kind !== 'goal' && lanes[k - 1].kind === 'goal') z -= SPLIT;
+    const here = z;
+    z -= PITCH;
+    return here;
+  });
+  return { at, deep, split };
+}
+
+/** The board's edges for lanes this deep. */
+export const dayBoard = (deep) => ({ X0: -DY.LX - 0.08, X1: DY.LX + 0.08, Z0: -deep / 2 - 0.17, Z1: deep / 2 + 0.05 });
+
+export function day(m) {
+  const { LX, PITCH, BAR, H, TILE, GAP } = DY;
+  const b = new Builder(m.cap);
+  const lanes = (m.lanes || []).slice(0, 11);
+  const { at, deep, split } = dayLanes(lanes);
+  const { X0, X1, Z0, Z1 } = dayBoard(deep);
+  const range = Math.max(60e3, m.t1 - m.t0);
+  const X = (t) => -LX + 2 * LX * clamp((t - m.t0) / range, 0, 1);
+
+  // The board: a dark slab with a bevel, as the Machine's package.
+  const rect = (x0, x1, z0, z1, y) => [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1], [x0, y, z0]];
+  b.line(rect(X0, X1, Z0, Z1, 0), { tint: TINT.SLATE, alpha: 0.42, key: 'd-plate', delay: 0 });
+  b.line(rect(X0, X1, Z0, Z1, -0.06), { tint: TINT.SLATE, alpha: 0.14, key: 'd-plate-b', delay: 0.05 });
+  b.segs([[X0, -0.06, Z0], [X0, 0, Z0], [X1, -0.06, Z0], [X1, 0, Z0], [X1, -0.06, Z1], [X1, 0, Z1], [X0, -0.06, Z1], [X0, 0, Z1]],
+    { tint: TINT.SLATE, alpha: 0.18, key: 'd-plate-v', delay: 0.05 });
+  b.box(X0, X1, -0.06, 0, Z0, Z1, { top: [9, 12, 18], side: [7, 9, 13], key: 'd-plate' });
+
+  // The ruler along the front edge: a tick every quarter hour, a longer one on the hour, the hours
+  // written under it, and faint lines carrying each hour back across the lanes.
+  const rz = Z0 + 0.06, minor = [], major = [], across = [];
+  for (let t = Math.ceil(m.t0 / 900e3) * 900e3; t <= m.t1; t += 900e3) {
+    const x = X(t), onHour = Math.round(t / 900e3) % 4 === 0;
+    (onHour ? major : minor).push([x, 0.001, rz], [x, 0.001, rz - (onHour ? 0.05 : 0.022)]);
+  }
+  for (const h of m.hours || []) {
+    const x = X(h.t);
+    across.push([x, 0.001, rz + 0.02], [x, 0.001, Z1 - 0.03]);
+    if (h.label) b.label(x, 0, rz - 0.05, esc(h.label), 'lbl-dhour', { ay: '0%', dy: 6, delay: 0.4 });
+  }
+  b.segs(minor, { tint: TINT.SLATE, alpha: 0.26, key: 'd-ruler', delay: 0.2 });
+  b.segs(major, { tint: TINT.SLATE, alpha: 0.5, key: 'd-ruler-h', delay: 0.2 });
+  b.segs(across, { tint: TINT.SLATE, alpha: 0.07, key: 'd-hours', delay: 0.25 });
+  if (split) {
+    const zs = at[lanes.findIndex((L) => L.kind !== 'goal')] + PITCH / 2 + DY.SPLIT / 2;
+    b.line([[X0 + 0.03, 0.001, zs], [X1 - 0.03, 0.001, zs]], { tint: TINT.SLATE, alpha: 0.2, key: 'd-split', delay: 0.3 });
+  }
+
+  const xNow = X(m.now);
+  const nowIn = m.now >= m.t0 && m.now <= m.t1;
+  lanes.forEach((L, k) => {
+    const z = at[k], look = DAY_LOOK[L.look] || DAY_LOOK.other, id = 'dl:' + L.id, delay = 0.25 + k * 0.06;
+    const z0 = z - BAR / 2, z1 = z + BAR / 2;
+    b.obj(id, 0, H / 2, z);
+    // The lane: a track the length of the day, a little lighter than the board, dotted down its middle.
+    b.fill([[-LX, 0.0006, z0], [-LX, 0.0006, z1], [LX, 0.0006, z1], [LX, 0.0006, z0]], { rgb: look.track, key: 'dtr:' + L.id });
+    b.line(rect(-LX, LX, z0, z1, 0.001), { tint: look.tint, alpha: L.look === 'idle' ? 0.12 : 0.09, key: 'dt:' + L.id, delay });
+    for (let x = -LX + 0.02; x < LX; x += 0.04) b.dot(x, 0.002, z, TINT.SLATE, 0.2);
+    b.hits.push({ id, kind: 'dlane', lane: L.id, poly: flat([[X0, 0.002, z - PITCH / 2], [X1, 0.002, z - PITCH / 2], [X1, 0.002, z + PITCH / 2], [X0, 0.002, z + PITCH / 2]]) });
+    // Its stretches of time: raised bars, solid, lit along the top.
+    const bars = [];
+    for (const [a, c] of L.spans || []) {
+      const x0 = X(a), x1 = Math.max(X(c), x0 + 0.01);
+      const last = bars[bars.length - 1];
+      if (last && x0 - last[1] < 0.012) { last[1] = Math.max(last[1], x1); last[3] = c; } else bars.push([x0, x1, a, c]);
+    }
+    const shown = bars.slice(-140);
+    shown.forEach(([x0, x1, a, c], j) => {
+      const key = `ds:${L.id}:${j}`;
+      const hot = L.now && j === shown.length - 1 && Math.abs(x1 - xNow) < 0.06;
+      b.box(x0, x1, 0, H, z0, z1, { top: look.top, side: look.side, obj: id, key, delay: delay + 0.1 });
+      b.line(rect(x0, x1, z0, z1, H), { tint: look.tint, alpha: hot ? 1 : look.alpha, width: hot ? 1.4 : 1, glow: hot, key, delay: delay + 0.1, obj: id });
+      b.segs([[x0, 0, z0], [x0, H, z0], [x1, 0, z0], [x1, H, z0]], { tint: look.tint, alpha: look.alpha * 0.45, key: key + 'v', delay: delay + 0.1, obj: id, faces: 8 });
+      b.hits.push({ id: id + ':' + j, kind: 'dspan', lane: L.id, from: a, to: c, poly: flat(rect(x0, x1, z0, z1, H).slice(0, 4)) });
+    });
+    // The lane you are on now: light runs along its last stretch up to the now line.
+    if (L.now && nowIn) {
+      const lastBar = shown[shown.length - 1];
+      const from = lastBar && Math.abs(lastBar[1] - xNow) < 0.08 ? lastBar[0] : Math.max(-LX, xNow - 0.3);
+      const path = [[from, H + 0.003, z], [xNow, H + 0.003, z]];
+      if (xNow - from > 0.02) for (let j = 0; j < 3; j++) b.flow(path, { tint: look.tint, alpha: 1, width: 2.2, period: 2.6, dur: 1.7, len: 0.12, phase: j * 0.87 });
+    }
+    // Past now: one small tile for each tab open for it, the front tab of a window brighter.
+    const tabs = L.tabs || [];
+    if (tabs.length && nowIn) {
+      const start = xNow + 0.08, room = Math.max(0, Math.floor((LX - start) / (TILE + GAP)));
+      const cap = tabs.length > room ? Math.max(0, room - 1) : room;
+      tabs.slice(0, cap).forEach((t, j) => {
+        const x0 = start + j * (TILE + GAP), x1 = x0 + TILE, key = `dtb:${L.id}:${j}`, tid = `${id}:t${j}`;
+        b.box(x0, x1, 0, 0.024, z - TILE / 2, z + TILE / 2, { top: look.top, side: look.side, obj: id, key, delay: delay + 0.3 });
+        b.line(rect(x0, x1, z - TILE / 2, z + TILE / 2, 0.024), { tint: look.tint, alpha: t.active ? 0.95 : 0.55, glow: !!t.active, key, delay: delay + 0.3, obj: id });
+        b.hits.push({ id: tid, kind: 'dtab', lane: L.id, i: j, x: (x0 + x1) / 2, y: 0.012, z, r: TILE * 0.8 });
+      });
+      if (tabs.length > cap) {
+        const x = start + cap * (TILE + GAP) + 0.012;
+        b.label(x, 0.012, z, `+${tabs.length - cap}`, `lbl-dmore is-${L.look}`, { ax: '0', delay: delay + 0.4, slot: id + ':more' });
+        b.hits.push({ id: id + ':more', kind: 'dlane', lane: L.id, x: x + 0.03, y: 0.012, z, r: 0.04 });
+      }
+    }
+    // Its name at its left end, its time today at its right.
+    if (L.html) b.label(X0 - 0.03, 0, z, L.html, `lbl-day is-${L.look}${L.now ? ' is-now' : ''}`, { ax: '-100%', ay: '-50%', delay: delay + 0.2, keep: true, prio: 3, slot: id });
+    if (L.timeHtml) b.label(X1 + 0.03, 0, z, L.timeHtml, `lbl-dtime is-${L.look}${L.now ? ' is-now' : ''}`, { ax: '0', ay: '-50%', delay: delay + 0.3, keep: true, prio: 2, slot: id + ':time' });
+  });
+
+  // Now: a bright line across every lane, rising at the front over the ruler, light running down it.
+  if (nowIn) {
+    const back = [xNow, 0.003, Z1 - 0.02], front = [xNow, 0.003, Z0 + 0.04];
+    b.line([back, front], { tint: TINT.WHITE, alpha: 0.75, width: 1.2, glow: true, key: 'd-now', delay: 0.5 });
+    b.line([front, [xNow, 0.07, Z0 + 0.04]], { tint: TINT.WHITE, alpha: 0.6, key: 'd-now-up', delay: 0.6 });
+    b.flow([back, front], { tint: TINT.WHITE, alpha: 0.8, width: 1.6, period: 3.4, dur: 2.2, len: 0.16, phase: 0 });
+    b.dot(xNow, 0.07, Z0 + 0.04, TINT.WHITE, 1, 1);
+    if (m.nowHtml) b.label(xNow, 0.07, Z0 + 0.04, m.nowHtml, 'lbl-dnow', { ax: '-100%', ay: '-50%', dx: -9, delay: 0.7, slot: 'd-now' });
+    b.hits.push({ id: 'd-now', kind: 'dnow', x: xNow, y: 0.07, z: Z0 + 0.04, r: 0.05 });
+  }
+
+  return scaled(b.scene({
+    name: 'day', axis: 'y', radius: 1.6, drift: 0, parallax: 0.2,
+    camera: { yaw: DAY_YAW, tilt: DAY_TILT, dist: 9 * (m.k || 1), shift: m.shift ?? 0.5, lift: m.lift ?? 0.02 },
+    dust: { r0: 2.6, r1: 4.8, y0: -1.2, y1: 1.8, alpha: 0.07 },
+  }), m.k || 1);
+}

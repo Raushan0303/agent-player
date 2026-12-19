@@ -121,7 +121,13 @@ final class Assistant {
     var observe: ((String) -> Void)?
     var idle: Bool { work == nil && computing == nil }
     private var lines: [HistoryStore.Line] = []
-    private var history: [Message] { lines.map { Message(role: $0.role, text: $0.text) } }
+    private var history: [Message] {
+        lines.map { Message(role: $0.role, text: ($0.seen.map { "(looking at \($0)) " } ?? "") + $0.text) }
+    }
+    /// The screen as they saw it: `speakingLook` while the words are still coming, `turnLook` for
+    /// the turn being handled. Taken as they start speaking, before Vesper moves anything.
+    private var speakingLook: ScreenLook?
+    private var turnLook: ScreenLook?
     // The hybrid's instant half: the screen moves on the words alone, before any model call.
     private var instant = InstantGate()
     private var instantDone: (action: Instant, sessionID: String?)?
@@ -209,6 +215,8 @@ final class Assistant {
         stayAwake()
         state.quiet = !(UserDefaults.standard.object(forKey: "speakAloud") as? Bool ?? true)
         activateBrain()
+        ScreenContext.core = { [weak self] in await self?.dashboard.describe() }
+        DayTracker.shared.start()
         details.onUpdate = { [weak self] in self?.updateCard($0) }
         keys.onFn = { [weak self] in self?.fn($0) }
         overlay.toggle = { [weak self] in self?.toggle() }
@@ -308,6 +316,7 @@ final class Assistant {
         state.quiet = true
         store = HistoryStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("vesper-turn-\(UUID().uuidString).json"))
         activateBrain()
+        ScreenContext.core = { [weak self] in await self?.dashboard.describe() }
         details.onUpdate = { [weak self] in self?.updateCard($0) }
         dashboard.onError = { [weak self] in self?.showAnswer($0) }
         loadAppNames()
@@ -319,6 +328,7 @@ final class Assistant {
         instant.reset()
         instantDone = nil
         turnSource = .push(now)
+        lookAtScreen()
         prefetch()
         startTurn(text, named: true, push: true)
     }
@@ -440,6 +450,7 @@ final class Assistant {
             // Read the focused field first, before anything here can move focus.
             let focus = DictationAX.capture()
             startDictation(focus.target)
+            if focus.target == nil { lookAtScreen(fresh: true) }
             interrupt(keepSend: true)
             instant.reset()
             instantDone = nil
@@ -934,6 +945,7 @@ final class Assistant {
         heardAt = now
         // Typing into a field: "open chrome" is text, never an action.
         if pushActive && dictation != nil { return }
+        lookAtScreen()
         for session in index.subjects(words) { details.prefetch(session) }
         // Fn held, or a conversation they opened: the screen moves as soon as the words are
         // clear, not a second later when Deepgram closes the sentence. The final words still
@@ -958,7 +970,8 @@ final class Assistant {
         // One call at a time, three per sentence: a call is never cancelled (that restarts Claude).
         guard !earlyBusy, earlyCount < 3, let direct = directComputer(text, log: false), !direct.steering else { return }
         let opened = openedApp
-        let request = Reflex.request(text, opened: opened, earlier: conversationSoFar(before: text), speaking: true)
+        let request = Reflex.request(text, opened: opened, earlier: conversationSoFar(before: text), speaking: true,
+                                     screen: speakingLook?.snapshot?.brief)
         earlyBusy = true
         earlyCount += 1
         let reply = Task { [weak self] in
@@ -1101,6 +1114,9 @@ final class Assistant {
         earlyCount = 0
         earlyReady = nil
         let words = push ? words : fragmentJoined(words)
+        // The screen as they saw it while saying these words; a turn with none looks now.
+        turnLook = speakingLook.flatMap { $0.age < 30 ? $0 : nil } ?? ScreenLook()
+        speakingLook = nil
         if let early, !Reflex.sameWords(early.text, words) { self.early = nil }
         fragment = nil
         said = push ? nil : words
@@ -1390,6 +1406,7 @@ final class Assistant {
             ? index.subjects("", cardID: cardID, lastID: conversation.sessionID) : namedSubjects
         async let context = details.load(subjects)
         let screen = await screen()
+        let mac = await turnLook?.value(within: 0.6)
         var loaded = await context
         try Task.checkCancellation()
         // A revision can change while the request is being assembled. Never hand the
@@ -1408,7 +1425,7 @@ final class Assistant {
         let request = Orchestrator.request(text, sessions: sessions, screen: screen,
                                            history: history, named: named, details: loaded, now: date,
                                            done: instantDone.map { $0.action.done($0.sessionID) },
-                                           computer: computerStatus, codex: codexTiles)
+                                           computer: computerStatus, codex: codexTiles, mac: mac?.detail)
         let result = try await Brain.plan(request, via: route)
         try Task.checkCancellation()
         timing?.planned = now
@@ -1516,7 +1533,7 @@ final class Assistant {
     }
 
     private func openReview(_ url: URL) {
-        guard Safety.allows(url) else { return }
+        guard Safety.allows(url), !DryRun.on else { return }
         NSWorkspace.shared.open(url)
     }
 
@@ -1705,6 +1722,7 @@ final class Assistant {
     /// what it changed, the APIs and the step it's stuck on. Its own editor is `openWindow`.
     private func openTask(_ id: String) throws {
         guard let session = index.sessions[id] else { throw ServiceError.unknownProject }
+        if DryRun.on { Log.note("dry run: would open the dashboard on the session"); return }
         try dashboard.show(id: id)
         details.prefetch(session)
         conversation.remember("Ye raha \(session.projectName ?? "") ka kaam.", ids: [id])
@@ -1717,6 +1735,7 @@ final class Assistant {
     /// app or a terminal), brought to the front. The dashboard page only when no such window is open.
     private func openWindow(_ id: String) throws {
         guard let session = index.sessions[id] else { throw ServiceError.unknownProject }
+        if DryRun.on { Log.note("dry run: would bring the session's window forward"); return }
         let project = session.projectName ?? ""
         if let outcome = SessionWindow.bringForward(project: project, cwd: session.cwd, entrypoint: session.entrypoint) {
             switch outcome {
@@ -2143,7 +2162,9 @@ final class Assistant {
         self.early = nil
         if reply == nil {
             do {
-                let request = Reflex.request(text, opened: opened, earlier: conversationSoFar(before: text), addressed: addressed)
+                let screen = await turnLook?.value(within: 0.25)
+                let request = Reflex.request(text, opened: opened, earlier: conversationSoFar(before: text), addressed: addressed,
+                                             screen: screen?.brief)
                 reply = try await Reflex.brain.ask(request, path: agent.claude, model: agent.model)
             } catch {
                 if Task.isCancelled { return true }
@@ -2222,6 +2243,8 @@ final class Assistant {
     private func fire(_ action: Instant) {
         var sessionID: String?
         switch action {
+        case .go where DryRun.on, .open where DryRun.on, .app where DryRun.on:
+            Log.note("dry run: instant \(action) not done")
         case .task(let project):
             // That project has a chip: open its panel, the same place the card would have been.
             if background.matching(project) != nil, openWork(matching: project) {
@@ -2274,6 +2297,8 @@ final class Assistant {
         }
         let earlier = conversationSoFar(before: asked)
         if !earlier.isEmpty { request = "(The conversation so far, oldest first:\n\(earlier))\n" + request }
+        // What they were looking at: words for every fact, and the picture itself.
+        let look = turnLook.flatMap { $0.age < 90 ? $0 : nil } ?? ScreenLook()
         computeID &+= 1
         let id = computeID
         computing?.cancel()
@@ -2281,11 +2306,14 @@ final class Assistant {
         computerTask = asked
         heldReply = nil
         Log.note("computer: \(asked.prefix(160))\(earlier.isEmpty ? "" : " (with the conversation so far)")")
-        observe?("COMPUTER: " + request)
         computing = Task { [weak self] in
+            let screen = await look.value(within: 1.5)
+            let full = (screen.map { "(The screen when they spoke:\n\($0.detail))\n" } ?? "") + request
+            self?.observe?("COMPUTER: " + full)
+            if screen == nil { Log.note("computer: no screen picture this time") }
             await ComputerAgent.shared.warm(configuration)
             do {
-                let reply = try await ComputerAgent.shared.run(request) { step in
+                let reply = try await ComputerAgent.shared.run(full, picture: screen?.picture?.jpeg) { step in
                     Task { @MainActor in self?.computerStepped(step, id: id) }
                 }
                 self?.computed(reply, request: asked, id: id)
@@ -2493,11 +2521,22 @@ final class Assistant {
     }
 
     nonisolated static func transcript(_ lines: some Sequence<HistoryStore.Line>) -> String {
-        lines.map { ($0.role == "user" ? "User: " : "Vesper: ") + String($0.text.prefix(300)) }.joined(separator: "\n")
+        lines.map { line in
+            let who = line.role == "user" ? "User" + (line.seen.map { " (looking at \($0))" } ?? "") + ": " : "Vesper: "
+            return who + String(line.text.prefix(300))
+        }.joined(separator: "\n")
+    }
+
+    /// A look at the screen for the words being said now, unless one was just taken.
+    private func lookAtScreen(fresh: Bool = false) {
+        if !fresh, let look = speakingLook, look.age < 12 { return }
+        speakingLook = ScreenLook()
     }
 
     private func remember(_ role: String, _ text: String) {
-        lines.append(.init(role: role, text: HistoryStore.clean(text), at: Date().timeIntervalSince1970))
+        let seen = role == "user" ? turnLook?.snapshot?.label.map { String($0.prefix(110)) } : nil
+        lines.append(.init(role: role, text: HistoryStore.clean(text), at: Date().timeIntervalSince1970,
+                           seen: seen.map(HistoryStore.clean)))
         lines = Array(lines.suffix(HistoryStore.limit))
         store.save(lines)
     }

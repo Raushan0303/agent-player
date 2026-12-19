@@ -7,6 +7,9 @@ struct HistoryStore {
         let role: String
         let text: String
         let at: Double // seconds since 1970
+        /// For the user's lines: the window they were looking at ("Google Chrome — “Play Console”"),
+        /// so "wahi wala" and "wahan" still mean something a few turns later.
+        var seen: String? = nil
     }
 
     static let keep: TimeInterval = 60 * 60

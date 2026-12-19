@@ -9,6 +9,19 @@ enum ClaudeStream {
         return data
     }
 
+    /// The words with a picture before them (the screen as the user saw it), as one user message.
+    static func userLine(_ text: String, jpeg: Data?) throws -> Data {
+        guard let jpeg else { return try userLine(text) }
+        var data = try JSONSerialization.data(withJSONObject: [
+            "type": "user", "message": ["role": "user", "content": [
+                ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": jpeg.base64EncodedString()]],
+                ["type": "text", "text": text],
+            ] as [[String: Any]]]
+        ])
+        data.append(10)
+        return data
+    }
+
     /// Intermediate events include partial assistant text. Only a successful result ends a turn.
     static func result(_ line: String) throws -> String? {
         guard let event = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],

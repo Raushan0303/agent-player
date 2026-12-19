@@ -23,8 +23,14 @@ enum Reflex {
     static let prompt = """
     You are Vesper's reflex on the user's Mac. They speak Hindi, English or Hinglish, in any words; \
     work out what they mean. Each message starts with [context], then the conversation so far when there is \
-    one: "haan kar do", "khol ke dikha", "wahi" mean what was just discussed, so do that. \
-    Reply with ONE JSON object, nothing else.
+    one: "haan kar do", "khol ke dikha", "wahi" mean what was just discussed, so do that. [context] also says \
+    what was on screen as they spoke (front app, window, page, selected text, what the pointer is on): \
+    "isme", "ye", "isko" mean that. Reply with ONE JSON object, nothing else.
+
+    Their goals and their day are Vesper's to keep, so they are always {"agent":true}: setting a goal \
+    ("aaj ka goal Play Store release hai", "ek goal daal de: gym"), ticking one off ("release ho gaya, \
+    done kar de"), and how the goals or the day are going ("aaj ke goals kya hain", "din kaisa gaya", \
+    "kitna time kis pe gaya"). Never type those words, never answer them from the conversation.
 
     1. An instruction these steps can do: {"actions":[...],"say":""}
        {"open_app":"Calculator"}  {"open_url":"https://...","app":"Google Chrome"} (give "app" only when they name one)
@@ -33,15 +39,17 @@ enum Reflex {
        Prefer one link to typing and clicking: YouTube or Google search results, Maps, a site's own URL. \
     A link opens in its own new tab: nothing after it. Search for their exact words, never reworded.
        Calculator: {"keys":"escape"} then type the sum ending in = ("25+17="). A follow-up like "isme 2 aur jod" types "+2=".
-       "isme likh do ..." types into the front app. say stays "": the screen is the answer.
+       {"type"} only writes words they ask to have written into the app in front ("isme likh do ...", \
+    "type kar ..."); a request to Vesper is never typed. say stays "": the screen is the answer.
        To search in the front app's own search box or address bar: type the words, then {"keys":"return"}. \
     Vesper presses return only in a one-line search or address field, never in a message box.
     2. A question or chat you can answer from general knowledge and the context: {"say":"..."}
        Spoken Hinglish: every Hindi word in Devanagari, English words in English letters. 1 to 3 short \
     sentences, everyday spoken Hindi, masculine first person (बता रहा हूँ), calm, confident and crisp.
-    3. Anything else: {"agent":true}. That means reading or looking at the screen, clicking, live facts \
-    (weather, news, prices, what's in an app), files, settings, sending or posting anything, deleting, \
-    forms, or anything you are unsure of.
+    3. Anything else: {"agent":true}. That means reading or looking at the screen beyond what [context] \
+    says, clicking, live facts (weather, news, prices, what's in an app), files, photos, pasting or uploading \
+    something, the user's coding sessions, their goals and their day, settings, sending or posting \
+    anything, deleting, forms, or anything you are unsure of.
     4. Words said to someone else (a person in the room, a call) or an unfinished sentence: {"actions":[]}. \
     Vesper keeps those words and reads them again with whatever the user says next. In a conversation the \
     user is talking to Vesper: words that could be a request or a question for Vesper are one.
@@ -71,10 +79,11 @@ enum Reflex {
     /// The words with what Claude can't see: the time, the front app, what Vesper already opened,
     /// and the conversation so far.
     static func request(_ text: String, opened: String?, earlier: String = "", addressed: Bool = false, speaking: Bool = false,
-                        now: Date = Date(),
+                        screen: String? = nil, now: Date = Date(),
                         front: String? = NSWorkspace.shared.frontmostApplication?.localizedName) -> String {
         let time = now.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute())
-        var context = "Now: \(time). Front app: \(front ?? "none")."
+        // What they were looking at as they spoke: the window, the page, the selection, the pointer.
+        var context = "Now: \(time). " + (screen ?? "Front app: \(front ?? "none").")
         if let opened { context += " Vesper already opened \(opened)." }
         // Deepgram takes the name out of the words, so say it was there.
         if addressed { context += " They called Vesper by name or talked over her: these words are for Vesper." }
@@ -187,6 +196,10 @@ enum Reflex {
     }
 
     static func run(_ steps: [Step], hands: MacTools) async throws {
+        if DryRun.on {
+            Log.note("dry run: the reflex would have \(describe(steps))")
+            return
+        }
         for step in steps {
             try Task.checkCancellation()
             switch step {

@@ -36,6 +36,9 @@ enum Guard {
         let data = (try? JSONSerialization.data(withJSONObject: input)) ?? Data()
         // JSON escapes "/" as "\/", which would hide tg:// and wa.me/ links.
         let text = (String(data: data, encoding: .utf8) ?? "").replacingOccurrences(of: "\\/", with: "/") + " " + tool
+        if DryRun.on, DryRun.agentTools.contains(tool) {
+            return "Dry run: Vesper is being tested, so \(tool) is off. Say what you would have done instead."
+        }
         if mentionsBlockedApp(text) {
             return "Blocked by Vesper: WhatsApp and Telegram are off limits. Don't open, read, search or control them in any way, and tell the user you can't."
         }
