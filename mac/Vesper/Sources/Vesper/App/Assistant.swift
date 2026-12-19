@@ -97,6 +97,9 @@ final class Assistant {
     private var briefing: Task<Void, Never>?
     private var linger: Task<Void, Never>?
     private var sending: Task<Void, Never>?
+    /// The computer agent's messages to other sessions in the countdown on screen. Sent together,
+    /// decided together.
+    private var peerKeys: [String] = []
     private var brain = Brain.Configuration()
     var activeBrain: Brain.Choice { brain.selection.active }
     var fnEnabled: Bool { keys.fnEnabled }
@@ -254,7 +257,20 @@ final class Assistant {
         }
         lines = store.load()
         loadAppNames()
-        if let agent = ComputerAgent.Configuration() { Task { await ComputerAgent.shared.warm(agent) } }
+        PeerSend.clear()
+        let agent = ComputerAgent.Configuration()
+        // The computer agent talks with the user's other sessions: each message gets the same
+        // four-second cancel as any send, and what a session tells it reaches the user.
+        let peerSend: @Sendable (String, String, String) -> Void = { key, to, text in
+            Task { @MainActor [weak self] in self?.confirmPeerSend(key: key, to: to, text: text) }
+        }
+        let incoming: @Sendable (String) -> Void = { text in
+            Task { @MainActor [weak self] in self?.peerMessage(text) }
+        }
+        Task {
+            await ComputerAgent.shared.setHandlers(peerSend: peerSend, incoming: incoming)
+            if let agent { await ComputerAgent.shared.warm(agent) }
+        }
         watchdog = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             let id = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier ?? ""
@@ -1865,6 +1881,11 @@ final class Assistant {
             Log.note("send cancelled (codex)")
             return true
         }
+        if !peerKeys.isEmpty {
+            peerKeys.forEach { PeerSend.write(.deny, key: $0) }
+            peerKeys = []
+            Log.note("send cancelled (the computer agent's message to a session)")
+        }
         guard state.card?.sending != nil else { return false }
         sending?.cancel()
         sending = nil
@@ -1875,6 +1896,66 @@ final class Assistant {
         phase(state.phase)
         Log.note("send cancelled")
         return true
+    }
+
+    /// The computer agent is about to message another session. It goes only after the same
+    /// four-second cancel as any send: the agent's call waits in `Vesper --guard` for this verdict.
+    private func confirmPeerSend(key: String, to: String, text: String) {
+        if !peerKeys.isEmpty { peerKeys.append(key); return }
+        guard let entry = Peers.named(to, in: Peers.live()), let session = index.sessions[entry.sessionID] else {
+            Log.note("peer send: no live session by that name, nothing sent")
+            PeerSend.write(.unknown, key: key)
+            return
+        }
+        guard state.card?.sending == nil else {
+            PeerSend.write(.busy, key: key)
+            return
+        }
+        guard !Safety.requestsAppControl(text) else {
+            PeerSend.write(.deny, key: key)
+            return
+        }
+        let need = enriched(session)
+        peerKeys = [key]
+        linger?.cancel()
+        focus(need)
+        state.card?.sending = .init(need: need, text: text, seconds: 4)
+        overlay.showCard()
+        _ = keys.enableEscape(true)
+        Log.note("peer send: counting down for \(need.project)")
+        sending = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            guard let self else { return }
+            let decided = peerKeys
+            peerKeys = []
+            sending = nil
+            // Closing the card is not a yes, the same as for any send.
+            guard state.card?.sending != nil else {
+                decided.forEach { PeerSend.write(.deny, key: $0) }
+                return
+            }
+            state.card?.sending = nil
+            decided.forEach { PeerSend.write(.allow, key: $0) }
+            sent[need.id, default: []].append(SentMessage(text: text, date: Date()))
+            remember("assistant", "[Vesper messaged \(need.project), id=\(need.id)] \(text.prefix(240))")
+            sessionThreadAt = now
+            updateCard(need.id)
+            state.card?.sent = "Sent to \(need.project)."
+            if state.visible { state.flash(.check, seconds: 1.6) }
+            overlay.showCard()
+            phase(state.phase)
+        }
+    }
+
+    /// A session told the computer agent something on its own, or answered after the request
+    /// ended: the agent's one-line account reaches the user, spoken in a conversation, else shown.
+    private func peerMessage(_ full: String) {
+        let (reply, _) = AnswerVisual.split(full)
+        let marker = reply.uppercased().filter(\.isLetter)
+        guard marker != "DONE", marker != "SKIP", let words = firstText(reply) else { return }
+        Log.note("computer: passed on what a session said")
+        remember("assistant", "[a session's message, passed on] \(words)")
+        if state.session, computing == nil, work == nil, !pushActive { deliver(words) } else { notice(words) }
     }
 
     private func cardAction(_ action: CardAction) {

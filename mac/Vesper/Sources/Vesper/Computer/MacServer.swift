@@ -29,6 +29,12 @@ enum MacServer {
              ["url": string("The link.")], required: ["url"]),
         tool("running_apps", "List open apps; * marks the frontmost.", [:]),
         tool("screenshot", "See the main display. Use when read_window can't describe something visual. Coordinates in the image are screen points unless a scale is given.", [:]),
+        tool("save_screenshot", "Save a screenshot as a full-resolution PNG file and return its path, to send to a session or keep. Vesper's own overlay is left out.",
+             ["window": boolean("Only the front window of the front app. Default: the whole main display.")]),
+        tool("sessions", "The user's Claude sessions you can message now with SendMessage, most recently active first: name (the address), project, what it is doing, idle or working, last active, folder.",
+             ["project": string("Only sessions of this project, e.g. doubt-platform. Default: all.")]),
+        tool("wait_for_reply", "Wait until a session you messaged finishes what it is doing, at most `seconds` (default 60, up to 90). A reply it sends you arrives with this result; call again to keep waiting.",
+             ["name": string("The session's name, as sessions lists it."), "seconds": integer("Longest wait, in seconds.")], required: ["name"]),
     ]
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: Any], required: [String] = []) -> [String: Any] {
@@ -118,6 +124,15 @@ enum MacServer {
                 let shot = try await hands.screenshot()
                 return ["content": [["type": "image", "data": shot.png.base64EncodedString(), "mimeType": "image/png"],
                                     ["type": "text", "text": shot.note]], "isError": false]
+            case "save_screenshot":
+                return text("Saved: " + (try await hands.saveScreenshot(window: a["window"] as? Bool ?? false)))
+            case "sessions":
+                let known = (try? await API.sessions()) ?? []
+                let byID = Dictionary(known.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                return text(Peers.table(Peers.live(), sessions: byID, project: str("project")))
+            case "wait_for_reply":
+                guard let name = firstText(str("name")) else { return text("name is required.", error: true) }
+                return text(await Peers.waitUntilIdle(name, seconds: double("seconds") ?? 60))
             default: return text("Unknown tool \(name).", error: true)
             }
         } catch {

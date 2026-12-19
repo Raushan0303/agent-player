@@ -57,6 +57,30 @@ enum Guard {
             FileHandle.standardError.write(Data(reason.utf8))
             exit(2)
         }
+        if let reason = peerVerdict(tool: tool, input: input) {
+            FileHandle.standardError.write(Data(reason.utf8))
+            exit(2)
+        }
         exit(0)
+    }
+
+    /// A message to another Claude session goes only after Vesper's four-second cancel ran out on
+    /// screen: the app writes the verdict when it sees the call (PeerSend). nil sends it.
+    static func peerVerdict(tool: String, input: [String: Any], wait: Double = 12) -> String? {
+        guard tool == "SendMessage" else { return nil }
+        // An empty message only asks to hear when that session goes idle: nothing is delivered.
+        guard let message = input["message"] as? String, firstText(message) != nil else { return nil }
+        let to = input["to"] as? String ?? ""
+        switch PeerSend.await(key: PeerSend.key(to: to, message: message), timeout: wait) {
+        case .allow?: return nil
+        case .unknown?:
+            return "Blocked by Vesper: no live session is named \"\(to)\". Use a name exactly as mcp__mac__sessions lists it."
+        case .busy?:
+            return "Another message was counting down on the user's screen. Send this one again in a few seconds."
+        case .deny?:
+            return "The user cancelled this message during Vesper's four-second cancel. Don't send it again unless they ask."
+        case nil:
+            return "Vesper couldn't show this message to the user for its four-second cancel, so it wasn't sent. Tell the user."
+        }
     }
 }

@@ -145,7 +145,14 @@ enum Orchestrator {
     agent does it and speaks the result itself, so say "". text: the request in clear English with every \
     specific, resolved from RECENT ("haan bhej do" after the agent asked → "Yes, go ahead and send it"). \
     While COMPUTER is busy, corrections and follow-ups ("nahi, light wala", "ruk, pehle save kar", \
-    "aur volume kam kar") are computer too. Questions about or to the sessions in SESSIONS are never computer.
+    "aur volume kam kar") are computer too. \
+    computer also carries work between the sessions and this Mac, where a session's answer, a screenshot \
+    or a file has to go somewhere: "X se app ka icon maang ke yahan laga de", "ye screenshot X ko bhej aur \
+    bol ye screen bana de", "X se path pooch ke wo file khol", "X se pooch aur Y ko bata". The computer \
+    agent talks with the sessions itself, both ways, and passes their answers on, so say "". text: the \
+    whole request in clear English with every specific, and what "here"/"yahan"/"isme" means from ON \
+    SCREEN (the project or window they are looking at). A plain question to one session stays ask and a \
+    plain instruction to one session stays send: those are never computer.
 
     Rules:
     - "(said your name)" includes deliberate push-to-talk and is always addressed to you. Otherwise \

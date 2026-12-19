@@ -583,4 +583,59 @@ final class MacTools {
             : "Divide image coordinates by \(String(format: "%.3f", scale)) to get screen points."
         return (png, note)
     }
+
+    /// A screenshot to keep or hand to a session: full resolution, saved in ~/Pictures/Vesper.
+    /// WhatsApp and Telegram never appear in it, nor Vesper's floating orb and cards (its Core
+    /// window is an ordinary window and stays). Returns the file's path.
+    func saveScreenshot(window: Bool) async throws -> String {
+        guard CGPreflightScreenCaptureAccess() else {
+            CGRequestScreenCaptureAccess()
+            throw Failure(description: "Vesper doesn't have Screen Recording permission yet.")
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let own = Bundle.main.bundleIdentifier ?? "in.vesper.mac"
+        let filter: SCContentFilter
+        let size: CGSize
+        if window {
+            guard let front = NSWorkspace.shared.frontmostApplication, !Safety.blocked(bundleID: front.bundleIdentifier ?? "") else {
+                throw Failure(description: "That window can't be captured.")
+            }
+            // Front to back: the first ordinary window of the front app is the one in front.
+            let order = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+                .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == front.processIdentifier && ($0[kCGWindowLayer as String] as? Int) == 0 }
+                .compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
+            guard let target = order.lazy.compactMap({ id in content.windows.first { $0.windowID == id && $0.frame.width > 80 && $0.frame.height > 60 } }).first else {
+                throw Failure(description: "No front window to capture.")
+            }
+            filter = SCContentFilter(desktopIndependentWindow: target)
+            size = target.frame.size
+        } else {
+            guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
+                throw Failure(description: "No display.")
+            }
+            let hidden = content.windows.filter { window in
+                let bundle = window.owningApplication?.bundleIdentifier ?? ""
+                return Safety.blocked(bundleID: bundle) || (bundle == own && window.windowLayer != 0)
+            }
+            filter = SCContentFilter(display: display, excludingWindows: hidden)
+            size = CGSize(width: display.width, height: display.height)
+        }
+        let configuration = SCStreamConfiguration()
+        let scale = CGFloat(filter.pointPixelScale)
+        configuration.width = Int(size.width * scale)
+        configuration.height = Int(size.height * scale)
+        configuration.showsCursor = false
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw Failure(description: "Could not encode the screenshot.")
+        }
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Vesper", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let file = folder.appendingPathComponent("Vesper \(stamp.string(from: Date())).png")
+        try png.write(to: file, options: .atomic)
+        return file.path
+    }
 }

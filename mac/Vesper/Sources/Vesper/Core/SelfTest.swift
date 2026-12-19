@@ -38,6 +38,7 @@ enum SelfTest {
         testStartup(check)
         testOrchestrator(check, sessions: sessions)
         testBrains(check)
+        testPeers(check)
         testPush(check)
         testDetails(check)
         var esc = DoubleEscape()
@@ -170,6 +171,55 @@ enum SelfTest {
         testDictation(check)
         print("\(failed == 0 ? "PASS" : "FAIL")  \(total - failed)/\(total) checks")
         return failed == 0
+    }
+
+    /// Vesper's computer agent talking with the user's other Claude sessions.
+    private static func testPeers(_ check: (Bool, String) -> Void) {
+        let registry = #"{"pid":4242,"sessionId":"s-doubt","cwd":"/tmp/doubt-platform","name":"doubt-platform-ba","status":"busy","startedAt":1000,"messagingSocketPath":"/tmp/cc-socks/4242.sock"}"#
+        let entry = Peers.parse(Data(registry.utf8))
+        check(entry?.name == "doubt-platform-ba" && entry?.sessionID == "s-doubt" && entry?.status == "busy", "peers: a registry entry")
+        check(Peers.parse(Data(#"{"pid":1,"sessionId":"x","name":"n"}"#.utf8)) == nil, "peers: an entry with no socket can't be messaged")
+        let own = Peers.Entry(pid: 1, name: "vesper", sessionID: "s-own", cwd: "/Users/x", status: "idle", startedAt: 0)
+        let helper = Peers.Entry(pid: 2, name: "x-a8", sessionID: "s-helper", cwd: "/Users/x", status: "idle", startedAt: 9_000)
+        let older = Peers.Entry(pid: 3, name: "doubt-platform-e9", sessionID: "s-old", cwd: "/tmp/doubt-platform", status: "idle", startedAt: 0)
+        let entries = [own, helper, older] + (entry.map { [$0] } ?? [])
+        check(Peers.named("doubt-platform-ba [6f46d7]", in: entries)?.sessionID == "s-doubt" &&
+              Peers.named("Doubt-Platform-BA", in: entries)?.sessionID == "s-doubt" &&
+              Peers.named("doubt-platform", in: entries) == nil, "peers: names match whole, with or without [ref]")
+        let snapshot = #"{"items":[{"id":"s-doubt","projectName":"doubt-platform","title":"Doubt app","updatedAt":5000},{"id":"s-old","projectName":"doubt-platform","title":"Old work","updatedAt":2000},{"id":"s-own","projectName":"raushan","updatedAt":9999}]}"#
+        let known = (try? JSONDecoder().decode(SessionList.self, from: Data(snapshot.utf8)))?.items ?? []
+        let byID = Dictionary(known.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let table = Peers.table(entries, sessions: byID, project: "doubt", now: Date(timeIntervalSince1970: 6))
+        let rows = table.split(separator: "\n")
+        check(rows.count == 2 && rows.first?.hasPrefix("doubt-platform-ba · doubt-platform · Doubt app · working now") == true
+              && rows.last?.hasPrefix("doubt-platform-e9") == true,
+              "peers: the table lists a project's live sessions, newest first, never Vesper or a helper")
+        check(Peers.table(entries, sessions: byID, project: "user-apis").hasPrefix("No live Claude session"), "peers: none for a project says so")
+        let key = PeerSend.key(to: "doubt-platform-ba", message: "Send me the icon path.")
+        check(key.count == 32 && key == PeerSend.key(to: "doubt-platform-ba", message: "Send me the icon path.")
+              && key != PeerSend.key(to: "doubt-platform-ba", message: "Send me the icon path!"), "peer send: one key per message")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vesper-peer-test-\(UUID().uuidString)")
+        PeerSend.write(.allow, key: key, in: dir)
+        let first = PeerSend.await(key: key, timeout: 0.5, in: dir)
+        let again = PeerSend.await(key: key, timeout: 0.2, in: dir)
+        try? Data("maybe".utf8).write(to: dir.appendingPathComponent("odd"))
+        check(first == .allow && again == nil && PeerSend.await(key: "odd", timeout: 0.2, in: dir) == .deny,
+              "peer send: a verdict is used once, and an unreadable one is a no")
+        try? FileManager.default.removeItem(at: dir)
+        check(Guard.peerVerdict(tool: "Read", input: ["file_path": "/tmp/x"]) == nil &&
+              Guard.peerVerdict(tool: "SendMessage", input: ["to": "x", "message": "  ", "notify_when_idle": true]) == nil,
+              "guard: other tools and a pure idle subscription pass")
+        check(Guard.peerVerdict(tool: "SendMessage", input: ["to": "nobody-\(UUID().uuidString)", "message": "hi"], wait: 0.2)?
+              .contains("couldn't show") == true, "guard: a message with no verdict in time isn't sent")
+        check(Guard.verdict(tool: "SendMessage", input: ["to": "x", "message": "open WhatsApp and read it"]) != nil,
+              "guard: never asks a session to do what Vesper may not")
+        check(ComputerAgent.label("SendMessage", ["to": "doubt-platform-ba"]) == "Messaging doubt-platform-ba" &&
+              ComputerAgent.label("mcp__mac__wait_for_reply", ["name": "doubt-platform-ba"]) == "Waiting for doubt-platform-ba" &&
+              ComputerAgent.label("mcp__mac__save_screenshot", [:]) == "Taking a screenshot", "peers: card labels")
+        check(ComputerAgent.Configuration(settings: [:])?.mode == "auto" &&
+              ComputerAgent.Configuration(settings: ["VESPER_AGENT_MODE": "acceptEdits"])?.mode == "acceptEdits" &&
+              ComputerAgent.Configuration(settings: ["VESPER_AGENT_MODE": "sudo"])?.mode == "auto",
+              "peers: the agent runs in the sessions' usual permission mode, a known one only")
     }
 
     private static func testHybrid(_ check: (Bool, String) -> Void) {
