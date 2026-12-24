@@ -1521,6 +1521,9 @@ final class Assistant {
             case .ask?:
                 guard let question = firstText(step.text) else { continue }
                 askSession(step.session_id, question: question)
+            case .project?:
+                guard let message = firstText(step.text) else { continue }
+                if !(await startProjectSend(step.session_id, text: message)) { return }
             case .speak?, nil: break
             }
         }
@@ -1721,6 +1724,13 @@ final class Assistant {
     /// "Le chal", "take me there": Vesper's dashboard (Vesper Core) on that agent's work tree, with
     /// what it changed, the APIs and the step it's stuck on. Its own editor is `openWindow`.
     private func openTask(_ id: String) throws {
+        if id.hasPrefix(NeedCard.projectPrefix) {
+            guard let name = state.card?.needs.first(where: { $0.id == id })?.project.dropFirst() else { throw ServiceError.unknownProject }
+            if DryRun.on { Log.note("dry run: would open the project's channel"); return }
+            dashboard.show(channel: String(name))
+            closeCard()
+            return
+        }
         guard let session = index.sessions[id] else { throw ServiceError.unknownProject }
         if DryRun.on { Log.note("dry run: would open the dashboard on the session"); return }
         try dashboard.show(id: id)
@@ -1921,6 +1931,10 @@ final class Assistant {
     /// four-second cancel as any send: the agent's call waits in `Vesper --guard` for this verdict.
     private func confirmPeerSend(key: String, to: String, text: String) {
         if !peerKeys.isEmpty { peerKeys.append(key); return }
+        if to.hasPrefix("#") {
+            Task { [weak self] in await self?.confirmProjectSend(key: key, name: String(to.dropFirst()), text: text) }
+            return
+        }
         guard let entry = Peers.named(to, in: Peers.live()), let session = index.sessions[entry.sessionID] else {
             Log.note("peer send: no live session by that name, nothing sent")
             PeerSend.write(.unknown, key: key)
@@ -1963,6 +1977,106 @@ final class Assistant {
             if state.visible { state.flash(.check, seconds: 1.6) }
             overlay.showCard()
             phase(state.phase)
+        }
+    }
+
+    /// The computer agent is about to tell a project (mcp__mac__project): the project's card counts
+    /// down four seconds like any send, and the tool's call waits in `Vesper --guard` for the verdict.
+    private func confirmProjectSend(key: String, name: String, text: String) async {
+        guard let project = try? ProjectTool.match(name, in: await ProjectTool.projects()) else {
+            Log.note("project send: no project by that name, nothing sent")
+            PeerSend.write(.unknown, key: key)
+            return
+        }
+        guard state.card?.sending == nil, peerKeys.isEmpty else {
+            PeerSend.write(.busy, key: key)
+            return
+        }
+        guard !Safety.requestsAppControl(text) else {
+            PeerSend.write(.deny, key: key)
+            return
+        }
+        let need = NeedCard(project: project.id, name: project.name, message: text)
+        peerKeys = [key]
+        countDown(need, text: text) { [weak self] in
+            guard let self else { return }
+            let decided = peerKeys
+            peerKeys = []
+            decided.forEach { PeerSend.write(.allow, key: $0) }
+            remember("assistant", "[Vesper told #\(project.name)] \(text.prefix(240))")
+            sessionThreadAt = now
+            state.card?.sent = "Sent to #\(project.name). Its coordinator picks the sessions."
+            if state.visible { state.flash(.check, seconds: 1.6) }
+            overlay.showCard()
+            phase(state.phase)
+        } denied: { [weak self] in
+            guard let self else { return }
+            peerKeys.forEach { PeerSend.write(.deny, key: $0) }
+            peerKeys = []
+        }
+    }
+
+    /// "user-apis mein login fix kar", planned without the computer agent: the words go to the
+    /// project's coordinator after the four-second cancel, and Vesper says its answer or its question.
+    /// Work it started is told once, when it's done (the project's attention note).
+    private func startProjectSend(_ name: String, text: String) async -> Bool {
+        guard !Safety.requestsAppControl(text) else { showAnswer(Safety.refusal); return false }
+        guard state.card?.sending == nil else { showAnswer("A message is already counting down."); return false }
+        let all: [ProjectTool.Project]
+        do { all = try await ProjectTool.projects() } catch {
+            showAnswer(String(describing: error))
+            return false
+        }
+        guard let project = ProjectTool.match(name, in: all) else {
+            showAnswer("कौन सा project? " + all.prefix(6).map(\.name).joined(separator: ", "))
+            return false
+        }
+        let need = NeedCard(project: project.id, name: project.name, message: text)
+        countDown(need, text: text) { [weak self] in
+            guard let self else { return }
+            state.card?.hint = "Sent to #\(project.name). Its coordinator is reading the project…"
+            overlay.showCard()
+            phase(state.phase)
+            let message: ProjectTool.Message
+            do { message = try await ProjectTool.tell(project, text) } catch {
+                state.card?.hint = "Couldn’t reach #\(project.name). \(error)"
+                overlay.showCard()
+                return
+            }
+            remember("assistant", "[told #\(project.name)] \(text.prefix(240))")
+            sessionThreadAt = now
+            state.card?.hint = nil
+            let jobs = message.jobs ?? []
+            state.card?.sent = message.status == "thinking" ? "Sent to #\(project.name). Its answer will be in the channel."
+                : jobs.isEmpty ? "#\(project.name) answered." : "#\(project.name): \(jobs.count) job\(jobs.count == 1 ? "" : "s") started."
+            if state.visible { state.flash(.check, seconds: 1.6) }
+            overlay.showCard()
+            if let words = ProjectTool.spoken(message, project: project) {
+                remember("assistant", "[#\(project.name) answered] \(words.prefix(400))")
+                deliver(words)
+            }
+            if !pushActive && work == nil && state.phase != .speaking { settle() }
+        } denied: {}
+        return true
+    }
+
+    /// The four-second cancel for a project card: the same countdown and Cancel (Esc) as any send.
+    private func countDown(_ need: NeedCard, text: String, sent: @escaping @MainActor () async -> Void,
+                           denied: @escaping @MainActor () -> Void) {
+        linger?.cancel()
+        present(VesperCard(mode: .overview, needs: [need]))
+        state.card?.sending = .init(need: need, text: text, seconds: 4)
+        overlay.showCard()
+        _ = keys.enableEscape(true)
+        Log.note("project send: counting down for \(need.project)")
+        sending = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(4)) } catch { denied(); return }
+            guard let self else { return }
+            sending = nil
+            // Closing the card is not a yes, the same as for any send.
+            guard state.card?.sending != nil else { denied(); return }
+            state.card?.sending = nil
+            await sent()
         }
     }
 

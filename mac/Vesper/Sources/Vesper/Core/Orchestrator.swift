@@ -9,7 +9,7 @@ struct Plan: Decodable, Sendable, Equatable {
             case openURL = "open_url", openDashboard = "open_dashboard", goBack = "go_back", send, speak, dismiss
             case computer
             case reviewTask = "review_task", approveTask = "approve_task", redoTask = "redo_task", showStage = "show_stage"
-            case allow, ask
+            case allow, ask, project
             case showWork = "show_work", closeWork = "close_work"
         }
         let type: String
@@ -95,8 +95,18 @@ enum Orchestrator {
     this session's DETAILS links only. For "kaam ho gaya? dikha" do show_task then open_url and say \
     "ये रहा, देख लो। Approve करूँ?" If no link is available show the task and say so.
     - open_dashboard: all tasks on the dashboard. go_back: return to the prior app ("wapas le chalo").
-    - send(session_id, text): only on the user's explicit instruction, e.g. "X ko bolo …", \
-    "approve karo", "ok karo", "pehla wala", "apply kar do", "haan kar do". It is typed into the \
+    - project(session_id, text): new work or a question for a project as a whole. session_id is the \
+    project's name as SESSIONS shows it (e.g. "doubt-platform"), not a session id. Its coordinator in \
+    Agent Player hands the work to the right sessions (the same session for the same work, new sessions \
+    for new work, several side by side) and the project tells the user when it's done: "user-apis mein \
+    login fix kar", "doubt-platform ke liye 3 sessions bana: …", "X ko bolo ye feature bana de", \
+    "video-studio mein kya chal raha hai", "isme kya pending hai mere upar" about one project. text: the \
+    request in clear first-person English with every specific. The user can cancel for four seconds and \
+    Vesper says the coordinator's answer or question itself, so say "". Anything new for a project is \
+    project; when it needs the screen or a file ("yahan", "ye screenshot bhej"), it is computer.
+    - send(session_id, text): an answer to one agent that waits on the user, on their explicit word: \
+    "approve karo", "ok karo", "pehla wala", "apply kar do", "haan kar do", "X ko bolo …" when X is \
+    asking them something, or a session they name as a session. It is typed into the \
     agent's own chat, so it must stand on its own for that agent: for a choice copy the exact option \
     text; for "apply kar do" or "haan" after the agent proposed something, say what to go ahead with, \
     e.g. "Yes, go ahead and apply both fixes you proposed, then rebuild and restart." Otherwise write \
@@ -153,8 +163,8 @@ enum Orchestrator {
     bol ye screen bana de", "X se path pooch ke wo file khol", "X se pooch aur Y ko bata". The computer \
     agent talks with the sessions itself, both ways, and passes their answers on, so say "". text: the \
     whole request in clear English with every specific, and what "here"/"yahan"/"isme" means from ON \
-    SCREEN (the project or window they are looking at). A plain question to one session stays ask and a \
-    plain instruction to one session stays send: those are never computer.
+    SCREEN (the project or window they are looking at). A plain question to one session stays ask, an \
+    answer to a waiting agent stays send, and plain new work for a project stays project: those are never computer.
 
     Rules:
     - "(said your name)" includes deliberate push-to-talk and is always addressed to you. Otherwise \
@@ -175,7 +185,7 @@ enum Orchestrator {
     "say":{"type":"string","description":"Spoken Hinglish, Hindi words in Devanagari and English words in English letters: acknowledgement or answer."},\
     "actions":{"type":"array","items":{"type":"object","additionalProperties":false,\
     "required":["type","session_id","text"],"properties":{\
-    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_window","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage","allow","ask","show_work","close_work"]},\
+    "type":{"type":"string","enum":["show_pending","show_task","open_task","open_window","open_url","open_dashboard","go_back","send","speak","dismiss","computer","review_task","approve_task","redo_task","show_stage","allow","ask","project","show_work","close_work"]},\
     "session_id":{"type":"string"},"text":{"type":"string"}}}}}}
     """
 

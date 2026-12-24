@@ -20,6 +20,24 @@ struct NeedCard: Equatable, Identifiable, Sendable {
         self.init(session: session, details: nil, sent: [])
     }
 
+    /// A message to a whole project (its coordinator), as the card shows it while it counts down.
+    static let projectPrefix = "project:"
+    init(project id: String, name: String, message: String) {
+        self.id = Self.projectPrefix + id
+        project = "#" + name
+        task = "The project's coordinator"
+        ask = message
+        why = nil
+        options = []
+        signal = .update
+        updatedAt = nil
+        waitingOnYou = []
+        content = TaskContent(task: "The project's coordinator picks the sessions", now: message)
+    }
+
+    /// The project folder of a project card, else nil.
+    var projectID: String? { id.hasPrefix(Self.projectPrefix) ? String(id.dropFirst(Self.projectPrefix.count)) : nil }
+
     init(session: Session, details: SessionDetails?, sent: [SentMessage]) {
         let brief = session.current
         content = TaskContent(session: session, details: details, sent: sent)
@@ -89,6 +107,16 @@ struct TaskContent: Equatable, Sendable {
     let sent: [SentMessage]
     let dependencies: [String]
     let review: URL?
+
+    init(task: String?, now: String?) {
+        self.task = task
+        self.now = now
+        ask = nil
+        next = nil
+        sent = []
+        dependencies = []
+        review = nil
+    }
 
     init(session: Session, details: SessionDetails?, sent: [SentMessage]) {
         let brief = session.current

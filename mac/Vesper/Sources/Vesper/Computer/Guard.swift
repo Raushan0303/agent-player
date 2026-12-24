@@ -67,15 +67,26 @@ enum Guard {
         exit(0)
     }
 
-    /// A message to another Claude session goes only after Vesper's four-second cancel ran out on
+    /// Who a call messages: a session's name for SendMessage, "#project" for a project's coordinator.
+    /// nil for every other tool.
+    static func peerTarget(tool: String, input: [String: Any]) -> String? {
+        switch tool {
+        case "SendMessage": return input["to"] as? String ?? ""
+        case "mcp__mac__project": return "#" + ((input["project"] as? String) ?? "").trimmingCharacters(in: CharacterSet(charactersIn: " #"))
+        default: return nil
+        }
+    }
+
+    /// A message to another Claude session, or to a project, goes only after Vesper's four-second cancel ran out on
     /// screen: the app writes the verdict when it sees the call (PeerSend). nil sends it.
     static func peerVerdict(tool: String, input: [String: Any], wait: Double = 12) -> String? {
-        guard tool == "SendMessage" else { return nil }
+        guard let to = peerTarget(tool: tool, input: input) else { return nil }
         // An empty message only asks to hear when that session goes idle: nothing is delivered.
         guard let message = input["message"] as? String, firstText(message) != nil else { return nil }
-        let to = input["to"] as? String ?? ""
         switch PeerSend.await(key: PeerSend.key(to: to, message: message), timeout: wait) {
         case .allow?: return nil
+        case .unknown? where to.hasPrefix("#"):
+            return "Blocked by Vesper: no project is named \"\(to.dropFirst())\". Use a project name as Vesper Core's Projects page shows it."
         case .unknown?:
             return "Blocked by Vesper: no live session is named \"\(to)\". Use a name exactly as mcp__mac__sessions lists it."
         case .busy?:

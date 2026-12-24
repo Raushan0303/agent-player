@@ -32,6 +32,12 @@ final class Dashboard: NSObject, WKNavigationDelegate {
         open("#/")
     }
 
+    /// A project's channel on the Projects page: what it was told and what its sessions did.
+    func show(channel name: String) {
+        guard let route = DashboardRoute.project(name) else { return }
+        open("#/c/" + route.dropFirst("#/p/".count))
+    }
+
     /// A project's wheel: its agents and what links it to the others.
     func show(project: String) {
         guard let route = DashboardRoute.project(project) else { return }

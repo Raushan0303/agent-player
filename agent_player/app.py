@@ -170,6 +170,22 @@ async def channel_ask(body: ChannelAsk):
         raise HTTPException(404, "unknown project")
 
 
+@app.get("/api/channels/list")
+def channel_list():
+    """The projects you can talk to, without their feeds (for Vesper)."""
+    return dict(projects=[dict(id=p["id"], name=p["name"], path=p["path"], sessions=len(p["sessions"]), counts=p["counts"],
+                               agents=p["agents"]) for p in _channels()["projects"]])
+
+
+@app.get("/api/channels/message")
+def channel_message(project: str, id: str):
+    """One coordinator message, to follow its answer and its jobs."""
+    m = coordinator._find(project, id)
+    if not m:
+        raise HTTPException(404, "unknown message")
+    return m
+
+
 class ChannelStop(BaseModel):
     project: str
     msg: str
@@ -585,8 +601,8 @@ def notify_raw(title: str, text: str, url: str, project: str, kind: str = "info"
         return
     _recent_notes[key] = now
     broker.publish(dict(type="attention", kind=kind, title=title, text=text, url=url, project=project, sessionTitle=session_title, sessionId=sid, t=now * 1000))
-    if sid and _vesper_running():
-        return  # one notification: Vesper's card, which opens into the panel when clicked
+    if (sid or kind in ("done", "failed")) and _vesper_running():
+        return  # one notification: Vesper's card or voice (a project's "finished" has no session id)
     if _load("notify.json", {}).get("desktop", True):
         _osascript(f"Agent Player · {title}", f"{project} · {session_title}"[:120] if session_title else project, text or "")
 

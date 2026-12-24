@@ -45,6 +45,10 @@ enum MacServer {
              ["project": string("Only sessions of this project, e.g. doubt-platform. Default: all.")]),
         tool("wait_for_reply", "Wait until a session you messaged finishes what it is doing, at most `seconds` (default 60, up to 90). A reply it sends you arrives with this result; call again to keep waiting.",
              ["name": string("The session's name, as sessions lists it."), "seconds": integer("Longest wait, in seconds.")], required: ["name"]),
+        tool("project", "Tell one of the user's projects what they want: its coordinator in Agent Player decides which sessions do it (the same session for the same work, new sessions for new work, several side by side) and reports in the project's channel. Also for questions about a project as a whole (what is going on, what waits on the user). The user sees it with a four-second cancel first. Returns the coordinator's answer, any question it has for the user, and the jobs it started.",
+             ["project": string("The project's name, e.g. doubt-platform."),
+              "message": string("What the user wants, in clear English, standing on its own: every specific, every file or screenshot path, where on screen.")],
+             required: ["project", "message"]),
         tool("day", "The user's day, as Vesper Core's Day view shows it: today's goals and where the time went (time on each goal and on none, by app, the tabs open for each, what is in front). summary reads it; add sets a goal; done and undone tick one off or open it again; rename changes its words; remove takes it off (only when the user asks).",
              ["action": string("summary (default), add, done, undone, rename or remove."),
               "text": string("add: the goal in the user's words, short. rename: the new words."),
@@ -163,6 +167,8 @@ enum MacServer {
                 return text(await Peers.waitUntilIdle(name, seconds: double("seconds") ?? 60))
             case "day":
                 return text(try await DayTool.run(action: str("action"), text: str("text"), goal: str("goal")))
+            case "project":
+                return text(try await ProjectTool.run(project: str("project"), message: str("message")))
             default: return text("Unknown tool \(name).", error: true)
             }
         } catch {

@@ -216,6 +216,47 @@ enum SelfTest {
         check(Guard.peerVerdict(tool: "Read", input: ["file_path": "/tmp/x"]) == nil &&
               Guard.peerVerdict(tool: "SendMessage", input: ["to": "x", "message": "  ", "notify_when_idle": true]) == nil,
               "guard: other tools and a pure idle subscription pass")
+
+        // Talking to a project: its coordinator, behind the same four-second cancel.
+        check(Guard.peerTarget(tool: "mcp__mac__project", input: ["project": " #doubt-platform ", "message": "x"]) == "#doubt-platform"
+              && Guard.peerTarget(tool: "SendMessage", input: ["to": "user-apis-a1"]) == "user-apis-a1"
+              && Guard.peerTarget(tool: "mcp__mac__day", input: [:]) == nil,
+              "guard: a project call is held for the cancel like a message to a session, addressed #project")
+        check(Guard.peerVerdict(tool: "mcp__mac__project", input: ["project": "x", "message": " "]) == nil,
+              "guard: an empty project message isn't held")
+        let projects = [ProjectTool.Project(id: "/u/doubt-platform", name: "doubt-platform", path: "~/doubt-platform", sessions: 6),
+                        ProjectTool.Project(id: "/u/snap-notes-app", name: "snap-notes-app", path: "~/snap-notes-app", sessions: 1),
+                        ProjectTool.Project(id: "/u/snap-notes-raushan-v1", name: "snap-notes-raushan-v1", path: "~/x", sessions: 1),
+                        ProjectTool.Project(id: "personal", name: "personal", path: "~", sessions: 3)]
+        check(ProjectTool.match("Doubt Platform", in: projects)?.name == "doubt-platform"
+              && ProjectTool.match("#doubt-platform", in: projects)?.name == "doubt-platform"
+              && ProjectTool.match("doubt", in: projects)?.name == "doubt-platform"
+              && ProjectTool.match("snap-notes-app", in: projects)?.name == "snap-notes-app"
+              && ProjectTool.match("snap notes", in: projects) == nil
+              && ProjectTool.match("user-apis", in: projects) == nil
+              && ProjectTool.match("", in: projects) == nil,
+              "project: named whole, without dashes or by a unique part; two that fit or none is a question")
+        let pcard = NeedCard(project: "/u/doubt-platform", name: "doubt-platform", message: "Fix the login.")
+        check(pcard.project == "#doubt-platform" && pcard.projectID == "/u/doubt-platform" && pcard.signal != .needsYou
+              && NeedCard(session: known[0]).projectID == nil,
+              "project: its card is addressed #project and knows its folder; a session's card has none")
+        let doubt = projects[0]
+        let answered = ProjectTool.Message(id: "m", status: "answered", reply: "Two need you.", question: "", error: nil, jobs: [])
+        let asking = ProjectTool.Message(id: "m", status: "answered", reply: "Which one?", question: "Delete the old build?", error: nil, jobs: [])
+        let working = ProjectTool.Message(id: "m", status: "working", reply: "Split in two.", question: nil, error: nil, jobs: [
+            .init(n: 1, kind: "send", title: "Fix login", task: "Login work", model: "sonnet", mode: "build", status: "running", after: []),
+            .init(n: 2, kind: "new", title: "Check it", task: nil, model: "opus", mode: "discuss", status: "waiting", after: [1])])
+        let thinking = ProjectTool.Message(id: "m", status: "thinking", reply: "", question: "", error: nil, jobs: [])
+        check(ProjectTool.spoken(answered, project: doubt) == "Two need you." && ProjectTool.spoken(asking, project: doubt) == "Delete the old build?"
+              && ProjectTool.spoken(working, project: doubt) == nil && ProjectTool.spoken(thinking, project: doubt) == nil,
+              "project: Vesper says an answer or a question, and stays quiet when work started")
+        let told = ProjectTool.describe(working, project: doubt)
+        check(told.contains("It started 2 jobs") && told.contains("in the session “Login work”") && told.contains("in a new session")
+              && told.contains("after job 1") && ProjectTool.describe(thinking, project: doubt).contains("Reply DONE"),
+              "project: the tool tells the agent where each job went")
+        let projectPlan = try? JSONDecoder().decode(Plan.self, from: Data(#"{"say":"","actions":[{"type":"project","session_id":"doubt-platform","text":"Fix the login."}]}"#.utf8))
+        check(projectPlan?.actions.first?.kind == .project && projectPlan?.restricted(to: []).actions.count == 1,
+              "plan: a project step names the project, not a session, and survives the session filter")
         check(Guard.peerVerdict(tool: "SendMessage", input: ["to": "nobody-\(UUID().uuidString)", "message": "hi"], wait: 0.2)?
               .contains("couldn't show") == true, "guard: a message with no verdict in time isn't sent")
         check(Guard.verdict(tool: "SendMessage", input: ["to": "x", "message": "open WhatsApp and read it"]) != nil,
