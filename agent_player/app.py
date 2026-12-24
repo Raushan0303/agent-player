@@ -173,8 +173,9 @@ async def channel_ask(body: ChannelAsk):
 @app.get("/api/channels/list")
 def channel_list():
     """The projects you can talk to, without their feeds (for Vesper)."""
-    return dict(projects=[dict(id=p["id"], name=p["name"], path=p["path"], sessions=len(p["sessions"]), counts=p["counts"],
-                               agents=p["agents"]) for p in _channels()["projects"]])
+    from . import channels
+
+    return dict(projects=channels.list_projects(store, store.list(), time.time() * 1000))
 
 
 @app.get("/api/channels/message")

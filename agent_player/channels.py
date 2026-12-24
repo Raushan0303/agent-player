@@ -154,11 +154,8 @@ def _thread_posts(msgs: list[dict]) -> list[dict]:
     return out
 
 
-def build(store, summaries: list[dict], now: float, home: str | None = None, briefs=None, coordinator=None) -> dict:
-    full = lambda sid: ((briefs.get(sid) if briefs is not None else None) or {}).get("brief")
-    sent = coordinator.dispatched() if coordinator is not None else {}
-    own = lambda p: p["type"] == "ask" and any(abs((p.get("t") or 0) - t) < SENT_MATCH_MS for t in sent.get(p["sid"], ()))
-    home = (home or os.path.expanduser("~")).rstrip("/")
+def _groups(store, summaries: list[dict], now: float, home: str) -> dict[str, dict]:
+    """This week's sessions, grouped by project: {project id: {id, name, path, items: [(summary, session, state)]}}."""
     recent = []
     for sm in summaries:
         cwd = sm.get("cwd") or ""
@@ -187,6 +184,28 @@ def build(store, summaries: list[dict], now: float, home: str | None = None, bri
     for g in groups.values():
         if seen[g["name"]] > 1 and g["id"] != PERSONAL:
             g["name"] = "/".join(g["id"].split("/")[-2:])
+    return groups
+
+
+def list_projects(store, summaries: list[dict], now: float, home: str | None = None) -> list[dict]:
+    """The projects only, without their feeds: what Vesper needs to address one, in milliseconds."""
+    home = (home or os.path.expanduser("~")).rstrip("/")
+    out = []
+    for g in _groups(store, summaries, now, home).values():
+        states = [st for _, _, st in g["items"]]
+        out.append(dict(id=g["id"], name=g["name"], path=g["path"], sessions=len(states),
+                        counts={k: states.count(k) for k in ("needs", "working", "failed", "review", "quiet")},
+                        lastAt=max((sm.get("updatedAt") or 0) for sm, _, _ in g["items"])))
+    out.sort(key=lambda p: (p["name"] == PERSONAL, -p["lastAt"]))
+    return out
+
+
+def build(store, summaries: list[dict], now: float, home: str | None = None, briefs=None, coordinator=None) -> dict:
+    full = lambda sid: ((briefs.get(sid) if briefs is not None else None) or {}).get("brief")
+    sent = coordinator.dispatched() if coordinator is not None else {}
+    own = lambda p: p["type"] == "ask" and any(abs((p.get("t") or 0) - t) < SENT_MATCH_MS for t in sent.get(p["sid"], ()))
+    home = (home or os.path.expanduser("~")).rstrip("/")
+    groups = _groups(store, summaries, now, home)
 
     needs = [(g, sm, st) for g in groups.values() for sm, _, st in g["items"] if st == "needs"]
     inbox = []

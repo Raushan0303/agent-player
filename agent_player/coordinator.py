@@ -159,7 +159,7 @@ class Coordinator:
 
     # ---- asking ------------------------------------------------------------------------------
     async def ask(self, pid: str, text: str) -> dict:
-        project = self.project_of(pid)
+        project = await asyncio.to_thread(self.project_of, pid)  # builds the channels: off the event loop
         if not project:
             raise LookupError("unknown project")
         t = now_ms()
