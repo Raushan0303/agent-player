@@ -535,6 +535,43 @@ async def get_repo(cwd: str, fresh: bool = False):
     return await asyncio.to_thread(repomaps.view, _repo_cwd(cwd), fresh)
 
 
+@app.get("/api/files")
+async def project_files(project: str, fresh: bool = False):
+    """A project's folder for Core's Files view: every file with its size and when it last changed,
+    and which ones aren't committed yet."""
+    from .repomap import MAX_FILES, changed_since
+
+    root = _repo_cwd(project)
+    sc = await asyncio.to_thread(repomaps.files, root, fresh)
+    pending = await asyncio.to_thread(changed_since, root, "HEAD") if sc.get("git") else []
+    home = str(Path.home())
+    return dict(root=root, name=sc["name"], path=root.replace(home, "~", 1), files=sc["tree"], pending=pending[:3000],
+                git=bool(sc.get("git")), branch=sc.get("branch"), lines=sc.get("lines"), langs=sc.get("langs"),
+                truncated=len(sc["tree"]) >= MAX_FILES)
+
+
+class Reveal(BaseModel):
+    project: str
+    path: str = ""
+
+
+@app.post("/api/files/reveal")
+def reveal_file(body: Reveal):
+    """Show a project's file (or the folder itself) in Finder. Only inside the project."""
+    import subprocess
+
+    root = Path(_repo_cwd(body.project)).resolve()
+    p = (root / body.path).resolve() if body.path else root
+    try:
+        p.relative_to(root)
+    except ValueError:
+        raise HTTPException(404, "not in this project")
+    if not p.exists():
+        raise HTTPException(404, "no such file")
+    subprocess.run(["open", "-R", str(p)] if body.path else ["open", str(p)], timeout=5, check=False)
+    return dict(ok=True)
+
+
 @app.get("/api/repo/file")
 def get_repo_file(cwd: str, path: str, line: int = 1, around: int = 40):
     """A window of a source file, for the endpoint inspector (read-only, inside the repo only)."""

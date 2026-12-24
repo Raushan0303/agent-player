@@ -110,7 +110,8 @@ export function createChannels(ctx) {
     const live = working.length && !(p.agents?.running)
       ? `<p class="ch-live"><i class="mk mk-working"></i>${working.length === 1 ? `“${esc(cut(working[0].task, 60))}” is working` : `${working.length} sessions are working: ${esc(working.map((s) => `“${cut(s.task, 34)}”`).join(', '))}`}. You’ll hear when ${working.length === 1 ? 'it finishes or needs' : 'they finish or need'} you.</p>`
       : '';
-    return `<header class="ch-head"><h1><i class="ch-hash">#</i>${esc(p.name)}</h1>
+    const filesLink = p.id.startsWith('/') ? `<a class="ch-files" href="#/files/${encodeURIComponent(p.name)}" title="The project's folders and files, as a tree">Files</a>` : '';
+    return `<header class="ch-head">${filesLink}<h1><i class="ch-hash">#</i>${esc(p.name)}</h1>
         <p>${esc(p.path)} · ${esc(plural(p.sessions.length, 'session'))} this week · ${esc(projectWords(p))}</p></header>
       <div class="ch-feed" id="chFeed">${posts || '<p class="ch-none ch-first">Nothing here yet. Tell the project what you want below; its sessions report here when they finish, fail or need you.</p>'}${live}</div>
       <div class="ch-compose" data-compose>${composeHtml(p)}</div>`;

@@ -841,3 +841,36 @@ body[data-view='channels'] .foot, body[data-view='channels'] #notes { visibility
 .ch-empty { grid-column: 1 / -1; align-self: center; justify-self: center; text-align: center; color: var(--muted); }
 .ch-empty h1 { margin: 0 0 6px; font: 400 22px var(--sans); color: var(--text); }
 @media (max-width: 1180px) { .chan { grid-template-columns: 270px minmax(0, 1fr); } .ch-right { display: none; } }
+
+/* ---- Files: a project's folder (files.js) ---------------------------------------------------- */
+.ch-head { position: relative; }
+.ch-files { position: absolute; top: 22px; right: 34px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 6px; font: 13px var(--sans); color: var(--text); transition: border-color 0.2s, background 0.2s; }
+.ch-files:hover { border-color: rgba(148, 163, 184, 0.4); background: rgba(148, 163, 184, 0.06); }
+.fl-head h2 { margin: 2px 0 4px; font: 400 26px var(--sans); }
+.fl-sub { margin: 2px 0 0; font: 12.5px var(--sans); color: var(--muted); overflow-wrap: anywhere; }
+.fl-sub .fl-t { font-weight: 500; color: var(--teal); }
+.fl-head .pn-options { margin: 12px 0 14px; }
+.fl-tree, .fl-tree ul { margin: 0; padding: 0; list-style: none; }
+.fl-tree ul { margin-left: 13px; padding-left: 8px; border-left: 1px solid rgba(148, 163, 184, 0.12); }
+.fl-tree { padding-top: 8px; border-top: 1px solid var(--line); }
+.fl-tree button { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 4px 6px; border-radius: 5px; text-align: left; font: 13.5px/1.35 var(--sans); color: var(--text); }
+.fl-tree button:hover { background: rgba(148, 163, 184, 0.07); }
+.fl-tree button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-tree button em { margin-left: auto; flex: none; font: 11px var(--sans); font-style: normal; color: var(--dim); }
+.fl-caret { flex: none; width: 0; height: 0; border-left: 5px solid var(--muted); border-top: 4px solid transparent; border-bottom: 4px solid transparent; transform: translateY(-1px); transition: transform 0.15s; }
+.fl-dir > button[aria-expanded="true"] .fl-caret { transform: translateY(-1px) rotate(90deg); }
+.fl-dir.is-changed > button em { color: var(--muted); }
+.fl-dot { flex: none; width: 6px; height: 6px; border: 1px solid rgba(148, 163, 184, 0.45); transform: translateY(-1px); }
+.fl-file button span { color: var(--body, var(--muted)); }
+.fl-file.is-recent .fl-dot { background: rgba(226, 232, 240, 0.85); border-color: transparent; }
+.fl-file.is-recent button span { color: var(--text); }
+.fl-file.is-pending .fl-dot { background: var(--teal); border-color: transparent; box-shadow: 0 0 8px rgba(45, 212, 191, 0.5); }
+.fl-file.is-pending button span { color: var(--text); }
+.fl-file.is-open > button { background: rgba(148, 163, 184, 0.1); }
+.fl-peek { margin: 4px 0 10px 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: rgba(5, 7, 11, 0.55); }
+.fl-path { margin: 0; font: 12px var(--mono, monospace); color: var(--text); overflow-wrap: anywhere; }
+.fl-meta { margin: 3px 0 8px; font: 11.5px var(--sans); color: var(--dim); }
+.fl-peek pre { max-height: 260px; margin: 0; overflow: auto; font: 11.5px/1.45 var(--mono, monospace); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; scrollbar-width: thin; }
+.fl-wait { margin: 0; font: 12.5px var(--sans); color: var(--dim); }
+.fl-peek .pn-options { margin: 10px 0 0; }
+.fl .pn-back { display: inline-block; margin-top: 18px; }

@@ -8,6 +8,7 @@
 import { Engine, TINT } from './engine.js';
 import * as S from './shapes.js';
 import { createChannels } from './channels.js';
+import { createFiles } from './files.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const { esc, cut } = S;
@@ -1921,6 +1922,7 @@ function route(mode) {
   if ((m = h.match(/^#\/s\/([^/#?]+)(\/reply)?$/))) return agentView(decodeURIComponent(m[1]), mode, !!m[2]);
   if ((m = h.match(/^#\/app\/([^/#?]+)$/))) return appView(decodeURIComponent(m[1]), mode);
   if ((m = h.match(/^#\/tree\/([^/#?]+)$/))) return treeView(decodeURIComponent(m[1]), mode);
+  if ((m = h.match(/^#\/files\/([^/#?]+)$/))) return files.view(decodeURIComponent(m[1]), mode);
   if ((m = h.match(/^#\/p\/(.+)$/))) return wheelView(decodeURIComponent(m[1]), mode);
   if (h === '#/p') return wheelView(null, mode);
   if (h === '#/t') return treeView(null, mode);
@@ -2239,7 +2241,7 @@ function tabs() {
   $('#tab-machine').href = '#/';
   $('#tab-work').href = pick ? '#/s/' + encodeURIComponent(pick) : '#/';
   $('#tab-app').href = pick ? '#/app/' + encodeURIComponent(pick) : '#/t';
-  const cur = state.view === 'channels' ? 'chan' : state.view === 'machine' || state.view === 'fleet' ? 'machine' : state.view === 'agent' ? 'work' : state.view === 'day' ? 'day' : 'app';
+  const cur = state.view === 'channels' || state.view === 'files' ? 'chan' : state.view === 'machine' || state.view === 'fleet' ? 'machine' : state.view === 'agent' ? 'work' : state.view === 'day' ? 'day' : 'app';
   for (const v of ['chan', 'machine', 'work', 'app', 'day']) {
     const el = $('#tab-' + v), on = cur === v;
     el.classList.toggle('is-on', on);
@@ -2602,6 +2604,7 @@ $('#stage').addEventListener('pointermove', (e) => {
 });
 const go = (hash) => { if (location.hash !== hash) location.hash = hash; else route('morph'); };
 eng.onPick = (h, e) => {
+  if (files.pick(h)) return;
   if (!h) { if (state.area) lightArea(null); closeCard(); closeHandoff(); return; }
   if (h.kind === 'handoff') openHandoff(h.lid);
   else if (h.kind === 'wnode') showHandoff('w:node:' + h.node);
@@ -2874,6 +2877,7 @@ function vesperHere() {
     const s = state.sid && state.all.get(state.sid), D = state.day;
     const view = {
       channels: chan.here(),
+      files: files.here(),
       machine: `Vesper Core's Machine view: one block per project window with its agents${state.md ? ` (${plural(state.md.blocks.length, 'block')})` : ''}`,
       agent: s ? `Vesper Core's Work view of the session “${cut(s.label, 60)}” in ${s.project}` : 'Vesper Core’s Work view',
       app: s ? `Vesper Core's App view: the system design of ${s.project}` : 'Vesper Core’s App view',
@@ -2906,6 +2910,7 @@ document.addEventListener('keydown', (e) => {
     else if (state.handoff) closeHandoff();
     else if (!$('#pop').hidden) closePop();
     else if ((state.view === 'tree' || state.view === 'app') && state.sid) go('#/s/' + encodeURIComponent(state.sid));
+    else if (state.view === 'files') go('#/c/' + encodeURIComponent(files.current() || ''));
     else if (state.view !== 'machine' && state.view !== 'channels') go('#/');
   } else if (e.key === '0' || e.key === 'c') go('#/c');
   else if (e.key === '1') go($('#tab-machine').getAttribute('href'));
@@ -2978,6 +2983,10 @@ async function boot() {
   // Warm the work trees most likely to be opened next: the ones that need you.
   setTimeout(() => { for (const s of story().needs.slice(0, 3)) { loadDetail(s).catch(() => {}); loadRepo(s.root).catch(() => {}); } }, 2500);
 }
+const files = createFiles({
+  $, esc, cut, api, post, toast: (t) => toast(t), plural, ago, S, TINT, splitAreas, show, panel, showNotes, say, setView,
+  go: (h) => go(h), shiftFor, halfFor, unitPx, SCENE, COUNT, lightArea: (g) => lightArea(g),
+});
 const chan = createChannels({
   $, esc, cut, api, post, age, ago, plural, host: (h) => hostWords(h),
   queueSend: (sid, text) => queueSend(sid, text), cancelSend: (sid) => cancelSend(sid),
@@ -2989,7 +2998,7 @@ boot();
 // ---- stay current ------------------------------------------------------------------------------
 // A window can stay open for days: Vesper keeps its dashboard alive and only moves it between
 // views. So the page watches its own files and, when they change, reloads itself on the same view.
-const OWN_FILES = ['index.html', 'app.js', 'channels.js', 'shapes.js', 'engine.js', 'gl.js', 'core.css']
+const OWN_FILES = ['index.html', 'app.js', 'channels.js', 'files.js', 'shapes.js', 'engine.js', 'gl.js', 'core.css']
   .map((f) => new URL(f, import.meta.url).href);
 async function filesStamp() {
   const tags = await Promise.all(OWN_FILES.map(async (url) => {

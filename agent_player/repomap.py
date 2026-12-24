@@ -214,9 +214,10 @@ class Scanner:
         for f in self.files:
             ext = os.path.splitext(f)[1].lower()
             try:
-                size = os.path.getsize(os.path.join(self.cwd, f))
+                st = os.stat(os.path.join(self.cwd, f))
             except OSError:
                 continue
+            size = st.st_size
             lines = 0
             if ext in TEXT_EXT and size < 2_000_000:
                 try:
@@ -224,7 +225,7 @@ class Scanner:
                         lines = fh.read().count(b"\n")
                 except OSError:
                     pass
-            rows.append([f, lines, size])
+            rows.append([f, lines, size, int(st.st_mtime * 1000)])  # path, lines, bytes, last changed (ms)
             if ext in LANG and lines:
                 langs[LANG[ext]] = langs.get(LANG[ext], 0) + lines
                 total += lines
@@ -660,6 +661,12 @@ def scan(cwd: str) -> dict:
                 endpoints=eps, scannedIn=round(time.time() - t0, 2), **git_info(cwd))
 
 
+def files_only(cwd: str) -> dict:
+    """The folder alone, for the Files view: paths, sizes and languages, without the code scan."""
+    tree, langs, total = Scanner(cwd).tree()
+    return dict(cwd=cwd, name=os.path.basename(cwd.rstrip("/")), tree=tree, langs=langs, lines=total, **git_info(cwd))
+
+
 # ---------------------------------------------------------------- the trace (Claude, read-only)
 TRACE_PROMPT = """Map how this codebase serves requests. You are in plan mode: read code, change nothing.
 
@@ -806,6 +813,7 @@ class RepoMaps:
         self.runner, self.broker = runner, broker
         self.dir = data / "repomaps"
         self.scans: dict[str, tuple[float, dict]] = {}
+        self.trees: dict[str, tuple[float, dict]] = {}
         self.runs: dict[str, object] = {}
 
     def _file(self, cwd: str) -> Path:
@@ -823,6 +831,18 @@ class RepoMaps:
         tmp = self._file(cwd).with_suffix(".tmp")
         tmp.write_text(json.dumps(rec))
         tmp.replace(self._file(cwd))
+
+    def files(self, cwd: str, fresh: bool = False) -> dict:
+        """The Files view's read: the full scan when one is fresh, else the folder alone (kept 20 s)."""
+        hit = self.scans.get(cwd)
+        if hit and not fresh and time.time() - hit[0] < self.SCAN_TTL:
+            return hit[1]
+        hit = self.trees.get(cwd)
+        if hit and not fresh and time.time() - hit[0] < self.SCAN_TTL:
+            return hit[1]
+        sc = files_only(cwd)
+        self.trees[cwd] = (time.time(), sc)
+        return sc
 
     def scan(self, cwd: str, fresh: bool = False) -> dict:
         hit = self.scans.get(cwd)
