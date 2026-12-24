@@ -2846,7 +2846,7 @@ function connect() {
   es.onmessage = (e) => {
     let msg;
     try { msg = JSON.parse(e.data); } catch { return; }
-    if (state.view === 'channels' && ['sessions', 'attention', 'hook', 'run'].includes(msg.type)) chan.refreshSoon(msg.type === 'sessions' ? 1500 : 600);
+    if (state.view === 'channels' && ['sessions', 'attention', 'hook', 'run', 'coordinator'].includes(msg.type)) chan.refreshSoon(msg.type === 'sessions' ? 1500 : msg.type === 'coordinator' ? 200 : 600);
     if (msg.type === 'sessions') {
       for (const item of msg.items || []) if (!isTest(item)) state.sessions.set(item.id, item);
       scheduleRefresh(msg.full ? 200 : 1500);
@@ -2979,7 +2979,7 @@ async function boot() {
   setTimeout(() => { for (const s of story().needs.slice(0, 3)) { loadDetail(s).catch(() => {}); loadRepo(s.root).catch(() => {}); } }, 2500);
 }
 const chan = createChannels({
-  $, esc, cut, api, age, ago, plural, host: (h) => hostWords(h),
+  $, esc, cut, api, post, age, ago, plural, host: (h) => hostWords(h),
   queueSend: (sid, text) => queueSend(sid, text), cancelSend: (sid) => cancelSend(sid),
   pending: (sid) => state.pending.get(sid), known: (sid) => state.all.has(sid),
   go: (h) => go(h), toast: (t) => toast(t),

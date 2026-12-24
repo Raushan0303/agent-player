@@ -144,12 +144,41 @@ def list_sessions():
     return dict(items=store.list(), goals=goals, runs=[r.view() for r in runner.runs.values()], missions=missions.list())
 
 
+def _channels() -> dict:
+    from . import channels
+
+    return channels.build(store, store.list(), time.time() * 1000, briefs=briefs, coordinator=coordinator)
+
+
 @app.get("/api/channels")
 def list_channels():
     """One channel per project and the ranked list of what waits on you (channels.py)."""
-    from . import channels
+    return _channels()
 
-    return channels.build(store, store.list(), time.time() * 1000, briefs=briefs)
+
+class ChannelAsk(BaseModel):
+    project: str = Field(min_length=1, max_length=1000)
+    text: str = Field(min_length=1, max_length=8000)
+
+
+@app.post("/api/channels/ask")
+async def channel_ask(body: ChannelAsk):
+    """Talk to the project: its coordinator decides which sessions do the work (coordinator.py)."""
+    try:
+        return await coordinator.ask(body.project, body.text.strip())
+    except LookupError:
+        raise HTTPException(404, "unknown project")
+
+
+class ChannelStop(BaseModel):
+    project: str
+    msg: str
+    job: int | None = None
+
+
+@app.post("/api/channels/stop")
+async def channel_stop(body: ChannelStop):
+    return dict(stopped=await coordinator.stop(body.project, body.msg, body.job))
 
 
 @app.get("/api/sessions/{sid}")
@@ -685,6 +714,24 @@ def set_shown(sid: str, body: ShownReq):
     broker.publish(dict(type="shown", sessionId=key, on=body.on))
     return dict(id=key, on=body.on)
 missions.notify = lambda title, text, url, project: notify_raw(title, text, url, project, "mission")
+
+# The project coordinator: you talk to the project, it routes the work to sessions (coordinator.py).
+from .coordinator import Coordinator  # noqa: E402
+
+
+def _project(pid: str) -> dict | None:
+    return next((p for p in _channels()["projects"] if p["id"] == pid), None)
+
+
+def _coordinator_note(m: dict, title: str, text: str, kind: str) -> None:
+    from urllib.parse import quote
+
+    notify_raw(f"{m.get('project') or 'Project'}: {title.lower()}", text, f"#/c/{quote(m.get('project') or '')}", m.get("project") or "", kind)
+
+
+coordinator = Coordinator(runner, store, briefs, broker, DATA, _coordinator_note, _project,
+                          playbook=lambda: _load("settings.json", {}).get("playbook", DEFAULT_PLAYBOOK))
+briefs.quiet = coordinator.owns
 
 
 @app.post("/api/hook")

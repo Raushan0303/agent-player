@@ -15,6 +15,10 @@ The needs-you list is ranked by what each answer would unblock:
   2. then how many things that session itself is waiting on you for;
   3. then the newest first.
 Asks from the last two days come before older ones, which are kept apart as "waiting longer".
+
+What you tell the project itself, and its coordinator's plan with each job's state, come from
+coordinator.py and sit in the same feed. A session's ask that a coordinator job sent is shown
+under that job, not again as yours.
 """
 
 from __future__ import annotations
@@ -131,8 +135,29 @@ def _posts(s, sm: dict, state: str, full: dict | None = None) -> list[dict]:
     return out
 
 
-def build(store, summaries: list[dict], now: float, home: str | None = None, briefs=None) -> dict:
+SENT_MATCH_MS = 120_000  # an ask this close to when a job was sent to that session is the job's own
+
+
+def _thread_posts(msgs: list[dict]) -> list[dict]:
+    out = []
+    for m in msgs:
+        if m.get("who") == "you":
+            out.append(dict(type="said", id=m["id"], t=m.get("t"), text=m.get("text") or ""))
+        elif m.get("who") == "coordinator":
+            out.append(dict(type="coord", id=m["id"], t=m.get("t"), status=m.get("status"), reply=m.get("reply") or "",
+                            question=m.get("question") or "", error=m.get("error") or "", cost=m.get("cost"),
+                            jobs=[dict(n=j["n"], kind=j["kind"], title=j["title"], task=j.get("task"), why=j.get("why") or "",
+                                       mode=j["mode"], model=j["model"], after=j.get("after") or [], status=j["status"],
+                                       sessionId=j.get("sessionId") or j.get("session"), forked=bool(j.get("forked")),
+                                       result=clip(j.get("result") or "", 1200), cost=j.get("cost"),
+                                       startedAt=j.get("startedAt"), endedAt=j.get("endedAt")) for j in m.get("jobs") or []]))
+    return out
+
+
+def build(store, summaries: list[dict], now: float, home: str | None = None, briefs=None, coordinator=None) -> dict:
     full = lambda sid: ((briefs.get(sid) if briefs is not None else None) or {}).get("brief")
+    sent = coordinator.dispatched() if coordinator is not None else {}
+    own = lambda p: p["type"] == "ask" and any(abs((p.get("t") or 0) - t) < SENT_MATCH_MS for t in sent.get(p["sid"], ()))
     home = (home or os.path.expanduser("~")).rstrip("/")
     recent = []
     for sm in summaries:
@@ -193,11 +218,17 @@ def build(store, summaries: list[dict], now: float, home: str | None = None, bri
     for g in groups.values():
         rows = sorted((_session_row(sm, st) for sm, _, st in g["items"]),
                       key=lambda r: (["needs", "working", "failed", "review", "quiet"].index(r["state"]), -(r["updatedAt"] or 0)))
-        posts = [p for sm, s, st in g["items"] for p in _posts(s, sm, st, full(sm["id"]))]
+        posts = [p for sm, s, st in g["items"] for p in _posts(s, sm, st, full(sm["id"])) if not own(p)]
+        if coordinator is not None:
+            posts += _thread_posts(coordinator.thread(g["id"]))
         posts.sort(key=lambda p: p.get("t") or 0)
         counts = {k: sum(1 for r in rows if r["state"] == k) for k in ("needs", "working", "failed", "review", "quiet")}
         top = min((rank[r["id"]] for r in rows if r["id"] in rank), default=None)
-        projects.append(dict(id=g["id"], name=g["name"], path=g["path"], sessions=rows, counts=counts,
+        jobs = [j for p in posts if p["type"] == "coord" for j in p["jobs"]]
+        agents = dict(running=sum(1 for j in jobs if j["status"] in ("running", "starting")),
+                      queued=sum(1 for j in jobs if j["status"] in ("waiting", "queued")),
+                      thinking=any(p["type"] == "coord" and p["status"] == "thinking" for p in posts))
+        projects.append(dict(id=g["id"], name=g["name"], path=g["path"], sessions=rows, counts=counts, agents=agents,
                              lastAt=max((r["updatedAt"] or 0) for r in rows), top=top, posts=posts[-POSTS:]))
     projects.sort(key=lambda p: (p["top"] is None, p["top"] if p["top"] is not None else 0, p["name"] == PERSONAL, -p["lastAt"]))
     return dict(projects=projects, inbox=inbox, t=now)

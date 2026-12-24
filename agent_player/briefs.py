@@ -189,6 +189,7 @@ def digest(s, hook: dict | None, status: str, prev: dict | None, now: float) -> 
 class Briefs:
     def __init__(self, store, broker, data: Path, notify, owned):
         self.store, self.broker, self.notify, self.owned = store, broker, notify, owned
+        self.quiet = lambda sid: False  # set by the coordinator (coordinator.py)
         self.path = data / "briefs.json"
         self.claude = shutil.which("claude")
         try:
@@ -391,6 +392,8 @@ class Briefs:
             return
         rec["announced"] = mark
         self._save()
+        if st in ("done", "failed") and self.quiet(s.id):
+            return  # the project coordinator ran it, and tells you once for the whole ask
         if st == "needs_you":
             ask = (b.get("needs_you") or {}).get("ask") or b.get("headline")
             self.notify(s.id, "Needs you", ask, kind="needs_you")

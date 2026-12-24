@@ -69,13 +69,16 @@ class Runner:
             self.ledger.parent.mkdir(exist_ok=True)
             self.ledger.write_text(json.dumps(self.launched))
 
-    async def start(self, *, cwd: str, prompt: str, mode: str, resume: str | None, fork: bool, playbook: str | None, tag: dict | None = None) -> Run:
+    async def start(self, *, cwd: str, prompt: str, mode: str, resume: str | None, fork: bool, playbook: str | None, tag: dict | None = None,
+                    model: str | None = None) -> Run:
         if not self.claude:
             raise RuntimeError("claude CLI not found on PATH")
         run = Run(id=uuid.uuid4().hex[:10], cwd=cwd, prompt=prompt, mode=mode, session_id=resume, forked=bool(resume and fork), tag=tag, resume=resume)
         self.runs[run.id] = run
         args = [self.claude, "-p", prompt, "--output-format", "stream-json", "--verbose",
                 "--permission-mode", MODES.get(mode, "plan")]
+        if model:
+            args += ["--model", model]
         if resume:
             args += ["--resume", resume]
             if fork:
