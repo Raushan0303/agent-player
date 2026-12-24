@@ -144,6 +144,14 @@ def list_sessions():
     return dict(items=store.list(), goals=goals, runs=[r.view() for r in runner.runs.values()], missions=missions.list())
 
 
+@app.get("/api/channels")
+def list_channels():
+    """One channel per project and the ranked list of what waits on you (channels.py)."""
+    from . import channels
+
+    return channels.build(store, store.list(), time.time() * 1000, briefs=briefs)
+
+
 @app.get("/api/sessions/{sid}")
 def get_session(sid: str, since: int = 0):
     s = store.get(sid)

@@ -467,7 +467,7 @@ export class Engine {
     window.addEventListener('resize', () => this.resize());
     document.addEventListener('visibilitychange', () => {
       this.paused = document.hidden;
-      if (!this.paused) {
+      if (!this.paused && !this.resting) {
         this._last = this._rafLast = this._drawnAt = performance.now();
         this._ftTail = this._ftHead;
         this._calm(600);
@@ -529,8 +529,22 @@ export class Engine {
   }
 
   // ---- frame --------------------------------------------------------------------
+  /** A page with no stage in sight (the Projects page): stop drawing until a view needs it again. */
+  rest(on) {
+    on = !!on;
+    if (this.resting === on) return;
+    this.resting = on;
+    if (!on && !this.paused) {
+      this._last = this._rafLast = this._drawnAt = performance.now();
+      this._ftTail = this._ftHead;
+      this._calm(600);
+      cancelAnimationFrame(this._raf);
+      this._raf = requestAnimationFrame(this._loop);
+    }
+  }
+
   _loop(now) {
-    if (this.paused) return;
+    if (this.paused || this.resting) return;
     this._raf = requestAnimationFrame(this._loop);
     if (!this._pace(now)) return;
     const dt = clamp((now - this._last) / 1000, 0.001, 0.05);

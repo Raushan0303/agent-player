@@ -5,7 +5,7 @@ import WebKit
 /// Dock icon, a menu bar and keyboard shortcuts. If the local server isn't running, the app starts
 /// it in its own session and leaves it running when the app quits, because Vesper needs it too.
 ///
-/// Deep links: agentplayer://fleet, agentplayer://p/<project>, agentplayer://s/<session id>.
+/// Deep links: agentplayer://projects (the start page), agentplayer://fleet, agentplayer://p/<project>, agentplayer://s/<session id>.
 @main
 @MainActor
 final class AgentPlayer: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
@@ -31,8 +31,8 @@ final class AgentPlayer: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     private var window: NSWindow?
     private var web: WKWebView?
-    /// Where to land once the Core has loaded.
-    private var pending = "#/"
+    /// Where to land once the Core has loaded: the Projects page, one channel per project.
+    private var pending = "#/c"
     /// The Core page is on screen (not the starting or the failure screen).
     private var onCore = false
     private var booting = false
@@ -214,8 +214,10 @@ final class AgentPlayer: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             if let name = parts.first, let route = Self.projectRoute(name) { go(route) }
         case "s":
             if let id = parts.first, Self.isSessionID(id) { go("#/s/" + id) }
-        default:
+        case "fleet", "machine":
             go("#/")
+        default:
+            go("#/c")
         }
     }
 

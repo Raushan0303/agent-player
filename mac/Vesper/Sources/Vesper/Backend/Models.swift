@@ -51,8 +51,9 @@ enum Signal: String, Sendable {
         switch status?.lowercased().replacingOccurrences(of: "-", with: "_") {
         case "done": self = .done
         case "permission", "needs_you": self = .needsYou
-        case "stalled", "blocked", "stuck", "failed": self = .stuck
-        case "running", "working": self = .working
+        case "blocked", "stuck", "failed": self = .stuck
+        // "stalled" is a long tool call or a quiet spell mid-turn: still working, nothing to announce.
+        case "running", "working", "stalled": self = .working
         case "idle": self = .idle
         default: self = .update
         }
@@ -78,6 +79,8 @@ struct Session: Decodable, Sendable, Identifiable, Equatable {
     var signal: Signal {
         if Signal(attention?.kind) == .needsYou { return .needsYou }
         let live = Signal(status)
+        // Mid-work, a brief's "needs you" or "done" is not news yet: only once the turn has ended.
+        if live == .working { return .working }
         if live.warrantsBriefing { return live }
         let summary = Signal(current?.status)
         // "waiting" means the terminal stopped emitting output. It doesn't imply success.

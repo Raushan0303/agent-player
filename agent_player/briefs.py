@@ -221,6 +221,16 @@ class Briefs:
                            asks_done=sum(1 for x in sb.get("asks") or [] if x.get("status") == "done"),
                            asks_total=sum(1 for x in sb.get("asks") or [] if x.get("status") not in ("dropped", "superseded")), t=b.get("t"), stale=b.get("key") != self.key(sm["id"]), reviewed=b.get("reviewed") == b.get("key"))
 
+    def working(self, s, now: float) -> bool:
+        """Still mid-turn: a tool call or a new ask is open, or output came in the last 20 s and Claude
+        Code hasn't said the turn ended (Stop, a permission prompt, an idle notice)."""
+        age = now - max(s.updated_at, s.tail.mtime)
+        if s.pending or s.last in ("prompt", "tool"):
+            return age < 5 * 60_000
+        h = self.hooks.get(s.id) or {}
+        stopped = h.get("event") in ("Stop", "Notification", "PermissionRequest") and h.get("t", 0) >= s.updated_at - 5000
+        return not stopped and age < 20_000
+
     def key(self, sid: str):
         s = self.store.get(sid)
         if not s:
@@ -327,6 +337,10 @@ class Briefs:
         k = self.key(sid)
         old = self.cache.get(sid)
         if old and old.get("key") == k and old.get("v") == SCHEMA_V and not force:
+            if old.get("working") and not self.working(s, now):
+                old["working"] = False  # the turn has ended since: what the brief says is news now
+                self._save()
+                self._announce(s, None, old, now)
             return old
         self.last_try[sid] = now
         status = s.status(now)
@@ -349,7 +363,7 @@ class Briefs:
             return None
         self.spent += cost
         rec = dict(key=k, v=SCHEMA_V, brief=brief, t=now, cost=cost, prompts=s.prompts, status=status,
-                   reviewed=(old or {}).get("reviewed"))
+                   reviewed=(old or {}).get("reviewed"), announced=(old or {}).get("announced"), working=self.working(s, now))
         self.cache[sid] = rec
         self._save()
         self._announce(s, old, rec, now)
@@ -357,14 +371,26 @@ class Briefs:
         return rec
 
     def _announce(self, s, old: dict | None, rec: dict, now: float) -> None:
-        """Notify on a *change* into needs_you / done / failed, for sessions active right now (not backlog)."""
-        b, ob = rec["brief"], (old or {}).get("brief") or {}
+        """Notify once when a session *settles* into needs_you / done / failed, for sessions active
+        right now (not backlog). Never while it is still working: a brief written mid-run (a running
+        session is re-briefed every few minutes) is not news yet. What was announced is remembered
+        apart from the brief, so a mid-run "needs you" is still told once the session really stops."""
+        b = rec["brief"]
         if now - max(s.updated_at, s.tail.mtime) > 15 * 60_000:
             return
-        st = b.get("status")
-        changed = st != ob.get("status") or (old or {}).get("prompts") != rec["prompts"]
-        if not changed:
+        if rec.get("working"):
             return
+        st = b.get("status")
+        mark = f"{st}:{rec['prompts']}"
+        if st not in ("needs_you", "done", "failed") or rec.get("announced") == mark:
+            return
+        if old and old.get("announced") is None and not old.get("working") and old.get("status") not in ("running", "stalled") \
+                and (old.get("brief") or {}).get("status") == st and old.get("prompts") == rec["prompts"]:
+            rec["announced"] = mark  # told under the old rule, before "announced" was kept
+            self._save()
+            return
+        rec["announced"] = mark
+        self._save()
         if st == "needs_you":
             ask = (b.get("needs_you") or {}).get("ask") or b.get("headline")
             self.notify(s.id, "Needs you", ask, kind="needs_you")

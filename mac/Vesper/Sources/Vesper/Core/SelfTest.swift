@@ -16,6 +16,10 @@ enum SelfTest {
         let snapshot = #"{"items":[{"id":"s","projectName":"Auth","status":"waiting","brief":{"status":"done","headline":"Ready","stale":false,"dependencies":[{"what":"Sign in","state":"met"}]}}]}"#
         let sessions = (try? JSONDecoder().decode(SessionList.self, from: Data(snapshot.utf8)))?.items ?? []
         check(sessions.first?.signal == .done && sessions.first?.brief?.dependencies?.count == 1, "Agent Player session envelope")
+        let midRun = #"{"items":[{"id":"m","status":"running","brief":{"status":"needs_you","stale":false}},{"id":"p","status":"running","attention":{"kind":"permission","text":"x"}}]}"#
+        let mid = (try? JSONDecoder().decode(SessionList.self, from: Data(midRun.utf8)))?.items ?? []
+        check(mid.first?.signal == .working && mid.last?.signal == .needsYou,
+              "a running session's brief is not announced mid-turn, a permission prompt is")
         let line = #"data: {"type":"sessions","full":true,"items":[{"id":"s","status":"running","brief":{"status":"done","stale":true}}]}"#
         var index = SessionIndex()
         if case let .sessions(items, full) = SSE.parse(line) {
@@ -619,8 +623,10 @@ enum SelfTest {
         check(batch.startup(sessions, full: false, asOf: date, now: 0, canSpeak: true) == nil,
               "partial session events leave startup pending")
         let first = batch.startup(sessions, full: true, asOf: date, now: 1, canSpeak: true)
-        check(first?.sessionIDs == ["permission", "api", "decision", "blocked"],
-              "startup prioritizes permission, newest requests, then stalls and caps at four")
+        check(first?.sessionIDs == ["permission", "api", "decision", "failed"],
+              "startup prioritizes permission, newest requests, then failures and caps at four")
+        check(sessions.first { $0.id == "blocked" }?.signal == .working,
+              "a stalled session is still working: no announcement mid-turn")
         check(first?.text == "3 agents need you. One agent is stuck. Infra needs your permission.",
               "one startup summary counts recent requests without speaking raw commands")
         check(batch.startup(sessions, full: true, asOf: date, now: 300, canSpeak: true) == nil,
